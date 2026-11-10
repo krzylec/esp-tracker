@@ -17,8 +17,7 @@ static const char *TAG = "launcher";
 #define OPEN_ANIM_MS 60      // short fades: the screen is shown almost at once
 #define HOME_ANIM_MS 60
 #define WAKE_MS 600          // touch newer than this wakes the screensaver
-#define DRIFT_EVERY_MS 20000 // OLED burn-in protection: glide the whole picture by only a few pixels this often
-#define DRIFT_ANIM_MS 4000
+#define DRIFT_STEP_MS 30000  // OLED burn-in protection: the whole picture moves by one pixel this often (too slow to notice)
 
 static const app_t *s_apps[LAUNCHER_MAX_APPS];
 static int s_n;
@@ -74,7 +73,6 @@ static void strip_set_active(bool on)
 }
 
 static void home_now(void);
-static void drift_anim_cb(void *var, int32_t v);
 static int s_cur_x, s_cur_y;  // tentative: the full definition is with the drift code
 static void shift_children(lv_obj_t *scr, int dx, int dy);
 static void fit_refresh(void);
@@ -153,10 +151,7 @@ static void home_now(void)
     if (s_open < 0) return;
     const app_t *a = s_apps[s_open];
     s_open = -1;
-    if (s_saver) {  // leaving during the screensaver (BOOT button): the drift must not move the home screen
-        lv_anim_delete(NULL, drift_anim_cb);
-        s_cur_x = s_cur_y = 0;
-    }
+    if (s_saver) s_cur_x = s_cur_y = 0;  // leaving during the screensaver (BOOT button): the drift must not move the home screen
     strip_set_active(false);
     if (a->destroy) a->destroy();
     fit_refresh();
@@ -276,32 +271,15 @@ static void shift_children(lv_obj_t *scr, int dx, int dy)
     }
 }
 
-// smooth glide between offsets: animation value 0..1000 interpolates the offset of every child
-static int s_from_x, s_from_y, s_to_x, s_to_y, s_cur_x, s_cur_y;
-
-static void drift_anim_cb(void *var, int32_t v)
-{
-    const int x = s_from_x + (s_to_x - s_from_x) * v / 1000;
-    const int y = s_from_y + (s_to_y - s_from_y) * v / 1000;
-    if (x == s_cur_x && y == s_cur_y) return;  // a glide is a few whole pixels: every restyle repaints the whole screen
-    s_cur_x = x;
-    s_cur_y = y;
-    shift_children(lv_screen_active(), s_cur_x, s_cur_y);
-}
-
-static void glide_to(int x, int y)
-{
-    lv_anim_delete(NULL, drift_anim_cb);
-    s_from_x = s_cur_x; s_from_y = s_cur_y;
-    s_to_x = x; s_to_y = y;
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_exec_cb(&a, drift_anim_cb);
-    lv_anim_set_values(&a, 0, 1000);
-    lv_anim_set_duration(&a, DRIFT_ANIM_MS);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-    lv_anim_start(&a);
-}
+// Burn-in drift: one-pixel steps along a spiral over a 5 x 5 px square (at most 2 px off), one step per DRIFT_STEP_MS, so the
+// clock and the rings never visibly slide and the whole cycle (12.5 min) spreads the wear. Consecutive entries differ by at most
+// 1 px per axis, the last one included (back to the start).
+static const int8_t DRIFT[][2] = {
+    {0, 0},   {1, 0},  {2, 0},  {2, 1},   {2, 2},   {1, 2},  {0, 2},   {-1, 2}, {-2, 2}, {-2, 1}, {-2, 0}, {-2, -1}, {-2, -2},
+    {-1, -2}, {0, -2}, {1, -2}, {2, -2},  {2, -1},  {1, -1}, {0, -1},  {-1, -1}, {-1, 0}, {-1, 1}, {0, 1},  {1, 1},
+};
+#define DRIFT_N ((int)(sizeof(DRIFT) / sizeof(DRIFT[0])))
+static int s_cur_x, s_cur_y;
 
 static void enter_saver(void)
 {
@@ -328,8 +306,7 @@ static void exit_saver(void)
     apply_brightness();
     // a touch wakes the screensaver app and leaves it open (with its controls, e.g. the radar zoom slider);
     // the app menu is reached from there with a swipe up
-    lv_anim_delete(NULL, drift_anim_cb);  // stop the glide first, then undo the offset on whatever screen is showing
-    shift_children(lv_screen_active(), 0, 0);
+    shift_children(lv_screen_active(), 0, 0);  // undo the drift on whatever screen is showing
     shift_children(s_home, 0, 0);
     if (s_open >= 0 && s_apps[s_open]->on_saver) s_apps[s_open]->on_saver(false);
     s_cur_x = s_cur_y = 0;
@@ -371,12 +348,13 @@ static void idle_tick(lv_timer_t *t)
         return;
     }
     if (idle < WAKE_MS) { exit_saver(); return; }
-    // burn-in protection: every 20 s glide the whole picture to a new offset (at most 3 px each way)
-    static const int8_t DRIFT[7][2] = {{0, 0}, {3, 2}, {-2, 3}, {-3, -1}, {1, -3}, {3, -2}, {-2, 2}};  // tiny: the dial stays as large as possible
-    int step = (int)((lv_tick_get() - s_saver_t0) / DRIFT_EVERY_MS) % 7;
+    // burn-in protection: one pixel further along the drift spiral every DRIFT_STEP_MS (one repaint per step)
+    const int step = (int)((lv_tick_get() - s_saver_t0) / DRIFT_STEP_MS) % DRIFT_N;
     if (step != s_drift_i) {
         s_drift_i = step;
-        glide_to(DRIFT[step][0], DRIFT[step][1]);
+        s_cur_x = DRIFT[step][0];
+        s_cur_y = DRIFT[step][1];
+        shift_children(lv_screen_active(), s_cur_x, s_cur_y);
     }
 }
 
