@@ -21,6 +21,12 @@ typedef struct {
 } flight_pos_t;
 
 typedef struct {
+    float east, north;  // nm from the snapshot center, same great-circle geometry as dist_nm / brg
+} flight_off_t;
+
+#define FLIGHT_TRAIL_DEF 5  // default trail length (points)
+
+typedef struct {
     char hex[8];
     char callsign[10];
     char type[6];        // ICAO type, e.g. B738
@@ -37,7 +43,7 @@ typedef struct {
     float brg;           // bearing from the radar center, degrees (0 = north)
     uint8_t flags;       // FLIGHT_F_*
     uint8_t trail_n;     // valid entries in trail
-    flight_pos_t trail[FLIGHT_TRAIL_MAX];  // previous positions, oldest first
+    flight_off_t trail[FLIGHT_TRAIL_MAX];  // previous positions, oldest first
 } aircraft_t;
 
 // ---------- configuration (stored in NVS as one blob, edited from the web panel) ----------
@@ -72,7 +78,7 @@ typedef struct {
     uint8_t label_count;     // how many nearest aircraft get a label (0..20)
     uint8_t icon_size;       // 1 small, 2 medium, 3 large
     uint8_t color_mode;      // COLOR_*
-    uint8_t trails;          // trail length in points, 0 = off .. FLIGHT_TRAIL_MAX
+    uint8_t trails;          // trail length in points, 1..FLIGHT_TRAIL_MAX; shown or not: RADAR_I_TRAILS in radar_items / saver_items
     uint8_t smooth;          // 1 = move aircraft smoothly between updates (dead reckoning)
     // sweep animation
     uint8_t sweep;           // legacy mirror of radar_items & RADAR_I_SWEEP (kept for older firmware and backups)

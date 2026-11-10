@@ -204,8 +204,8 @@ static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
     row_text("Label rank", LABELRANK_NAME[f->label_rank > 3 ? 0 : f->label_rank], A_LABELRANK);
     snprintf(b, sizeof(b), "%d", f->rings);
     row_text("Range rings", b, A_RINGS);
-    if (f->trails == 0) snprintf(b, sizeof(b), "Off"); else snprintf(b, sizeof(b), "%d points", f->trails);
-    row_text("Trails", b, A_TRAILS);
+    snprintf(b, sizeof(b), "%d points", f->trails);
+    row_text("Trail length", b, A_TRAILS);
     row_slider("Sweep turn time", SL_SWEEP_S, 25, 60, f->sweep_s);
     row_text("Sweep style", SWEEP_NAME[f->sweep_style > SWEEP_LONG ? 0 : f->sweep_style], A_SWEEP_STYLE);
     row_heading("On the radar");

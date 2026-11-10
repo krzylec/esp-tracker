@@ -71,7 +71,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->label_count = 6;
     c->icon_size = 2;
     c->color_mode = COLOR_ALT;
-    c->trails = 0;
+    c->trails = FLIGHT_TRAIL_DEF;
     c->smooth = 1;
     c->sweep = 1;
     c->sweep_s = 30;
@@ -85,7 +85,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->line_bright = 100;
     c->line_width = 2;
     c->map_layers = VM_L_ALL;
-    c->radar_items = RADAR_I_ALL;
+    c->radar_items = RADAR_I_ALL & ~RADAR_I_TRAILS;  // trails are off until switched on
     c->saver_airports = 1;
     c->map_style = MAPSTYLE_ESRI_DARK;
     c->map_bright = 150;
@@ -115,6 +115,10 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->label_count > 20) c->label_count = 20;
     if (c->icon_size < 1 || c->icon_size > 3) c->icon_size = 2;
     if (c->color_mode > COLOR_SINGLE) c->color_mode = COLOR_ALT;
+    if (c->trails == 0) {  // older configs: 0 meant "no trails"; now the length is separate from the on/off switch
+        c->trails = FLIGHT_TRAIL_DEF;
+        c->radar_items &= ~RADAR_I_TRAILS;
+    }
     if (c->trails > FLIGHT_TRAIL_MAX) c->trails = FLIGHT_TRAIL_MAX;
     c->smooth = !!c->smooth;
     if (c->sweep_s < 25) c->sweep_s = 25;  // a calm sweep: 25 s per turn at the fastest, up to a minute
@@ -338,6 +342,33 @@ static void trails_update(aircraft_t *all, int n, int keep)
         if (s_trails[i].hex[0] && s_trails[i].miss >= 3) s_trails[i].hex[0] = 0;
 }
 
+#define TRAIL_JUMP_NM 30.0f  // farther than any aircraft flies between two updates (500 kt x 120 s ~ 17 nm): a gap, not a track
+
+static flight_off_t off_of(float dist_nm, float brg_deg)
+{
+    const float r = brg_deg * (float)M_PI / 180.0f;
+    return (flight_off_t){.east = dist_nm * sinf(r), .north = dist_nm * cosf(r)};
+}
+
+static bool jumped(flight_off_t p, flight_off_t q) { return hypotf(p.east - q.east, p.north - q.north) > TRAIL_JUMP_NM; }
+
+// The last `len` stored points of the aircraft's trail as offsets from the center (the geometry of its dist_nm / brg). A jump
+// (lost contact, a reused ICAO code, the demo route wrapping round) would draw a line across the screen: the trail restarts after it.
+static void trail_fill(aircraft_t *a, int len, double clat, double clon)
+{
+    a->trail_n = 0;
+    const trail_t *t = len > 0 ? trail_find(a->hex, false) : NULL;
+    if (!t) return;
+    for (int k = t->n > len ? t->n - len : 0; k < t->n; k++) {
+        float d, b;
+        flights_rel_pos(clat, clon, t->pts[k].lat, t->pts[k].lon, &d, &b);
+        const flight_off_t p = off_of(d, b);
+        if (a->trail_n && jumped(a->trail[a->trail_n - 1], p)) a->trail_n = 0;
+        a->trail[a->trail_n++] = p;
+    }
+    if (a->trail_n && jumped(a->trail[a->trail_n - 1], off_of(a->dist_nm, a->brg))) a->trail_n = 0;
+}
+
 // ---------- filtering + publishing ----------
 static bool callsign_matches(const flight_cfg_t *c, const char *cs)
 {
@@ -452,7 +483,11 @@ void flights_publish(aircraft_t *all, int n, double clat, double clon, int radiu
         m++;
     }
     n = m;
-    trails_update(all, n, c.trails);
+    // trail points are collected when the awake radar or the screensaver shows them
+    ui_cfg_t u;
+    uicfg_get(&u);
+    const int trail_len = ((c.radar_items | u.saver_items) & RADAR_I_TRAILS) ? c.trails : 0;
+    trails_update(all, n, trail_len);
     if (n > UINT16_MAX) n = UINT16_MAX;
     uint16_t *idx = heap_caps_malloc((size_t)(n > 0 ? n : 1) * sizeof(*idx), MALLOC_CAP_SPIRAM);  // up to the wide-view pool size
     if (!idx) { flights_set_status(false, "Out of memory"); return; }
@@ -464,18 +499,14 @@ void flights_publish(aircraft_t *all, int n, double clat, double clon, int radiu
         ESP_LOGW(TAG, "no memory to spread the aircraft: keeping the nearest");
     bool alert = false;
     char alert_hex[8] = "";
+    const int shown = keep < FLIGHTS_MAX ? keep : FLIGHTS_MAX;
+    for (int i = 0; i < shown; i++) trail_fill(&all[idx[i]], trail_len, clat, clon);  // the trigonometry stays outside the lock
 
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    s_snap->count = keep < FLIGHTS_MAX ? keep : FLIGHTS_MAX;
+    s_snap->count = shown;
     for (int i = 0; i < s_snap->count; i++) {
         s_snap->list[i] = all[idx[i]];
         aircraft_t *a = &s_snap->list[i];
-        a->trail_n = 0;
-        trail_t *t = c.trails ? trail_find(a->hex, false) : NULL;
-        if (t) {
-            int from = t->n > c.trails ? t->n - c.trails : 0;
-            for (int k = from; k < t->n; k++) a->trail[a->trail_n++] = t->pts[k];
-        }
         if (c.alert_nm && !a->on_ground && a->dist_nm <= c.alert_nm && !alert) {
             alert = true;
             strlcpy(alert_hex, a->hex, sizeof(alert_hex));

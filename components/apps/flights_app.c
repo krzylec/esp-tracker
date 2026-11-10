@@ -24,6 +24,8 @@ static uint32_t s_base_ms = 40;  // wanted frame period for the current mode
 static uint32_t s_cur_ms = 40;   // period set on the frame timer
 static int s_render_ema_us;      // smoothed render time
 static uint32_t s_fps_frames;    // rendered frames (the statistics overlay turns the difference into fps)
+#define TRAIL_OPA_MIN 70   // oldest trail segment: still visible over the map background
+#define TRAIL_OPA_MAX 230
 #define FRAME_MS 40       // animation frame period while the sweep runs (10 fps; the screensaver and idle views use less)
 #define CANVAS_SIZE 466   // the whole screen
 
@@ -950,8 +952,7 @@ static void render_radar(void)
     arc.start_angle = 0; arc.end_angle = 360;
 
     // --- trails
-    float cosl = cosf((float)s_f.center_lat * (float)M_PI / 180.0f);
-    if (s_cfg.trails && show_ac && shows(RADAR_I_TRAILS)) {
+    if (show_ac && shows(RADAR_I_TRAILS)) {
         for (int i = 0; i < s_f.count; i++) {
             const aircraft_t *a = &s_f.list[i];
             if (!a->trail_n) continue;
@@ -966,10 +967,8 @@ static void render_radar(void)
             for (int k = 0; k <= a->trail_n; k++) {
                 int x, y;
                 if (k < a->trail_n) {
-                    float e = (a->trail[k].lon - (float)s_f.center_lon) * cosl * 60.0f;
-                    float n = (a->trail[k].lat - (float)s_f.center_lat) * 60.0f;
-                    x = cx + (int)(e * scale);
-                    y = cy - (int)(n * scale);
+                    x = cx + (int)(a->trail[k].east * scale);
+                    y = cy - (int)(a->trail[k].north * scale);
                 } else {
                     x = cur_x; y = cur_y;
                 }
@@ -979,7 +978,7 @@ static void render_radar(void)
                 if (y > by2) by2 = y;
                 if (k > 0) {
                     tl.p1.x = px; tl.p1.y = py; tl.p2.x = x; tl.p2.y = y;
-                    tl.opa = (lv_opa_t)(40 + 150 * k / (a->trail_n + 1));
+                    tl.opa = (lv_opa_t)(TRAIL_OPA_MIN + (TRAIL_OPA_MAX - TRAIL_OPA_MIN) * k / (a->trail_n + 1));  // older = fainter
                     lv_draw_line(layer, &tl);
                 }
                 px = x; py = y;
@@ -1123,7 +1122,7 @@ static void apply_frame_rate(void)
     // at 30+ s per turn the beam moves well under a degree per frame, so a few frames per second look just as smooth
     if (s_in_saver) ms = sweep_on() ? 100 : shows(RADAR_I_AIRCRAFT) ? 600 : 1000;  // no sweep, no aircraft: nothing moves
     else if (sweep_on()) ms = FRAME_MS;
-    else if (s_cfg.smooth || s_f.alert || s_cfg.trails) ms = 400;
+    else if (s_cfg.smooth || s_f.alert || shows(RADAR_I_TRAILS)) ms = 400;
     else ms = 1000;
     s_base_ms = s_cur_ms = ms;
     lv_timer_set_period(s_frame, ms);

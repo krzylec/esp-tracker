@@ -114,44 +114,6 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
     <label class="chk"><input type="checkbox" id="fc_callsign_only"> Show only these callsigns</label>
   </details>
 
-  <details><summary>Radar look</summary>
-    <div class="row"><div><label>Rings</label><select id="fc_rings"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
-    <div><label>Icon size</label><select id="fc_icon_size"><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
-    <div class="row"><div><label>Labels</label><select id="fc_labels"><option value="0">None</option><option value="1">Callsign</option><option value="2">Type</option><option value="3">Altitude</option><option value="4">Callsign + altitude</option></select></div>
-    <div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude</option><option value="1">Speed</option><option value="2">Single color</option></select></div></div>
-    <label>Label the</label>
-    <select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select>
-    <label>Labels on <b id="fc_label_count_v"></b> aircraft</label>
-    <input id="fc_label_count" type="range" min="0" max="20" step="1">
-    <label>Flight trails</label>
-    <select id="fc_trails"><option value="0">Off</option><option value="3">Short</option><option value="5">Medium</option><option value="8">Long</option></select>
-    <label class="chk"><input type="checkbox" id="fc_smooth"> Move aircraft smoothly between updates</label>
-  </details>
-
-  <details><summary>Shown on the radar</summary>
-    <div id="fc_radar_items"></div>
-    <p class="mut">The same list as the screensaver's (Display &amp; Clock tab), for the radar while it is awake.</p>
-  </details>
-
-  <details><summary>Radar sweep animation</summary>
-    <label>Style</label>
-    <select id="fc_sweep_style"><option value="0">Smooth trail</option><option value="1">Beam only (lightest on the processor)</option><option value="2">Dual beam (two opposite beams)</option><option value="3">Long tail (slowly fading)</option></select>
-    <label>One turn takes <b id="fc_sweep_s_v"></b> s</label>
-    <input id="fc_sweep_s" type="range" min="25" max="60" step="1">
-  </details>
-
-  <details><summary>Radar theme and map layers</summary>
-    <label>Color theme (map, rings, labels and sweep)</label>
-    <select id="fc_theme"></select>
-    <label>Line brightness: <b id="fc_line_bright_v"></b>%</label>
-    <input id="fc_line_bright" type="range" min="20" max="200" step="10">
-    <label>Line width</label>
-    <select id="fc_line_width"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
-    <label>Layers of the vector map</label>
-    <div id="fc_layers"></div>
-    <p class="mut">Themes are a table in the firmware (components/vectormap/themes.c): one entry adds one. The screensaver map has its own switches in the Display tab.</p>
-  </details>
-
   <details><summary>Map background</summary>
     <label>Show the map under the aircraft</label>
     <select id="fc_map_mode"><option value="0">Off</option><option value="1">After I wake the screen (default)</option><option value="2">Always</option></select>
@@ -219,6 +181,37 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
     <p class="mut" id="rotnote">Auto rotation needs a one-time calibration with two poses.</p>
     <div class="row"><button class="s" id="calA">1. Board upright</button><button class="s" id="calB">2. Turned 90° clockwise</button></div>
   </div>
+  <h3 style="margin:22px 0 4px">Radar look</h3>
+  <h4 style="margin:16px 0 2px">Aircraft, labels and rings</h4>
+    <div class="row"><div><label>Rings</label><select id="fc_rings"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
+    <div><label>Icon size</label><select id="fc_icon_size"><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
+    <div class="row"><div><label>Labels</label><select id="fc_labels"><option value="0">None</option><option value="1">Callsign</option><option value="2">Type</option><option value="3">Altitude</option><option value="4">Callsign + altitude</option></select></div>
+    <div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude</option><option value="1">Speed</option><option value="2">Single color</option></select></div></div>
+    <label>Label the</label>
+    <select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select>
+    <label>Labels on <b id="fc_label_count_v"></b> aircraft</label>
+    <input id="fc_label_count" type="range" min="0" max="20" step="1">
+    <label>Trail length (show them with "Trails" in Shown on the radar)</label>
+    <select id="fc_trails"><option value="3">Short</option><option value="5">Medium</option><option value="8">Long</option></select>
+    <label class="chk"><input type="checkbox" id="fc_smooth"> Move aircraft smoothly between updates</label>
+  <h4 style="margin:16px 0 2px">Shown on the radar</h4>
+    <div id="fc_radar_items"></div>
+    <p class="mut">The same list as the screensaver's (below), for the radar while it is awake.</p>
+  <h4 style="margin:16px 0 2px">Radar sweep animation</h4>
+    <label>Style</label>
+    <select id="fc_sweep_style"><option value="0">Smooth trail</option><option value="1">Beam only (lightest on the processor)</option><option value="2">Dual beam (two opposite beams)</option><option value="3">Long tail (slowly fading)</option></select>
+    <label>One turn takes <b id="fc_sweep_s_v"></b> s</label>
+    <input id="fc_sweep_s" type="range" min="25" max="60" step="1">
+  <h4 style="margin:16px 0 2px">Radar theme and map layers</h4>
+    <label>Color theme (map, rings, labels and sweep)</label>
+    <select id="fc_theme"></select>
+    <label>Line brightness: <b id="fc_line_bright_v"></b>%</label>
+    <input id="fc_line_bright" type="range" min="20" max="200" step="10">
+    <label>Line width</label>
+    <select id="fc_line_width"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
+    <label>Layers of the vector map</label>
+    <div id="fc_layers"></div>
+    <p class="mut">Themes are a table in the firmware (components/vectormap/themes.c): one entry adds one. The screensaver map has its own switches below, in Screensaver.</p>
   </details>
   <details><summary>Screensaver</summary>
   <label>Starts after</label>

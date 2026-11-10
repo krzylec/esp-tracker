@@ -26,7 +26,7 @@ static void put_f(const flight_cfg_t *f) { flights_cfg_set(f); }
 
 static const uint16_t SAVER_OPT[] = {0, 60, 120, 300, 600, 1800};
 #define SAVER_N ((int)(sizeof(SAVER_OPT) / sizeof(SAVER_OPT[0])))
-static const uint8_t TRAIL_OPT[] = {0, 3, 5, 8};
+static const uint8_t TRAIL_OPT[] = {3, FLIGHT_TRAIL_DEF, FLIGHT_TRAIL_MAX};  // length; on / off is the "Trails" switch
 #define TRAIL_N ((int)(sizeof(TRAIL_OPT) / sizeof(TRAIL_OPT[0])))
 
 // ---------- navigation ----------
