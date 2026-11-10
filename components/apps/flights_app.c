@@ -272,12 +272,13 @@ static uint32_t s_static_ms;           // when the static layer was last built
 static int s_seen_radius = -1;         // radius seen by the last frame and when it changed (zoom debounce)
 static uint32_t s_seen_radius_ms;
 static bool s_in_saver;                // the launcher dimmed the screen (map mode "after wake" hides the map then)
-static uint8_t s_sv_items = SAVER_I_ALL;  // ui_cfg_t.saver_items / saver_detail: read when the saver starts and every second in it
+static uint8_t s_sv_items = RADAR_I_ALL;  // ui_cfg_t.saver_items / saver_detail: read when the saver starts and every second in it
 static int s_sv_detail = SAVER_DETAIL_DEF;
 
-// what the radar shows right now: everything while awake, only the selected parts in the screensaver
-static bool shows(unsigned item) { return !s_in_saver || (s_sv_items & item); }
-static bool sweep_on(void) { return s_cfg.sweep && shows(SAVER_I_SWEEP); }
+// what the radar shows right now: the parts selected for the awake look or for the screensaver
+static unsigned items_now(void) { return s_in_saver ? s_sv_items : s_cfg.radar_items; }
+static bool shows(unsigned item) { return (items_now() & item) != 0; }
+static bool sweep_on(void) { return shows(RADAR_I_SWEEP); }
 static int face_pct(void) { return s_in_saver ? s_sv_detail : 100; }  // brightness of the static radar face
 static bool s_map_complete = true;     // all tiles of the last map paint were available
 static uint32_t s_map_try_ms;
@@ -582,7 +583,7 @@ static void draw_static_layer(bool reuse_map)
     arc.width = 1;
     const int fp = face_pct();
     const uint32_t ring_text = dim_rgb(th->ring_text, fp);
-    if (shows(SAVER_I_RINGS)) {
+    if (shows(RADAR_I_RINGS)) {
         arc.color = lv_color_hex(dim_rgb(th->ring, fp));
         for (int i = 1; i <= s_cfg.rings; i++) {
             arc.radius = R_PX * i / s_cfg.rings;
@@ -597,13 +598,13 @@ static void draw_static_layer(bool reuse_map)
         ln.p1.x = cx; ln.p1.y = cy - R_PX; ln.p2.x = cx; ln.p2.y = cy + R_PX;
         lv_draw_line(layer, &ln);
     }
-    if (shows(SAVER_I_COMPASS)) {  // compass marks sit just INSIDE the outer ring (the ring is the edge of the app)
+    if (shows(RADAR_I_COMPASS)) {  // compass marks sit just INSIDE the outer ring (the ring is the edge of the app)
         draw_text(layer, "N", cx - 5, cy - R_PX + 5, dim_rgb(th->north, fp), LV_OPA_COVER, &lv_font_montserrat_14);
         draw_text(layer, "E", cx + R_PX - 18, cy - 8, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
         draw_text(layer, "S", cx - 4, cy + R_PX - 24, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
         draw_text(layer, "W", cx - R_PX + 9, cy - 8, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
     }
-    if (shows(SAVER_I_RINGS)) {  // zoomed out beyond the data feed: dashed ring where the aircraft data ends
+    if (shows(RADAR_I_RINGS)) {  // zoomed out beyond the data feed: dashed ring where the aircraft data ends
         const int fr = s_f.radius_nm;
         if (fr > 0 && radius > fr) {
             const int rr = (int)((float)R_PX * fr / radius + 0.5f);
@@ -618,7 +619,7 @@ static void draw_static_layer(bool reuse_map)
         }
     }
     char tmp[40];
-    for (int i = 1; shows(SAVER_I_COMPASS) && i <= s_cfg.rings; i++) {  // distance labels along the vertical axis
+    for (int i = 1; shows(RADAR_I_COMPASS) && i <= s_cfg.rings; i++) {  // distance labels along the vertical axis
         float nm = (float)radius * i / s_cfg.rings;
         float v = s_cfg.unit_dist == UNIT_DIST_KM ? nm * 1.852f : s_cfg.unit_dist == UNIT_DIST_MI ? nm * 1.15078f : nm;
         if (i == s_cfg.rings) snprintf(tmp, sizeof(tmp), "%.0f %s", v, flights_unit_dist(&s_cfg));
@@ -627,7 +628,7 @@ static void draw_static_layer(bool reuse_map)
         draw_text(layer, tmp, cx + 7, ly, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
     }
     // (the weather source/time caption lives in the statistics overlay: long press on the radar)
-    if (shows(SAVER_I_OWN)) {
+    if (shows(RADAR_I_OWN)) {
         arc.radius = 3; arc.width = 3; arc.color = lv_color_hex(dim_rgb(th->own, fp));  // own position
         lv_draw_arc(layer, &arc);
     }
@@ -798,7 +799,7 @@ static void render_radar(void)
     uint64_t key = (uint64_t)s_cfg.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
     key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && radius > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
     key = key * 1000003u + (uint64_t)(s_cfg.theme | (s_cfg.line_bright << 8) | (s_cfg.line_width << 16)) + ((uint64_t)s_cfg.map_layers << 24);  // look of map + radar face
-    if (s_in_saver) key = key * 1000003u + 1u + s_sv_items + ((uint64_t)s_sv_detail << 8);  // screensaver parts and their level
+    key = key * 1000003u + items_now() + (s_in_saver ? 0x100u + ((uint64_t)s_sv_detail << 9) : 0);  // radar parts (+ saver level)
     int mv = map_view();
     if (mv) {  // the map depends on its kind and the view center (the raster basemap also on which tiles have arrived, see below)
         key = key * 1000003u + 1 + mv + ((uint64_t)s_cfg.map_bright << 16);  // brightness change rebuilds the layer
@@ -881,7 +882,7 @@ static void render_radar(void)
     // --- aircraft icons: cached sprite masks blended straight into the canvas (far ones first, near ones on top)
     static int16_t s_ax[FLIGHTS_MAX], s_ay[FLIGHTS_MAX];
     static bool s_vis[FLIGHTS_MAX];
-    const bool show_ac = shows(SAVER_I_AIRCRAFT);
+    const bool show_ac = shows(RADAR_I_AIRCRAFT);
     {
         uint16_t *cbuf = (uint16_t *)s_cbuf;
         // wide views (500 nm and more) use the smallest sprite so that many icons stay readable
@@ -950,7 +951,7 @@ static void render_radar(void)
 
     // --- trails
     float cosl = cosf((float)s_f.center_lat * (float)M_PI / 180.0f);
-    if (s_cfg.trails && show_ac && shows(SAVER_I_TRAILS)) {
+    if (s_cfg.trails && show_ac && shows(RADAR_I_TRAILS)) {
         for (int i = 0; i < s_f.count; i++) {
             const aircraft_t *a = &s_f.list[i];
             if (!a->trail_n) continue;
@@ -1004,7 +1005,7 @@ static void render_radar(void)
             if (!((a->flags & FLIGHT_F_EMERGENCY) && !blink)) lv_draw_arc(layer, &arc);
         }
         // labels
-        if (s_cfg.labels != LABEL_NONE && (s_lab[i] || sel) && shows(SAVER_I_LABELS)) {
+        if (s_cfg.labels != LABEL_NONE && (s_lab[i] || sel) && shows(RADAR_I_LABELS)) {
             char alt[16], t[32];
             flights_fmt_alt(&s_cfg, a, alt, sizeof(alt));
             switch (s_cfg.labels) {
@@ -1120,8 +1121,8 @@ static void apply_frame_rate(void)
     if (!s_frame) return;
     uint32_t ms;
     // at 30+ s per turn the beam moves well under a degree per frame, so a few frames per second look just as smooth
-    if (s_in_saver) ms = sweep_on() ? 100 : shows(SAVER_I_AIRCRAFT) ? 600 : 1000;  // no sweep, no aircraft: nothing moves
-    else if (s_cfg.sweep) ms = FRAME_MS;
+    if (s_in_saver) ms = sweep_on() ? 100 : shows(RADAR_I_AIRCRAFT) ? 600 : 1000;  // no sweep, no aircraft: nothing moves
+    else if (sweep_on()) ms = FRAME_MS;
     else if (s_cfg.smooth || s_f.alert || s_cfg.trails) ms = 400;
     else ms = 1000;
     s_base_ms = s_cur_ms = ms;

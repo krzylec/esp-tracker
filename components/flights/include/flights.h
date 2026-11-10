@@ -75,7 +75,7 @@ typedef struct {
     uint8_t trails;          // trail length in points, 0 = off .. FLIGHT_TRAIL_MAX
     uint8_t smooth;          // 1 = move aircraft smoothly between updates (dead reckoning)
     // sweep animation
-    uint8_t sweep;           // 1 = rotating radar sweep with fading echoes
+    uint8_t sweep;           // legacy mirror of radar_items & RADAR_I_SWEEP (kept for older firmware and backups)
     uint8_t sweep_s;         // seconds per revolution, 25..60 (default 30)
     // alert
     uint8_t alert_nm;        // highlight when an aircraft is closer than this, 0 = off
@@ -105,6 +105,8 @@ typedef struct {
     uint8_t line_bright;     // brightness of the map lines in percent, 20..200 (default 100)
     uint8_t line_width;      // map line width 1..3 (default 2)
     uint16_t map_layers;     // VM_L_* mask of the awake map (default all)
+    // parts of the awake radar (appended later; older blobs get all of them, the sweep bit from `sweep`)
+    uint8_t radar_items;     // RADAR_I_* mask (settings.h); `sweep` above mirrors its sweep bit for older firmware
 } flight_cfg_t;
 
 typedef struct {

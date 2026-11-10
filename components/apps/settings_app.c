@@ -144,7 +144,13 @@ void set_switch_cb(lv_event_t *e)
     if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); return; }
     if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
     if (id == SW_SAVCITY) { flight_cfg_t f = set_cf(); f.saver_cities = on; put_f(&f); return; }
-    if (id == SW_SWEEP) { flight_cfg_t f = set_cf(); f.sweep = on; put_f(&f); return; }
+    if (id >= SW_RADAR0 && id <= SW_RADAR_LAST) {
+        flight_cfg_t f = set_cf();
+        const uint8_t bit = (uint8_t)(1u << (id - SW_RADAR0));
+        f.radar_items = on ? (f.radar_items | bit) : (f.radar_items & ~bit);
+        put_f(&f);
+        return;
+    }
     if (id >= SW_SAVER0 && id <= SW_SAVER_LAST) {
         ui_cfg_t u = set_cu();
         const uint8_t bit = (uint8_t)(1u << (id - SW_SAVER0));

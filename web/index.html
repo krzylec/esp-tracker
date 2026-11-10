@@ -128,8 +128,12 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
     <label class="chk"><input type="checkbox" id="fc_smooth"> Move aircraft smoothly between updates</label>
   </details>
 
+  <details><summary>Shown on the radar</summary>
+    <div id="fc_radar_items"></div>
+    <p class="mut">The same list as the screensaver's (Display &amp; Clock tab), for the radar while it is awake.</p>
+  </details>
+
   <details><summary>Radar sweep animation</summary>
-    <label class="chk"><input type="checkbox" id="fc_sweep"> Rotating sweep with fading echoes</label>
     <label>Style</label>
     <select id="fc_sweep_style"><option value="0">Smooth trail</option><option value="1">Beam only (lightest on the processor)</option><option value="2">Dual beam (two opposite beams)</option><option value="3">Long tail (slowly fading)</option></select>
     <label>One turn takes <b id="fc_sweep_s_v"></b> s</label>
@@ -380,7 +384,12 @@ function fill(s){cur=s;
   $('ssid').value=s.wifi_ssid;$('lat').value=s.lat;$('lon').value=s.lon;
   $('radius').value=s.radius_nm;$('refresh').value=s.refresh_s;$('bright').value=s.brightness;
   $('locsrc').value=s.loc_source;$('demo').checked=!!s.flights_demo;$('saver').value=String(s.saver_s);$('rot').value=String(s.rotation);rotUi();upd()}
-const SAVER_ITEMS=['Aircraft','Aircraft labels','Trails','Sweep','Range rings','Compass and distances','Own position'];
+let RADAR_ITEMS=['Aircraft','Aircraft labels','Trails','Sweep','Range rings','Compass and distances','Own position'];  // replaced by the board's list
+// RADAR_I_* checkboxes (same list for the awake radar and the screensaver): render once, then tick from the mask
+function itemsFill(box,mask){if(typeof mask!=='number')return;
+  if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
+  box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
+function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
 const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy'],chk:['night_on','show_seconds','home_clock']};
 for(let h=0;h<24;h++)['ui_night_start_h','ui_night_end_h'].forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)});
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
@@ -388,12 +397,10 @@ UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);
 async function loadUi(){try{const u=await api('/api/ui');
   if(!$('ui_tz').options.length)u.tz_names.forEach((n,i)=>{const o=document.createElement('option');o.value=i;o.textContent=n;$('ui_tz').appendChild(o)});
   UIF.sel.concat(UIF.rng).forEach(k=>{$('ui_'+k).value=u[k]});UIF.chk.forEach(k=>{$('ui_'+k).checked=!!u[k]});
-  if(typeof u.saver_items==='number'&&!$('ui_saver_items').children.length)$('ui_saver_items').innerHTML=SAVER_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${n}</label>`).join('');
-  document.querySelectorAll('#ui_saver_items input').forEach(x=>x.checked=!!((u.saver_items>>x.dataset.bit)&1));uiUpd();
+  itemsFill($('ui_saver_items'),u.saver_items);uiUpd();
   const s=await api('/api/status');$('clocknow').textContent=s.time?'Board time now: '+s.time:'The board has no time yet (it is set over the internet after Wi-Fi connects).'}catch(e){}}
 async function saveUi(){const b={};UIF.sel.concat(UIF.rng).forEach(k=>b[k]=+$('ui_'+k).value);UIF.chk.forEach(k=>b[k]=$('ui_'+k).checked?1:0);
-  const ix=document.querySelectorAll('#ui_saver_items input');  // not rendered: leave the device mask alone
-  if(ix.length){b.saver_items=0;ix.forEach(x=>{if(x.checked)b.saver_items|=1<<x.dataset.bit})}
+  const sm=itemsMask($('ui_saver_items'));if(sm!==null)b.saver_items=sm;  // not rendered: leave the device mask alone
   await api('/api/ui',{...J,body:JSON.stringify(b)})}
 function upd(){$('rv').textContent=$('radius').value;$('rkm').textContent=Math.round($('radius').value*1.852);
   $('fv').textContent=$('refresh').value;$('bv').textContent=$('bright').value}
@@ -442,7 +449,7 @@ async function waitReboot(){
 
 // ---- flights configuration (radar look, filters, units...) ----
 const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','map_style','sweep_style','wx_mode','theme','line_width'],
- rng:['max_aircraft','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright'],chk:['hide_ground','hide_vehicles','only_moving','callsign_only','smooth','sweep','map_saver','saver_airports','saver_cities','wx_anim'],
+ rng:['max_aircraft','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright'],chk:['hide_ground','hide_vehicles','only_moving','callsign_only','smooth','map_saver','saver_airports','saver_cities','wx_anim'],
  txt:['callsigns','custom_url','alt_min_ft','alt_max_ft','map_url']};
 function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=k!=='1'?'block':'none';$('mapdlbox').style.display=t?'block':'none'}
 function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=$('fc_'+k).value})}
@@ -451,6 +458,8 @@ $('fc_map_kind').onchange=mapKindUi;
 async function loadFcfg(){
   try{const c=await api('/api/flights/config');
     if(c.themes)$('fc_theme').innerHTML=c.themes.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('');
+    if(c.radar_item_names)RADAR_ITEMS=c.radar_item_names;
+    itemsFill($('fc_radar_items'),c.radar_items);
     if(c.layers)$('fc_layers').innerHTML=c.layers.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${n}</label>`).join('');
     document.querySelectorAll('#fc_layers input').forEach(x=>x.checked=!!((c.map_layers>>x.dataset.bit)&1));
     FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{$('fc_'+k).value=c[k]});
@@ -462,6 +471,7 @@ async function saveFc(){
   const b={};
   FCF.sel.concat(FCF.rng).forEach(k=>{const v=$('fc_'+k).value;if(v!=='')b[k]=+v});  // a select with no matching option keeps the device value
   FCF.chk.forEach(k=>b[k]=$('fc_'+k).checked?1:0);
+  const rm=itemsMask($('fc_radar_items'));if(rm!==null)b.radar_items=rm;
   const lx=document.querySelectorAll('#fc_layers input');  // no switches loaded: leave the device layers alone
   if(lx.length){b.map_layers=0;lx.forEach(x=>{if(x.checked)b.map_layers|=1<<x.dataset.bit})}
   b.callsigns=$('fc_callsigns').value;b.custom_url=$('fc_custom_url').value.trim();b.map_url=$('fc_map_url').value.trim();
@@ -575,7 +585,7 @@ const isAlarm=el=>!!el.closest('#alarms')||/^(al_|wz)/.test(el.id);
 // one request per change, to the endpoint that owns the field: ui_* -> /api/ui, fc_* -> /api/flights/config, the rest -> /api/settings
 function owner(el,part){
   if(/^ui_/.test(el.id)||el.closest('#ui_saver_items'))return ['ui',saveUi];
-  if(/^fc_/.test(el.id)||el.closest('#fc_layers'))return ['fc',saveFc];
+  if(/^fc_/.test(el.id)||el.closest('#fc_layers')||el.closest('#fc_radar_items'))return ['fc',saveFc];
   return ['set_'+part,()=>save(part,1,1)]}
 liveBind($('t-radar'),el=>el.id==='gpssim'?null:owner(el,'radar'));
 liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'?null:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));

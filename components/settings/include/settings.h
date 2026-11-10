@@ -45,20 +45,23 @@ typedef struct {
     int8_t fit_dx;          // screen fit: shift of the whole picture to the right in pixels (-20..20)
     int8_t fit_dy;          // screen fit: shift of the whole picture down in pixels (-20..20)
     // screensaver content (appended later: older blobs get the defaults = everything shown at the default level)
-    uint8_t saver_items;    // SAVER_I_* mask: what the radar screensaver draws
+    uint8_t saver_items;    // RADAR_I_* mask: what the radar draws in the screensaver (flight_cfg_t.radar_items: awake)
     uint8_t saver_detail;   // brightness of the static parts (rings, compass, map, clock) in the screensaver, % (20..200, default 100)
 } ui_cfg_t;
 
-// ui_cfg_t.saver_items: parts of the radar screensaver (the map items live in flight_cfg_t: map_saver, saver_airports, saver_cities)
-#define SAVER_I_AIRCRAFT 0x01u
-#define SAVER_I_LABELS   0x02u  // aircraft labels
-#define SAVER_I_TRAILS   0x04u
-#define SAVER_I_SWEEP    0x08u
-#define SAVER_I_RINGS    0x10u  // range rings + the cross
-#define SAVER_I_COMPASS  0x20u  // N/E/S/W marks + ring distances
-#define SAVER_I_OWN      0x40u  // own position mark
-#define SAVER_I_COUNT    7
-#define SAVER_I_ALL      ((1u << SAVER_I_COUNT) - 1u)
+// Parts of the radar, one list for both looks: ui_cfg_t.saver_items (screensaver) and flight_cfg_t.radar_items (awake).
+// The map items live in flight_cfg_t too (awake: map_layers; screensaver: map_saver, saver_airports, saver_cities).
+#define RADAR_I_AIRCRAFT 0x01u
+#define RADAR_I_LABELS   0x02u  // aircraft labels
+#define RADAR_I_TRAILS   0x04u
+#define RADAR_I_SWEEP    0x08u
+#define RADAR_I_RINGS    0x10u  // range rings + the cross
+#define RADAR_I_COMPASS  0x20u  // N/E/S/W marks + ring distances
+#define RADAR_I_OWN      0x40u  // own position mark
+#define RADAR_I_COUNT    7
+#define RADAR_I_ALL      ((1u << RADAR_I_COUNT) - 1u)
+/** Display name of RADAR_I_* bit i (0..RADAR_I_COUNT-1); NULL when out of range. */
+const char *radar_item_name(int i);
 #define SAVER_DETAIL_MIN 20
 #define SAVER_DETAIL_MAX 200
 #define SAVER_DETAIL_DEF 100

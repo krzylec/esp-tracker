@@ -169,10 +169,15 @@ static void ui_defaults(ui_cfg_t *u)
     *u = (ui_cfg_t){.version = 1, .tz = 2, .clock_24h = 1, .clock_style = 0, .saver_mode = 0, .saver_dim = 25, .night_on = 0,
                     .night_start_h = 22, .night_end_h = 7, .night_bright = 5, .home_clock = 1, .show_seconds = 0,
                     .saver_clock_size = 1, .volume = 60, .fit_inset = 7, .fit_dx = 0, .fit_dy = 0,
-                    .saver_items = SAVER_I_ALL, .saver_detail = SAVER_DETAIL_DEF};
+                    .saver_items = RADAR_I_ALL, .saver_detail = SAVER_DETAIL_DEF};
 }
 
 void uicfg_defaults(ui_cfg_t *out) { ui_defaults(out); }
+
+static const char *const RADAR_ITEM_NAMES[RADAR_I_COUNT] = {"Aircraft", "Aircraft labels", "Trails", "Sweep",
+                                                           "Range rings", "Compass and distances", "Own position"};
+
+const char *radar_item_name(int i) { return i >= 0 && i < RADAR_I_COUNT ? RADAR_ITEM_NAMES[i] : NULL; }
 
 void settings_defaults(settings_t *out)
 {
@@ -203,7 +208,7 @@ static void ui_sanitize(ui_cfg_t *u)
     if (u->fit_dx > 20) u->fit_dx = 20;
     if (u->fit_dy < -20) u->fit_dy = -20;
     if (u->fit_dy > 20) u->fit_dy = 20;
-    u->saver_items &= SAVER_I_ALL;
+    u->saver_items &= RADAR_I_ALL;
     if (u->saver_detail < SAVER_DETAIL_MIN || u->saver_detail > SAVER_DETAIL_MAX) u->saver_detail = SAVER_DETAIL_DEF;
 }
 

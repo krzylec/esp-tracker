@@ -140,12 +140,16 @@ static void build_display(void)
     row_text("Screen fit", ">", NAV(P_FIT, 0));
 }
 
+// the radar parts (RADAR_I_*): the same switch list on the radar page and the screensaver page
+static void row_items(unsigned mask, int first_id)
+{
+    for (int i = 0; i < RADAR_I_COUNT; i++) row_switch(radar_item_name(i), first_id + i, (mask >> i) & 1);
+}
+
 // Everything the screensaver does in one place: when it starts, what it shows and how bright. Backlight dims the whole panel;
 // "Rings, map and clock" only the static parts, which are the ones that burn into an AMOLED.
 static void build_saver(void)
 {
-    static const char *const ITEM_NAME[SAVER_I_COUNT] = {"Aircraft", "Aircraft labels", "Trails", "Sweep", "Range rings",
-                                                         "Compass and distances", "Own position"};
     char b[40];
     settings_t s = set_cs();
     ui_cfg_t u = set_cu();
@@ -158,7 +162,7 @@ static void build_saver(void)
     row_slider("Rings, map and clock", SL_SAVER_DETAIL, SAVER_DETAIL_MIN, SAVER_DETAIL_MAX, u.saver_detail);
     row_text("Clock", CLK_SIZE[u.saver_clock_size], A_SAVER_CLK);
     row_heading("On the radar");
-    for (int i = 0; i < SAVER_I_COUNT; i++) row_switch(ITEM_NAME[i], SW_SAVER0 + i, (u.saver_items >> i) & 1);
+    row_items(u.saver_items, SW_SAVER0);
     row_switch("Map lines", SW_MAPSAVER, f.map_saver);
     row_switch("Airports", SW_SAVAPT, f.saver_airports);
     row_switch("Cities", SW_SAVCITY, f.saver_cities);
@@ -202,9 +206,10 @@ static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
     row_text("Range rings", b, A_RINGS);
     if (f->trails == 0) snprintf(b, sizeof(b), "Off"); else snprintf(b, sizeof(b), "%d points", f->trails);
     row_text("Trails", b, A_TRAILS);
-    row_switch("Radar sweep", SW_SWEEP, f->sweep);
     row_slider("Sweep turn time", SL_SWEEP_S, 25, 60, f->sweep_s);
     row_text("Sweep style", SWEEP_NAME[f->sweep_style > SWEEP_LONG ? 0 : f->sweep_style], A_SWEEP_STYLE);
+    row_heading("On the radar");
+    row_items(f->radar_items, SW_RADAR0);
 }
 
 static void build_flights_map(const settings_t *s, const flight_cfg_t *f)

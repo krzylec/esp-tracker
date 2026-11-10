@@ -474,7 +474,7 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "color_mode", c->color_mode);
     cJSON_AddNumberToObject(o, "trails", c->trails);
     cJSON_AddNumberToObject(o, "smooth", c->smooth);
-    cJSON_AddNumberToObject(o, "sweep", c->sweep);
+    cJSON_AddNumberToObject(o, "radar_items", c->radar_items);
     cJSON_AddNumberToObject(o, "sweep_s", c->sweep_s);
     cJSON_AddNumberToObject(o, "alert_nm", c->alert_nm);
     cJSON_AddNumberToObject(o, "source", c->source);
@@ -497,6 +497,8 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "map_layers", c->map_layers);
     cJSON *names = cJSON_AddArrayToObject(o, "themes");  // read-only: the panel builds its theme list from this
     for (int i = 0; i < vm_theme_count(); i++) cJSON_AddItemToArray(names, cJSON_CreateString(vm_theme_get(i)->name));
+    cJSON *items = cJSON_AddArrayToObject(o, "radar_item_names");  // read-only: RADAR_I_* bit order, for radar_items and saver_items
+    for (int i = 0; i < RADAR_I_COUNT; i++) cJSON_AddItemToArray(items, cJSON_CreateString(radar_item_name(i)));
     cJSON *layers = cJSON_AddArrayToObject(o, "layers");  // read-only: VM_L_* bit order, the panel builds its switches from this
     for (int i = 0; i < VM_L_COUNT; i++) cJSON_AddItemToArray(layers, cJSON_CreateString(vm_layer_name(i)));
     return o;
@@ -527,7 +529,12 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "color_mode", c.color_mode);
     FNUM(j, "trails", c.trails);
     FNUM(j, "smooth", c.smooth);
-    FNUM(j, "sweep", c.sweep);
+    FNUM(j, "radar_items", c.radar_items);
+    {   // backups from before radar_items carry only the sweep switch
+        const cJSON *sw = cJSON_GetObjectItem(j, "sweep");
+        if (cJSON_IsNumber(sw) && !cJSON_GetObjectItem(j, "radar_items"))
+            c.radar_items = sw->valuedouble != 0 ? (c.radar_items | RADAR_I_SWEEP) : (c.radar_items & ~RADAR_I_SWEEP);
+    }
     FNUM(j, "sweep_s", c.sweep_s);
     FNUM(j, "alert_nm", c.alert_nm);
     FNUM(j, "source", c.source);

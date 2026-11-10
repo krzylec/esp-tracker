@@ -85,6 +85,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->line_bright = 100;
     c->line_width = 2;
     c->map_layers = VM_L_ALL;
+    c->radar_items = RADAR_I_ALL;
     c->saver_airports = 1;
     c->map_style = MAPSTYLE_ESRI_DARK;
     c->map_bright = 150;
@@ -116,7 +117,6 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->color_mode > COLOR_SINGLE) c->color_mode = COLOR_ALT;
     if (c->trails > FLIGHT_TRAIL_MAX) c->trails = FLIGHT_TRAIL_MAX;
     c->smooth = !!c->smooth;
-    c->sweep = !!c->sweep;
     if (c->sweep_s < 25) c->sweep_s = 25;  // a calm sweep: 25 s per turn at the fastest, up to a minute
     if (c->sweep_s > 60) c->sweep_s = 60;
     if (c->alert_nm > 50) c->alert_nm = 50;
@@ -129,6 +129,8 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->line_bright < 20 || c->line_bright > 200) c->line_bright = 100;
     if (c->line_width < 1 || c->line_width > 3) c->line_width = 2;
     c->map_layers &= VM_L_ALL;
+    c->radar_items &= RADAR_I_ALL;
+    c->sweep = (c->radar_items & RADAR_I_SWEEP) != 0;  // legacy mirror
     if (c->map_kind > MAPK_VECTOR) c->map_kind = MAPK_STREETS;
     c->map_saver = !!c->map_saver;
     c->saver_airports = !!c->saver_airports;
@@ -150,7 +152,7 @@ static void cfg_load(void)
     flights_cfg_defaults(&tmp);
     size_t len = 0;
     // blob layout history: v1 ended before map_mode, then map_mode+map_url were appended, then sweep_style, then map_kind+map_saver, then wx_mode+wx_opacity+wx_anim, then saver_airports + saver_cities (blobs of 264 bytes or less keep the pre-filled defaults airports on / cities off), then map_style (blobs shorter than offsetof(map_style)+1 keep the default Esri dark gray: tmp is pre-filled), then theme + line_bright + line_width + map_layers (shorter blobs keep the pre-filled defaults: nvs_get_blob writes only len bytes), then label_rank (stored in the former padding byte: defaults memset to 0, so older blobs read 0 = nearest) (a shorter blob keeps the defaults for them: tmp is pre-filled)
-    _Static_assert(sizeof(flight_cfg_t) == 274, "flight_cfg_t size changed: append fields only and extend the migration below");
+    _Static_assert(sizeof(flight_cfg_t) == 276, "flight_cfg_t size changed: append fields only and extend the migration below");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode) && len <= sizeof(tmp)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode
@@ -163,6 +165,8 @@ static void cfg_load(void)
             if (len < offsetof(flight_cfg_t, map_saver) + 1) { tmp.map_kind = MAPK_STREETS; tmp.map_saver = 0; }  // older blob: bytes there are padding
             if (len < offsetof(flight_cfg_t, saver_airports) + 1) { tmp.saver_airports = 1; tmp.saver_cities = 0; }  // older blob: new defaults
             if (len < offsetof(flight_cfg_t, map_bright) + 1) tmp.map_bright = 150;  // older blob: the default look is brighter now
+            if (len < offsetof(flight_cfg_t, radar_items) + 1)  // older blob: every radar part on, the sweep as its old switch said
+                tmp.radar_items = tmp.sweep ? RADAR_I_ALL : (RADAR_I_ALL & ~RADAR_I_SWEEP);
             cfg_sanitize(&tmp);
             s_cfg = tmp;
         }
