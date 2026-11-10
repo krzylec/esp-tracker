@@ -1,0 +1,152 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define FLIGHTS_MAX 100
+#define FLIGHT_TRAIL_MAX 8
+
+// aircraft_t.flags
+#define FLIGHT_F_HIGHLIGHT 0x01  // matches the callsign highlight list
+#define FLIGHT_F_MILITARY 0x02   // military flag from the ADS-B database
+#define FLIGHT_F_EMERGENCY 0x04  // squawk 7500 / 7600 / 7700
+
+typedef struct {
+    float lat, lon;
+} flight_pos_t;
+
+typedef struct {
+    char hex[8];
+    char callsign[10];
+    char type[6];        // ICAO type, e.g. B738
+    char reg[12];        // registration
+    char cat[3];         // ADS-B emitter category, e.g. A3 (large), A5 (heavy), A7 (rotorcraft), C2 (ground vehicle)
+    char squawk[5];
+    double lat, lon;
+    int alt_ft;          // barometric altitude, -1 if unknown
+    bool on_ground;
+    float gs_kn;         // ground speed
+    float track;         // heading over ground, degrees
+    int vs_fpm;          // vertical speed, feet per minute (0 if unknown)
+    float dist_nm;       // distance from the radar center
+    float brg;           // bearing from the radar center, degrees (0 = north)
+    uint8_t flags;       // FLIGHT_F_*
+    uint8_t trail_n;     // valid entries in trail
+    flight_pos_t trail[FLIGHT_TRAIL_MAX];  // previous positions, oldest first
+} aircraft_t;
+
+// ---------- configuration (stored in NVS as one blob, edited from the web panel) ----------
+enum { UNIT_ALT_FT = 0, UNIT_ALT_FL = 1, UNIT_ALT_M = 2 };        // FL = flight level above 18000 ft
+enum { UNIT_SPD_KT = 0, UNIT_SPD_KMH = 1, UNIT_SPD_MPH = 2 };
+enum { UNIT_DIST_NM = 0, UNIT_DIST_KM = 1, UNIT_DIST_MI = 2 };
+enum { LABEL_NONE = 0, LABEL_CALLSIGN = 1, LABEL_TYPE = 2, LABEL_ALT = 3, LABEL_CALLSIGN_ALT = 4 };
+enum { COLOR_ALT = 0, COLOR_SPEED = 1, COLOR_SINGLE = 2 };
+enum { SRC_ADSBLOL = 0, SRC_AIRPLANES_LIVE = 1, SRC_CUSTOM = 2 };
+enum { MAP_OFF = 0, MAP_ON_WAKE = 1, MAP_ALWAYS = 2 };
+enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABELRANK_HIGHEST = 3 };
+enum { MAPSTYLE_ESRI_DARK = 0, MAPSTYLE_ESRI_LIGHT = 1, MAPSTYLE_OSM = 2 };  // map_style: where the background tiles come from
+enum { MAPK_STREETS = 0, MAPK_TILES = 1, MAPK_VECTOR = 2 };  // map type: vector + street tiles when zoomed in (default), photo tiles only, vector only (offline)
+enum { SWEEP_SMOOTH = 0, SWEEP_BEAM = 1, SWEEP_DUAL = 2, SWEEP_LONG = 3 };  // beam: no trail, the cheapest; dual: two opposite beams; long: a slowly fading tail
+
+typedef struct {
+    uint8_t version;
+    // units
+    uint8_t unit_alt, unit_spd, unit_dist;
+    // filters
+    uint8_t hide_ground;     // hide aircraft on the ground
+    uint8_t hide_vehicles;   // hide ground vehicles / obstacles (category C*)
+    uint8_t only_moving;     // hide aircraft slower than 30 kt
+    uint8_t max_aircraft;    // radar / list cap, 5..FLIGHTS_MAX
+    uint16_t alt_min_ft;     // altitude window, 0 / 0 = no limit
+    uint16_t alt_max_ft;
+    uint8_t callsign_only;   // 1 = show only callsigns matching the highlight list
+    char callsigns[40];      // comma separated callsign prefixes, e.g. "LOT,RYR,WZZ"
+    // radar look
+    uint8_t rings;           // 1..4
+    uint8_t labels;          // LABEL_*
+    uint8_t label_count;     // how many nearest aircraft get a label (0..20)
+    uint8_t icon_size;       // 1 small, 2 medium, 3 large
+    uint8_t color_mode;      // COLOR_*
+    uint8_t trails;          // trail length in points, 0 = off .. FLIGHT_TRAIL_MAX
+    uint8_t smooth;          // 1 = move aircraft smoothly between updates (dead reckoning)
+    // sweep animation
+    uint8_t sweep;           // 1 = rotating radar sweep with fading echoes
+    uint8_t sweep_s;         // seconds per revolution, 25..60 (default 30)
+    // alert
+    uint8_t alert_nm;        // highlight when an aircraft is closer than this, 0 = off
+    // data source
+    uint8_t source;          // SRC_*
+    char custom_url[96];     // for SRC_CUSTOM; may contain {lat} {lon} {r}
+    // map background (appended later: older stored blobs are shorter and get these defaults)
+    uint8_t map_mode;        // MAP_*: off / only after the screen was woken / always
+    char map_url[96];        // tile URL template with {z} {x} {y}; empty = OpenStreetMap standard tiles
+    uint8_t sweep_style;     // SWEEP_*: smooth fading trail or a lone beam (lightest on the CPU)
+    uint8_t map_kind;        // MAPK_*: vector + streets (default), photo tiles, vector only
+    uint8_t map_saver;       // 1 = show the vector map (dim, no labels) in the screensaver too
+    // weather radar overlay (RainViewer), appended later: older blobs get these defaults
+    uint8_t wx_mode;         // 0 = off (default), 1 = on while the screen is awake (never in the screensaver)
+    uint8_t wx_opacity;      // 20..100 %, default 60
+    uint8_t wx_anim;         // 1 = loop the last ~hour of radar frames
+    // which aircraft get the label (appended later; sits in the former tail padding, so the size is unchanged)
+    uint8_t label_rank;      // LABELRANK_*: the label_count nearest / lowest / fastest / highest aircraft
+    // screensaver map items (appended later; map_saver above is the "map lines" switch). Older blobs get airports on, cities off.
+    uint8_t saver_airports;  // 1 = dim airport markers + ICAO codes in the screensaver (default)
+    uint8_t saver_cities;    // 1 = dim city dots + names in the screensaver (default off)
+    // tile source of the map background (appended later; older blobs get 0)
+    uint8_t map_style;       // MAPSTYLE_*: Esri dark gray / Esri light gray (both without labels) / OpenStreetMap; map_url overrides
+    uint8_t map_bright;      // map background brightness in percent, 40..250 (default 150); 0 in older blobs = default
+    // radar look of the vector map (appended later; blobs of 268 bytes or less get these defaults)
+    uint8_t theme;           // color theme index (vm_theme_t table in vectormap/themes.c), 0 = Classic
+    uint8_t line_bright;     // brightness of the map lines in percent, 20..200 (default 100)
+    uint8_t line_width;      // map line width 1..3 (default 2)
+    uint16_t map_layers;     // VM_L_* mask of the awake map (default all)
+} flight_cfg_t;
+
+typedef struct {
+    aircraft_t list[FLIGHTS_MAX];  // sorted by distance, nearest first
+    int count;                     // entries in list
+    int total;                     // aircraft received before filtering / truncation
+    double center_lat, center_lon;
+    int radius_nm;
+    bool demo;
+    bool ok;                       // last update succeeded
+    char status[48];
+    uint32_t age_ms;               // time since last successful update, UINT32_MAX if never
+    bool alert;                    // an aircraft is inside the alert distance
+    char alert_hex[8];
+} flights_snapshot_t;
+
+/** Loads the configuration and starts the background fetch task (live API or demo data per settings). */
+esp_err_t flights_start(void);
+/** Copies the latest data. The snapshot is large (~17 KB): allocate it in PSRAM, never on a stack or in internal .bss. */
+void flights_get(flights_snapshot_t *out);
+/** Requests an immediate refresh (e.g. after a settings change). */
+void flights_refresh_now(void);
+/** Radius the radar currently shows, 0 when it is closed. Above 250 nm (the reach of the feeds) the whole view is sampled
+ *  point by point; up to 250 nm the fetch radius is settings_t.radius_nm. */
+void flights_set_view_nm(int nm);
+/** Stops fetching while true (a firmware upload is running); a fetch already in progress finishes first. */
+void flights_set_paused(bool paused);
+
+void flights_cfg_get(flight_cfg_t *out);
+/** Validates, saves and applies a configuration (also triggers a refresh). */
+esp_err_t flights_cfg_set(const flight_cfg_t *in);
+void flights_cfg_defaults(flight_cfg_t *out);
+
+/** East / north offset (nautical miles) from the radar center, advanced by `age_s` seconds of flight. */
+void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float *north_nm);
+
+// text helpers honoring the configured units
+void flights_fmt_alt(const flight_cfg_t *c, const aircraft_t *a, char *out, size_t n);
+void flights_fmt_speed(const flight_cfg_t *c, float kn, char *out, size_t n);
+void flights_fmt_dist(const flight_cfg_t *c, float nm, char *out, size_t n);
+const char *flights_unit_dist(const flight_cfg_t *c);
+
+#ifdef __cplusplus
+}
+#endif

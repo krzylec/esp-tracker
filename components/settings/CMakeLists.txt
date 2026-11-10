@@ -1,0 +1,18 @@
+idf_component_register(SRCS "settings.c" INCLUDE_DIRS "include" REQUIRES nvs_flash)
+
+# Domyslne Wi-Fi (tylko lokalnie): secrets.local w korzeniu projektu, poza gitem.
+set(_secrets "${PROJECT_DIR}/secrets.local")
+if(EXISTS "${_secrets}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_secrets}")
+    file(STRINGS "${_secrets}" _lines)
+    foreach(_l ${_lines})
+        if(_l MATCHES "^WIFI_SSID=(.*)$")
+            set(_ssid "${CMAKE_MATCH_1}")
+        elseif(_l MATCHES "^WIFI_PASS=(.*)$")
+            set(_pass "${CMAKE_MATCH_1}")
+        endif()
+    endforeach()
+    if(_ssid)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE DEFAULT_WIFI_SSID="${_ssid}" DEFAULT_WIFI_PASS="${_pass}")
+    endif()
+endif()

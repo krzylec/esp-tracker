@@ -1,0 +1,107 @@
+#pragma once
+// Internal interface of the Settings app, shared by settings_*.c only.
+//   settings_app.c    app lifecycle, page navigation, actions and value commits
+//   settings_rows.c   row widgets (text, info, slider, switch), buttons, screen-fit preview ring
+//   settings_pages.c  page builders, page table, live text
+//   settings_wifi.c   Wi-Fi pages, scan, connect and forget jobs, password page
+#include <stdbool.h>
+#include <stddef.h>
+#include "apps_internal.h"
+#include "settings.h"
+#include "flights.h"
+#include "vectormap.h"
+#include "ui_theme.h"
+#include "ui_geom.h"
+
+#define SET_ROW_W 300
+#define SET_EXTRA_MAX 6  // widgets outside the list (keyboard, buttons) of one page
+
+typedef enum {
+    P_MAIN, P_DISPLAY, P_CLOCK, P_WIFI, P_SCAN, P_PASS, P_NET, P_CONNECT, P_FLIGHTS, P_MAPDL, P_LOCATION, P_SYSTEM, P_CONFIRM, P_FIT, P_MAPLOOK,
+    P_SAVER, P_COUNT
+} page_t;
+
+enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NAV_BASE are navigation: base + page + (ctx << 8)
+    A_BACK = 1, A_SAVER_T, A_SAVER_MODE, A_NIGHT_START, A_NIGHT_END, A_ROT, A_TZ, A_STYLE, A_LOCSRC,
+    A_UNIT_ALT, A_UNIT_SPD, A_UNIT_DIST, A_SWEEP_STYLE, A_LABELS, A_LABELRANK, A_RINGS, A_TRAILS, A_MAPMODE, A_MAPKIND, A_MAPSTYLE, A_MAPDL, A_THEME, A_LINEWIDTH,
+    A_SCAN, A_PHONE, A_PICK, A_CONNECT_SAVED, A_FORGET, A_RESTART, A_SAVER_CLK, A_SOUND,
+    SL_BRIGHT, SL_SAVER_DIM, SL_NIGHT_BRIGHT, SL_SWEEP_S, SL_RADIUS, SL_REFRESH, SL_VOLUME, SL_FIT, SL_FITX, SL_FITY,
+    SW_NIGHT, SW_24H, SW_SECONDS, SW_HOMECLK, SW_SWEEP, SW_MAPSAVER, SW_SAVAPT, SW_SAVCITY, SW_DEMO, SL_MAXAC, SW_WX, SW_WXANIM, SL_WXOP, SL_MAPBRIGHT, SL_LINEBRIGHT,
+    SL_SAVER_DETAIL,
+    SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
+    SW_SAVER0, SW_SAVER_LAST = SW_SAVER0 + SAVER_I_COUNT - 1,  // one switch per SAVER_I_* bit
+};
+#define NAV_BASE 100000
+#define NAV(p, ctx) (NAV_BASE + (p) + ((ctx) << 8))
+
+/** Widgets of the open Settings screen (NULL while the app is closed). */
+typedef struct {
+    lv_obj_t *scr, *title, *list;
+    lv_obj_t *live;                    // label refreshed by the timer, or NULL
+    lv_obj_t *ta;                      // password text area, or NULL
+    lv_obj_t *extra[SET_EXTRA_MAX];    // deleted when the page changes
+    int n_extra;
+    page_t page;
+    int ctx;                           // list index handed to the page by NAV()
+} set_ui_t;
+
+extern set_ui_t g_set;
+
+// ---------- settings access (copies; writes go through the deferred NVS workers) ----------
+static inline settings_t set_cs(void) { settings_t s; settings_get(&s); return s; }
+static inline ui_cfg_t set_cu(void) { ui_cfg_t u; uicfg_get(&u); return u; }
+static inline flight_cfg_t set_cf(void) { flight_cfg_t f; flights_cfg_get(&f); return f; }
+
+// ---------- settings_app.c ----------
+void set_push(page_t p);
+void set_pop(void);
+/** Drops the top of the page stack without showing it (the next push replaces the current page). */
+void set_nav_drop(void);
+void set_rebuild_async(void);
+/** Page title "[ TEXT ]" in uppercase; `col` is UI_COL_PHOSPHOR, or UI_COL_AMBER for a warning. */
+void set_title(const char *text, uint32_t col);
+void set_do_action(int id);
+void set_slider_cb(lv_event_t *e);
+void set_switch_cb(lv_event_t *e);
+
+// ---------- settings_rows.c ----------
+lv_obj_t *set_label(lv_obj_t *parent, const char *t, uint32_t col, const lv_font_t *f);
+lv_obj_t *row_base(int h);
+lv_obj_t *row_text(const char *label, const char *value, int id);
+lv_obj_t *row_info(const char *text, uint32_t col);
+/** Section heading inside a page: "> TEXT" in the heading style. */
+void row_heading(const char *text);
+void row_back(void);
+void row_slider(const char *label, int id, int mn, int mx, int val);
+void row_switch(const char *label, int id, bool on);
+/** Button on the screen (outside the list), deleted with the page. */
+lv_obj_t *set_button(const char *t, int x, int y, lv_event_cb_t cb, bool primary);
+/** Remembers a widget created outside the list so the next page change deletes it. */
+void set_extra_add(lv_obj_t *o);
+void set_extra_clear(void);
+/** Screen-fit preview ring on the top layer: radius 233 - inset, moved by the shift being edited. */
+void fit_preview_begin(int inset, int dx, int dy);
+void fit_preview_inset(int inset);
+void fit_preview_dx(int dx);
+void fit_preview_dy(int dy);
+void fit_preview_end(void);
+
+// ---------- settings_pages.c ----------
+void set_build(page_t p);
+/** Adds the live label of the current page (its text comes from set_live_text). */
+lv_obj_t *set_add_live(uint32_t col);
+void set_live_text(char *b, size_t n);
+
+// ---------- settings_wifi.c ----------
+void set_wifi_reset(void);
+void set_page_wifi(void);
+void set_page_scan(void);
+void set_page_net(void);
+void set_page_connect(void);
+void set_page_pass(void);
+/** Live text of the Wi-Fi pages; false when `page` is not one of them. */
+bool set_wifi_live_text(page_t page, char *b, size_t n);
+/** Handles the Wi-Fi actions; false when `id` is not one of them. */
+bool set_wifi_action(int id, int arg);
+/** Timer hook: rebuilds the Wi-Fi pages when a scan or a job has finished. */
+void set_wifi_tick(void);

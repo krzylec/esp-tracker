@@ -1,0 +1,17 @@
+# ESP Radar data source (Home Assistant package).
+# Install: save as /config/packages/esp_radar.yaml and make sure configuration.yaml has
+#   homeassistant:
+#     packages: !include_dir_named packages
+# Remove: delete this file and restart (or reload) Home Assistant.
+# Same source and format as the ESP Tracker firmware (airplanes.live v2 /point/lat/lon/radius_nm).
+# Edit lat/lon below to your location; radius is in nautical miles (max 250).
+rest:
+  - resource: https://api.adsb.lol/v2/point/52.1791/20.8665/150
+    scan_interval: 15
+    timeout: 8
+    sensor:
+      - name: ESP Radar Flights
+        unique_id: esp_radar_flights
+        value_template: "{{ value_json.ac | count }}"
+        json_attributes:
+          - ac

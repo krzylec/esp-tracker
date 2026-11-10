@@ -1,0 +1,17 @@
+# build output
+build/
+build_ui/
+build_fix/
+managed_components/
+sdkconfig.old
+__pycache__/
+
+# local data: flash dump of the original firmware, serial captures, scratch scripts
+backup/
+mon.txt
+capture.log
+*.tmp.py
+
+# secrets: Wi-Fi seed credentials and the panel's TLS private key (self-signed, per device; regenerate it locally)
+secrets.local
+components/webui/certs/server_key.pem

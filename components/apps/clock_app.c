@@ -1,0 +1,714 @@
+// Clock app with five pages (swipe left / right): Clock, World clocks, Stopwatch, Timer, Alarms.
+// The clock page is also the clock screensaver (app_t.saver_clock). Alarms and the timer live in components/alarm, so they keep
+// running and ring when this app is closed.
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include "apps_internal.h"
+#include "settings.h"
+#include "timesync.h"
+#include "alarm.h"
+#include "ui_geom.h"
+
+#define C 233  // screen center
+#define R_FACE 205
+#define ACCENT 0x3ddc84
+#define MUTED 0x8b929c
+#define ORANGE 0xff9f43
+#define CARD 0x14181f
+
+enum { PG_CLOCK, PG_WORLD, PG_STOP, PG_TIMER, PG_ALARM, PG_N };
+
+// button / row ids
+enum { A_SW_START = 1, A_SW_LAP, A_TM_START, A_TM_RESET, A_TM_ADD, A_ED_HM, A_ED_HP, A_ED_MM, A_ED_MP, A_ED_DONE,
+       A_PRE = 10, A_DAY = 20, A_OPEN = 30, A_WORLD = 40, A_SWITCH = 50 };
+
+static const int PRESET_MIN[4] = {1, 5, 10, 30};
+
+static lv_obj_t *s_pg[PG_N];
+static lv_obj_t *s_dots, *s_dot[PG_N];
+static int s_page;
+static lv_timer_t *s_timer;
+static bool s_saver;  // the launcher runs this app as the screensaver: use the saver clock size, show only the clock page
+static int s_last_sec = -1;
+
+// clock page
+static lv_obj_t *s_time, *s_sec, *s_date, *s_zone, *s_wait;
+static lv_obj_t *s_face, *s_hand_h, *s_hand_m, *s_hand_s;
+static lv_point_precise_t s_pts_h[2], s_pts_m[2], s_pts_s[2];
+static lv_point_precise_t s_tick_pts[12][2];
+
+// world clocks
+static lv_obj_t *s_w_name[3], *s_w_time[3], *s_w_day[3];
+
+// stopwatch
+static lv_obj_t *s_sw_time, *s_sw_start_lbl, *s_sw_lap_lbl, *s_sw_laps[3];
+static bool s_sw_run;
+static uint32_t s_sw_t0, s_sw_acc;
+static uint32_t s_laps[3];
+static int s_nlaps;
+
+// timer
+static lv_obj_t *s_tm_time, *s_tm_start_lbl;
+static uint32_t s_tm_last = 300;  // last started duration [s]
+
+// alarms
+static lv_obj_t *s_al_time[ALARM_COUNT], *s_al_days[ALARM_COUNT], *s_al_sw[ALARM_COUNT];
+static lv_obj_t *s_ed, *s_ed_title, *s_ed_time, *s_ed_day[7];
+static int s_ed_idx = -1;
+
+// ---------- helpers ----------
+static void polar(lv_point_precise_t *p, double deg, double r0, double r1)
+{
+    double a = (deg - 90) * M_PI / 180.0;
+    p[0].x = C + r0 * cos(a); p[0].y = C + r0 * sin(a);
+    p[1].x = C + r1 * cos(a); p[1].y = C + r1 * sin(a);
+}
+
+static lv_obj_t *mk_line(lv_obj_t *parent, lv_point_precise_t *pts, int w, uint32_t col)
+{
+    lv_obj_t *l = lv_line_create(parent);
+    lv_line_set_points(l, pts, 2);
+    lv_obj_set_style_line_width(l, w, 0);
+    lv_obj_set_style_line_color(l, lv_color_hex(col), 0);
+    lv_obj_set_style_line_rounded(l, true, 0);
+    lv_obj_set_pos(l, 0, 0);
+    return l;
+}
+
+static void set_vis(lv_obj_t *o, bool v)
+{
+    if (v) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void set_text(lv_obj_t *l, const char *t)
+{
+    if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
+}
+
+static lv_obj_t *mk_label(lv_obj_t *parent, const lv_font_t *f, uint32_t col, int x, int y)
+{
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, "");
+    lv_obj_align(l, LV_ALIGN_CENTER, x, y);
+    return l;
+}
+
+static lv_obj_t *mk_page(lv_obj_t *scr)
+{
+    lv_obj_t *p = lv_obj_create(scr);  // transparent full-screen container (the launcher shifts it as a whole for screen fit / drift)
+    lv_obj_set_size(p, 466, 466);
+    lv_obj_set_pos(p, 0, 0);
+    lv_obj_set_style_bg_opa(p, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(p, 0, 0);
+    lv_obj_set_style_pad_all(p, 0, 0);
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE);
+    return p;
+}
+
+static lv_obj_t *mk_btn(lv_obj_t *parent, const char *text, int w, int h, int x, int y, lv_event_cb_t cb, int id, uint32_t col)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, w, h);
+    lv_obj_align(b, LV_ALIGN_CENTER, x, y);
+    lv_obj_set_style_radius(b, 14, 0);
+    lv_obj_set_style_bg_color(b, lv_color_mix(lv_color_hex(col), lv_color_black(), 40), 0);
+    lv_obj_set_style_bg_color(b, lv_color_mix(lv_color_hex(col), lv_color_black(), 110), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(b, 2, 0);
+    lv_obj_set_style_border_color(b, lv_color_hex(col), 0);
+    lv_obj_set_style_shadow_width(b, 0, 0);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_ext_click_area(b, 4);
+    lv_obj_t *l = lv_label_create(b);
+    lv_label_set_text(l, text);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(l, lv_color_white(), 0);
+    lv_obj_center(l);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)id);
+    return b;
+}
+
+static lv_obj_t *btn_label(lv_obj_t *b) { return lv_obj_get_child(b, 0); }
+
+static lv_obj_t *mk_card(lv_obj_t *parent, int y, int h, lv_event_cb_t cb, int id)
+{
+    lv_obj_t *c = lv_obj_create(parent);
+    lv_obj_set_size(c, 300, h);
+    lv_obj_align(c, LV_ALIGN_CENTER, 0, y);
+    lv_obj_set_style_radius(c, 16, 0);
+    lv_obj_set_style_bg_color(c, lv_color_hex(CARD), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(c, 0, 0);
+    lv_obj_set_style_pad_all(c, 0, 0);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_SCROLLABLE);
+    if (cb) {
+        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c, cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)id);
+    }
+    return c;
+}
+
+static void fmt_hms(char *b, size_t n, uint32_t s)
+{
+    if (s >= 3600) snprintf(b, n, "%u:%02u:%02u", (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
+    else snprintf(b, n, "%02u:%02u", (unsigned)(s / 60), (unsigned)(s % 60));
+}
+
+static void days_text(uint8_t d, char *b, size_t n)
+{
+    static const char *N[7] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
+    if (d == 0 || d == 0x7f) { snprintf(b, n, "Every day"); return; }
+    if (d == 0x1f) { snprintf(b, n, "Mon - Fri"); return; }
+    if (d == 0x60) { snprintf(b, n, "Weekend"); return; }
+    b[0] = 0;
+    for (int i = 0; i < 7; i++)
+        if (d & (1 << i)) { strlcat(b, N[i], n); strlcat(b, " ", n); }
+}
+
+// local time shown in another time zone (TZ is switched for the call and restored; called only from the LVGL thread)
+static void time_in_tz(int idx, time_t now, struct tm *out)
+{
+    const char *old = getenv("TZ");
+    char saved[64];
+    saved[0] = 0;
+    if (old) strlcpy(saved, old, sizeof(saved));
+    setenv("TZ", settings_tz_posix(idx), 1);
+    tzset();
+    localtime_r(&now, out);
+    if (old) setenv("TZ", saved, 1); else unsetenv("TZ");
+    tzset();
+}
+
+// ---------- page 0: clock ----------
+static void clock_update(const struct tm *tm, bool ok)
+{
+    ui_cfg_t u;
+    uicfg_get(&u);
+    bool analog = u.clock_style == 1;
+    set_vis(s_wait, !ok);
+    set_vis(s_face, ok && analog);
+    set_vis(s_time, ok && !analog);
+    set_vis(s_sec, ok && !analog && u.show_seconds);
+    set_vis(s_date, ok);
+    set_vis(s_zone, ok);
+    if (!ok) { set_text(s_wait, "Waiting for the time\n(needs Wi-Fi)"); return; }
+
+    char b[32];
+    if (analog) {
+        polar(s_pts_h, (tm->tm_hour % 12 + tm->tm_min / 60.0) * 30, 0, 110);
+        polar(s_pts_m, (tm->tm_min + tm->tm_sec / 60.0) * 6, 0, 165);
+        polar(s_pts_s, tm->tm_sec * 6, -25, 175);
+        lv_line_set_points(s_hand_h, s_pts_h, 2);
+        lv_line_set_points(s_hand_m, s_pts_m, 2);
+        lv_line_set_points(s_hand_s, s_pts_s, 2);
+        set_vis(s_hand_s, u.show_seconds);
+        lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 70);
+    } else {
+        if (u.clock_24h) strftime(b, sizeof(b), "%H:%M", tm);
+        else { strftime(b, sizeof(b), "%I:%M", tm); if (b[0] == '0') memmove(b, b + 1, strlen(b)); }
+        set_text(s_time, b);
+        // saver clock size: small = normal, medium = 1.5x, large = 2x (scaled in place)
+        int sz = u.saver_clock_size;
+        int sc = (s_saver && sz == 2) ? 384 : (s_saver && sz == 3) ? 512 : 256;
+        if (lv_obj_get_style_transform_scale_x(s_time, 0) != sc) {
+            lv_obj_set_style_transform_scale(s_time, sc, 0);
+            lv_obj_update_layout(s_time);
+            lv_obj_set_style_transform_pivot_x(s_time, lv_obj_get_width(s_time) / 2, 0);
+            lv_obj_set_style_transform_pivot_y(s_time, lv_obj_get_height(s_time) / 2, 0);
+        }
+        if (u.show_seconds) { snprintf(b, sizeof(b), "%02d", tm->tm_sec); set_text(s_sec, b); }
+        int grow = (sc - 256) * 48 / 256;  // keep the date and seconds below the enlarged time
+        lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 52 + grow);
+        lv_obj_align(s_sec, LV_ALIGN_CENTER, 0, 36 + grow);
+    }
+    strftime(b, sizeof(b), "%A, %d %B", tm);
+    set_text(s_date, b);
+    set_text(s_zone, u.clock_24h ? settings_tz_name(u.tz) : (tm->tm_hour >= 12 ? "PM" : "AM"));
+}
+
+static void clock_click_cb(lv_event_t *e)
+{
+    if (s_saver) return;
+    ui_cfg_t u;
+    uicfg_get(&u);
+    u.clock_style ^= 1;
+    uicfg_update(&u);
+    s_last_sec = -1;
+}
+
+static void build_clock(lv_obj_t *p)
+{
+    lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(p, clock_click_cb, LV_EVENT_SHORT_CLICKED, NULL);
+    s_face = lv_obj_create(p);  // transparent full-screen container for the analog dial
+    lv_obj_set_size(s_face, 466, 466);
+    lv_obj_set_pos(s_face, 0, 0);
+    lv_obj_set_style_bg_opa(s_face, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_face, 0, 0);
+    lv_obj_set_style_pad_all(s_face, 0, 0);
+    lv_obj_remove_flag(s_face, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_face, LV_OBJ_FLAG_CLICKABLE);
+    for (int i = 0; i < 12; i++) {
+        polar(s_tick_pts[i], i * 30, i % 3 == 0 ? R_FACE - 22 : R_FACE - 12, R_FACE);
+        mk_line(s_face, s_tick_pts[i], i % 3 == 0 ? 5 : 2, i % 3 == 0 ? 0xe8eaed : 0x6b7280);
+    }
+    s_hand_h = mk_line(s_face, s_pts_h, 8, 0xffffff);
+    s_hand_m = mk_line(s_face, s_pts_m, 5, 0xe8eaed);
+    s_hand_s = mk_line(s_face, s_pts_s, 2, 0xff6b6b);
+    s_time = mk_label(p, &lv_font_montserrat_48, 0xffffff, 0, -18);
+    s_sec = mk_label(p, &lv_font_montserrat_28, ACCENT, 0, 36);
+    s_date = mk_label(p, &lv_font_montserrat_20, MUTED, 0, 52);
+    s_zone = mk_label(p, &lv_font_montserrat_14, 0x6b7280, 0, 100);
+    s_wait = mk_label(p, &lv_font_montserrat_20, MUTED, 0, 0);
+}
+
+// ---------- page 1: world clocks ----------
+static void world_update(void)
+{
+    time_t now = time(NULL);
+    bool ok = now > 1700000000;
+    struct tm loc;
+    if (ok) localtime_r(&now, &loc);
+    alarm_cfg_t c;
+    alarm_get(&c);
+    ui_cfg_t u;
+    uicfg_get(&u);
+    for (int i = 0; i < 3; i++) {
+        set_text(s_w_name[i], settings_tz_name(c.world_tz[i]));
+        if (!ok) { set_text(s_w_time[i], "--:--"); set_text(s_w_day[i], ""); continue; }
+        struct tm t;
+        time_in_tz(c.world_tz[i], now, &t);
+        char b[16];
+        if (u.clock_24h) strftime(b, sizeof(b), "%H:%M", &t);
+        else { strftime(b, sizeof(b), "%I:%M %p", &t); if (b[0] == '0') memmove(b, b + 1, strlen(b)); }
+        set_text(s_w_time[i], b);
+        int dd = t.tm_yday - loc.tm_yday;
+        if (dd > 300) dd = -1; else if (dd < -300) dd = 1;  // year wrap
+        set_text(s_w_day[i], dd == 0 ? "Today" : dd > 0 ? "Tomorrow" : "Yesterday");
+    }
+}
+
+static void world_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e) - A_WORLD;
+    if (i < 0 || i > 2) return;
+    alarm_cfg_t c;
+    alarm_get(&c);
+    c.world_tz[i] = (c.world_tz[i] + 1) % settings_tz_count();
+    alarm_set(&c);
+    world_update();
+}
+
+static void build_world(lv_obj_t *p)
+{
+    lv_obj_t *title = mk_label(p, &lv_font_montserrat_20, 0xffffff, 0, -185);
+    lv_label_set_text(title, "World clocks");
+    for (int i = 0; i < 3; i++) {
+        int y = -112 + i * 80;
+        lv_obj_t *card = mk_card(p, y, 70, world_cb, A_WORLD + i);
+        s_w_name[i] = lv_label_create(card);
+        lv_obj_set_style_text_font(s_w_name[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(s_w_name[i], lv_color_hex(0xe8eaed), 0);
+        lv_obj_set_width(s_w_name[i], 150);
+        lv_label_set_long_mode(s_w_name[i], LV_LABEL_LONG_DOT);
+        lv_obj_align(s_w_name[i], LV_ALIGN_LEFT_MID, 16, -10);
+        s_w_day[i] = lv_label_create(card);
+        lv_obj_set_style_text_font(s_w_day[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(s_w_day[i], lv_color_hex(MUTED), 0);
+        lv_obj_align(s_w_day[i], LV_ALIGN_LEFT_MID, 16, 14);
+        s_w_time[i] = lv_label_create(card);
+        lv_obj_set_style_text_font(s_w_time[i], &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_color(s_w_time[i], lv_color_hex(0xffffff), 0);
+        lv_obj_align(s_w_time[i], LV_ALIGN_RIGHT_MID, -16, 0);
+        lv_label_set_text(s_w_name[i], "");
+        lv_label_set_text(s_w_day[i], "");
+        lv_label_set_text(s_w_time[i], "");
+    }
+    lv_obj_t *hint = mk_label(p, &lv_font_montserrat_14, MUTED, 0, 150);
+    lv_label_set_text(hint, "Tap a row to change its time zone");
+}
+
+// ---------- page 2: stopwatch ----------
+static uint32_t sw_elapsed(void) { return s_sw_acc + (s_sw_run ? lv_tick_elaps(s_sw_t0) : 0); }
+
+static void fmt_sw(char *b, size_t n, uint32_t ms)
+{
+    uint32_t s = ms / 1000;
+    if (s >= 3600) snprintf(b, n, "%u:%02u:%02u", (unsigned)(s / 3600), (unsigned)(s / 60 % 60), (unsigned)(s % 60));
+    else snprintf(b, n, "%02u:%02u.%u", (unsigned)(s / 60), (unsigned)(s % 60), (unsigned)(ms / 100 % 10));
+}
+
+static void stop_update(void)
+{
+    char b[24];
+    fmt_sw(b, sizeof(b), sw_elapsed());
+    set_text(s_sw_time, b);
+    set_text(s_sw_start_lbl, s_sw_run ? "Stop" : "Start");
+    set_text(s_sw_lap_lbl, s_sw_run ? "Lap" : "Reset");
+    for (int i = 0; i < 3; i++) {
+        if (i < s_nlaps) { snprintf(b, sizeof(b), "Lap %d   ", s_nlaps - i); char t[24]; fmt_sw(t, sizeof(t), s_laps[i]); strlcat(b, t, sizeof(b)); }
+        else b[0] = 0;
+        set_text(s_sw_laps[i], b);
+    }
+}
+
+static void stop_cb(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    if (id == A_SW_START) {
+        if (s_sw_run) { s_sw_acc = sw_elapsed(); s_sw_run = false; }
+        else { s_sw_t0 = lv_tick_get(); s_sw_run = true; }
+    } else if (s_sw_run) {  // lap: the newest first, the last 3 are kept
+        memmove(&s_laps[1], &s_laps[0], 2 * sizeof(s_laps[0]));
+        s_laps[0] = sw_elapsed();
+        s_nlaps++;
+    } else {  // reset
+        s_sw_acc = 0;
+        s_nlaps = 0;
+    }
+    stop_update();
+}
+
+static void build_stop(lv_obj_t *p)
+{
+    s_sw_time = mk_label(p, &lv_font_montserrat_48, 0xffffff, 0, -95);
+    lv_obj_t *b1 = mk_btn(p, "Start", 130, 56, -75, -15, stop_cb, A_SW_START, ACCENT);
+    lv_obj_t *b2 = mk_btn(p, "Lap", 130, 56, 75, -15, stop_cb, A_SW_LAP, ORANGE);
+    s_sw_start_lbl = btn_label(b1);
+    s_sw_lap_lbl = btn_label(b2);
+    for (int i = 0; i < 3; i++) s_sw_laps[i] = mk_label(p, &lv_font_montserrat_20, i == 0 ? 0xe8eaed : MUTED, 0, 60 + i * 30);
+}
+
+// ---------- page 3: timer ----------
+static void timer_update(void)
+{
+    alarm_timer_t t;
+    alarm_timer_state(&t);
+    char b[16];
+    uint32_t shown = t.state == ALARM_TIMER_IDLE ? s_tm_last : t.remaining_s;
+    fmt_hms(b, sizeof(b), shown);
+    set_text(s_tm_time, b);
+    lv_obj_set_style_text_color(s_tm_time, lv_color_hex(t.state == ALARM_TIMER_RUNNING ? ACCENT : t.state == ALARM_TIMER_IDLE ? MUTED : 0xffffff), 0);
+    set_text(s_tm_start_lbl, t.state == ALARM_TIMER_RUNNING ? "Pause" : t.state == ALARM_TIMER_PAUSED ? "Resume" : "Start");
+}
+
+static void timer_cb(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    alarm_timer_t t;
+    alarm_timer_state(&t);
+    if (id >= A_PRE && id < A_PRE + 4) {
+        s_tm_last = PRESET_MIN[id - A_PRE] * 60;
+        alarm_timer_start(s_tm_last);
+    } else if (id == A_TM_ADD) {
+        alarm_timer_add(60);
+        if (t.state == ALARM_TIMER_IDLE) s_tm_last = 60;
+    } else if (id == A_TM_START) {
+        if (t.state == ALARM_TIMER_RUNNING) alarm_timer_pause();
+        else if (t.state == ALARM_TIMER_PAUSED) alarm_timer_resume();
+        else alarm_timer_start(s_tm_last);
+    } else if (id == A_TM_RESET) {
+        alarm_timer_reset();
+    }
+    timer_update();
+}
+
+static void build_timer(lv_obj_t *p)
+{
+    s_tm_time = mk_label(p, &lv_font_montserrat_48, 0xffffff, 0, -110);
+    for (int i = 0; i < 4; i++) {
+        char b[8];
+        snprintf(b, sizeof(b), "%d min", PRESET_MIN[i]);
+        mk_btn(p, b, 62, 42, -105 + i * 70, -35, timer_cb, A_PRE + i, 0x4dd0ff);
+    }
+    mk_btn(p, "+1 min", 120, 44, 0, 25, timer_cb, A_TM_ADD, 0x4dd0ff);
+    lv_obj_t *b1 = mk_btn(p, "Start", 130, 56, -75, 95, timer_cb, A_TM_START, ACCENT);
+    mk_btn(p, "Reset", 130, 56, 75, 95, timer_cb, A_TM_RESET, 0xff6b6b);
+    s_tm_start_lbl = btn_label(b1);
+}
+
+// ---------- page 4: alarms ----------
+static void alarms_update(void)
+{
+    alarm_cfg_t c;
+    alarm_get(&c);
+    ui_cfg_t u;
+    uicfg_get(&u);
+    for (int i = 0; i < ALARM_COUNT; i++) {
+        char b[24];
+        if (u.clock_24h) snprintf(b, sizeof(b), "%02d:%02d", c.a[i].hour, c.a[i].min);
+        else snprintf(b, sizeof(b), "%d:%02d %s", c.a[i].hour % 12 ? c.a[i].hour % 12 : 12, c.a[i].min, c.a[i].hour >= 12 ? "PM" : "AM");
+        set_text(s_al_time[i], b);
+        lv_obj_set_style_text_color(s_al_time[i], lv_color_hex(c.a[i].on ? 0xffffff : 0x6b7280), 0);
+        char d[24];
+        days_text(c.a[i].days, d, sizeof(d));
+        set_text(s_al_days[i], c.a[i].label[0] ? c.a[i].label : d);
+        if (c.a[i].on != lv_obj_has_state(s_al_sw[i], LV_STATE_CHECKED)) {
+            if (c.a[i].on) lv_obj_add_state(s_al_sw[i], LV_STATE_CHECKED); else lv_obj_remove_state(s_al_sw[i], LV_STATE_CHECKED);
+        }
+    }
+}
+
+static void ed_update(void)
+{
+    if (s_ed_idx < 0) return;
+    alarm_cfg_t c;
+    alarm_get(&c);
+    ui_cfg_t u;
+    uicfg_get(&u);
+    char b[24];
+    snprintf(b, sizeof(b), "Alarm %d", s_ed_idx + 1);
+    set_text(s_ed_title, b);
+    const alarm_entry_t *a = &c.a[s_ed_idx];
+    if (u.clock_24h) snprintf(b, sizeof(b), "%02d:%02d", a->hour, a->min);
+    else snprintf(b, sizeof(b), "%d:%02d %s", a->hour % 12 ? a->hour % 12 : 12, a->min, a->hour >= 12 ? "PM" : "AM");
+    set_text(s_ed_time, b);
+    for (int i = 0; i < 7; i++) {
+        bool on = a->days & (1 << i);
+        lv_obj_set_style_bg_color(s_ed_day[i], lv_color_hex(on ? 0x1f6b44 : 0x1b2029), 0);
+        lv_obj_set_style_border_color(s_ed_day[i], lv_color_hex(on ? ACCENT : 0x3a4250), 0);
+    }
+}
+
+static void open_cb(lv_event_t *e)
+{
+    s_ed_idx = (int)(intptr_t)lv_event_get_user_data(e) - A_OPEN;
+    set_vis(s_ed, true);
+    ed_update();
+}
+
+static void switch_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e) - A_SWITCH;
+    if (i < 0 || i >= ALARM_COUNT) return;
+    alarm_cfg_t c;
+    alarm_get(&c);
+    c.a[i].on = lv_obj_has_state(lv_event_get_target_obj(e), LV_STATE_CHECKED) ? 1 : 0;
+    alarm_set(&c);
+    alarms_update();
+}
+
+static void ed_cb(lv_event_t *e)
+{
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    if (s_ed_idx < 0) return;
+    alarm_cfg_t c;
+    alarm_get(&c);
+    alarm_entry_t *a = &c.a[s_ed_idx];
+    bool repeat = lv_event_get_code(e) == LV_EVENT_LONG_PRESSED_REPEAT;
+    if (id == A_ED_HP) a->hour = (a->hour + 1) % 24;
+    else if (id == A_ED_HM) a->hour = (a->hour + 23) % 24;
+    else if (id == A_ED_MP) a->min = (a->min + (repeat ? 5 : 1)) % 60;
+    else if (id == A_ED_MM) a->min = (a->min + 60 - (repeat ? 5 : 1)) % 60;
+    else if (id >= A_DAY && id < A_DAY + 7) a->days ^= (1 << (id - A_DAY));
+    else if (id == A_ED_DONE) {
+        a->on = 1;  // closing the editor turns the alarm on: the usual intent after setting a time
+        alarm_set(&c);
+        s_ed_idx = -1;
+        set_vis(s_ed, false);
+        alarms_update();
+        return;
+    }
+    alarm_set(&c);
+    ed_update();
+}
+
+static void build_alarms(lv_obj_t *p)
+{
+    lv_obj_t *t = mk_label(p, &lv_font_montserrat_20, 0xffffff, 0, -185);
+    lv_label_set_text(t, "Alarms");
+    for (int i = 0; i < ALARM_COUNT; i++) {
+        lv_obj_t *card = mk_card(p, -112 + i * 80, 70, open_cb, A_OPEN + i);
+        s_al_time[i] = lv_label_create(card);
+        lv_obj_set_style_text_font(s_al_time[i], &lv_font_montserrat_28, 0);
+        lv_obj_align(s_al_time[i], LV_ALIGN_LEFT_MID, 16, -9);
+        s_al_days[i] = lv_label_create(card);
+        lv_obj_set_style_text_font(s_al_days[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(s_al_days[i], lv_color_hex(MUTED), 0);
+        lv_obj_set_width(s_al_days[i], 170);
+        lv_label_set_long_mode(s_al_days[i], LV_LABEL_LONG_DOT);
+        lv_obj_align(s_al_days[i], LV_ALIGN_LEFT_MID, 16, 20);
+        s_al_sw[i] = lv_switch_create(card);
+        lv_obj_set_size(s_al_sw[i], 54, 30);
+        lv_obj_align(s_al_sw[i], LV_ALIGN_RIGHT_MID, -14, 0);
+        lv_obj_set_style_bg_color(s_al_sw[i], lv_color_hex(0x2a2f38), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_al_sw[i], lv_color_hex(ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+        lv_obj_set_style_bg_color(s_al_sw[i], lv_color_white(), LV_PART_KNOB);
+        lv_obj_set_ext_click_area(s_al_sw[i], 8);
+        lv_obj_add_event_cb(s_al_sw[i], switch_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)(A_SWITCH + i));
+        lv_label_set_text(s_al_time[i], "");
+        lv_label_set_text(s_al_days[i], "");
+    }
+    lv_obj_t *h = mk_label(p, &lv_font_montserrat_14, MUTED, 0, 150);
+    lv_label_set_text(h, "Tap an alarm to edit it. Hold the ringing\nscreen to snooze.");
+
+    // editor (covers the page while open)
+    s_ed = lv_obj_create(p);
+    lv_obj_set_size(s_ed, 466, 466);
+    lv_obj_set_pos(s_ed, 0, 0);
+    lv_obj_set_style_bg_color(s_ed, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_ed, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(s_ed, 0, 0);
+    lv_obj_set_style_radius(s_ed, 0, 0);
+    lv_obj_set_style_pad_all(s_ed, 0, 0);
+    lv_obj_remove_flag(s_ed, LV_OBJ_FLAG_SCROLLABLE);
+    s_ed_title = mk_label(s_ed, &lv_font_montserrat_20, 0xffffff, 0, -150);
+    s_ed_time = mk_label(s_ed, &lv_font_montserrat_48, 0xffffff, 0, -85);
+    static const char *HB[4] = {"Hour -", "Hour +", "Min -", "Min +"};
+    static const int HID[4] = {A_ED_HM, A_ED_HP, A_ED_MM, A_ED_MP};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t *b = mk_btn(s_ed, HB[i], 64, 46, -114 + i * 76, -20, ed_cb, HID[i], 0x4dd0ff);
+        lv_obj_add_event_cb(b, ed_cb, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)HID[i]);
+    }
+    static const char *DN[7] = {"M", "T", "W", "T", "F", "S", "S"};
+    for (int i = 0; i < 7; i++) {
+        lv_obj_t *b = mk_btn(s_ed, DN[i], 38, 38, (i - 3) * 42, 42, ed_cb, A_DAY + i, 0x3a4250);
+        s_ed_day[i] = b;
+    }
+    lv_obj_t *n = mk_label(s_ed, &lv_font_montserrat_14, MUTED, 0, 82);
+    lv_label_set_text(n, "No day selected = every day");
+    mk_btn(s_ed, "Done", 140, 46, 0, 135, ed_cb, A_ED_DONE, ACCENT);
+    set_vis(s_ed, false);
+}
+
+// ---------- pages, dots, swipe ----------
+static void dots_update(void)
+{
+    for (int i = 0; i < PG_N; i++)
+        lv_obj_set_style_bg_color(s_dot[i], lv_color_hex(i == s_page ? ORANGE : 0x3a4250), 0);
+}
+
+static void show_page(int i)
+{
+    if (i < 0 || i >= PG_N) return;
+    s_page = i;
+    for (int k = 0; k < PG_N; k++) set_vis(s_pg[k], k == i);
+    dots_update();
+    s_last_sec = -1;  // refresh at once
+    if (i == PG_STOP) stop_update();
+    if (i == PG_TIMER) timer_update();
+    if (i == PG_ALARM) alarms_update();
+}
+
+static void gesture_cb(lv_event_t *e)
+{
+    if (s_saver || s_ed_idx >= 0) return;
+    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
+    if (d == LV_DIR_LEFT) show_page(s_page + 1);
+    else if (d == LV_DIR_RIGHT) show_page(s_page - 1);
+}
+
+static void tick(lv_timer_t *t)
+{
+    struct tm tm;
+    bool ok = timesync_get(&tm);
+    bool sec_changed = !ok ? s_last_sec != -2 : tm.tm_sec != s_last_sec;
+    switch (s_page) {
+    case PG_CLOCK:
+        if (sec_changed) clock_update(&tm, ok);
+        break;
+    case PG_WORLD:
+        if (sec_changed) world_update();
+        break;
+    case PG_STOP:
+        stop_update();
+        break;
+    case PG_TIMER:
+        timer_update();
+        break;
+    default:
+        break;
+    }
+    if (sec_changed) s_last_sec = ok ? tm.tm_sec : -2;
+}
+
+static void clock_create(lv_obj_t *scr)
+{
+    s_page = PG_CLOCK;
+    s_ed_idx = -1;
+    s_last_sec = -1;
+    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
+
+    for (int i = 0; i < PG_N; i++) s_pg[i] = mk_page(scr);
+    build_clock(s_pg[PG_CLOCK]);
+    build_world(s_pg[PG_WORLD]);
+    build_stop(s_pg[PG_STOP]);
+    build_timer(s_pg[PG_TIMER]);
+    build_alarms(s_pg[PG_ALARM]);
+
+    s_dots = lv_obj_create(scr);  // page dots above the bottom exit strip
+    lv_obj_set_size(s_dots, 100, 12);
+    lv_obj_align(s_dots, LV_ALIGN_TOP_MID, 0, 420);
+    lv_obj_set_style_bg_opa(s_dots, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_dots, 0, 0);
+    lv_obj_set_style_pad_all(s_dots, 0, 0);
+    lv_obj_remove_flag(s_dots, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_dots, LV_OBJ_FLAG_CLICKABLE);
+    for (int i = 0; i < PG_N; i++) {
+        s_dot[i] = lv_obj_create(s_dots);
+        lv_obj_set_size(s_dot[i], 8, 8);
+        lv_obj_set_pos(s_dot[i], 4 + i * 18, 2);
+        lv_obj_set_style_radius(s_dot[i], LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(s_dot[i], 0, 0);
+        lv_obj_set_style_bg_opa(s_dot[i], LV_OPA_COVER, 0);
+        lv_obj_remove_flag(s_dot[i], LV_OBJ_FLAG_CLICKABLE);
+    }
+    set_vis(s_dots, !s_saver);
+    show_page(PG_CLOCK);
+    s_timer = lv_timer_create(tick, 100, NULL);
+    tick(NULL);
+}
+
+static void clock_on_saver(bool active)
+{
+    s_saver = active;
+    if (!s_timer) return;
+    if (active) {
+        s_ed_idx = -1;
+        set_vis(s_ed, false);
+        show_page(PG_CLOCK);
+    }
+    set_vis(s_dots, !active);
+    s_last_sec = -1;
+    tick(NULL);
+}
+
+static void clock_destroy(void)
+{
+    s_saver = false;
+    if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
+    s_ed_idx = -1;
+    // the launcher deletes the screen and all objects on it
+    memset(s_pg, 0, sizeof(s_pg));
+}
+
+static void icon_clock(lv_layer_t *layer, const lv_area_t *area, uint32_t color)
+{
+    int cx = (area->x1 + area->x2) / 2, cy = (area->y1 + area->y2) / 2;
+    lv_draw_arc_dsc_t a;
+    lv_draw_arc_dsc_init(&a);
+    a.color = lv_color_hex(color);
+    a.width = 3;
+    a.center.x = cx; a.center.y = cy; a.radius = 22;
+    a.start_angle = 0; a.end_angle = 360;
+    lv_draw_arc(layer, &a);
+    lv_draw_line_dsc_t l;
+    lv_draw_line_dsc_init(&l);
+    l.color = lv_color_hex(color);
+    l.width = 3;
+    l.round_start = l.round_end = 1;
+    l.p1.x = cx; l.p1.y = cy; l.p2.x = cx; l.p2.y = cy - 14;
+    lv_draw_line(layer, &l);
+    l.p2.x = cx + 10; l.p2.y = cy + 4;
+    lv_draw_line(layer, &l);
+}
+
+const app_t APP_CLOCK = {.name = "Clock", .icon = LV_SYMBOL_BELL, .color = 0xff9f43, .create = clock_create, .destroy = clock_destroy,
+                         .saver_clock = true, .draw_icon = icon_clock, .on_saver = clock_on_saver};

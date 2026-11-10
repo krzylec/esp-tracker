@@ -1,0 +1,310 @@
+// Settings pages: one builder per page (rows are added to the page list), the page table and the live text of the pages.
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include "settings_internal.h"
+#include "gps.h"
+#include "wifi_mgr.h"
+#include "power.h"
+#include "timesync.h"
+#include "maptiles.h"
+#include "esp_app_desc.h"
+#include "esp_system.h"
+#include "esp_heap_caps.h"
+#include "esp_timer.h"
+
+#define LIVE_MAX 256
+#define QR_ROW_H 176
+#define QR_SIZE 140
+
+static const char *CLK_SIZE[] = {"Off", "Small", "Medium", "Large"};
+static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)"};
+static const char *ROT_NAME[] = {"0 deg", "90 deg", "180 deg", "270 deg", "Auto"};
+static const char *ALT_NAME[] = {"feet", "FL / ft", "meters"};
+static const char *SPD_NAME[] = {"knots", "km/h", "mph"};
+static const char *DIST_NAME[] = {"nm", "km", "miles"};
+static const char *LABEL_NAME[] = {"None", "Callsign", "Type", "Altitude", "Call + alt"};
+static const char *LABELRANK_NAME[] = {"Nearest", "Lowest", "Fastest", "Highest"};
+static const char *MAP_NAME[] = {"Off", "After wake", "Always"};
+static const char *SWEEP_NAME[] = {"Smooth trail", "Beam only", "Dual beam", "Long tail"};
+
+static void saver_name(int s, char *b, size_t n)
+{
+    if (s == 0) snprintf(b, n, "Off");
+    else snprintf(b, n, "%d min", s / 60);
+}
+
+// ---------- live text (refreshed by the app timer) ----------
+static void fmt_time(char *b, size_t n)
+{
+    struct tm t;
+    ui_cfg_t u = set_cu();
+    if (!timesync_get(&t)) { snprintf(b, n, "Time not set yet (needs Wi-Fi)"); return; }
+    if (u.clock_24h) strftime(b, n, "%H:%M:%S   %Y-%m-%d", &t);
+    else strftime(b, n, "%I:%M:%S %p   %Y-%m-%d", &t);
+}
+
+static void fmt_mapdl(char *b, size_t n)
+{
+    int done = 0, total = 0;
+    maptiles_prefetch_status(&done, &total);
+    if (total == 0 || done >= total) snprintf(b, n, "Map is ready for this location.\nIt works offline now.");
+    else snprintf(b, n, "Downloading map tiles\n%d / %d", done, total);
+}
+
+static void fmt_location(char *b, size_t n)
+{
+    double la, lo;
+    const char *src;
+    location_get(&la, &lo, &src);
+    gps_status_t g;
+    gps_get_status(&g);
+    char gs[64];
+    if (g.sim) snprintf(gs, sizeof(gs), "GPS simulation");
+    else if (!g.module_present) snprintf(gs, sizeof(gs), "GPS module not found");
+    else if (g.fix == 0) snprintf(gs, sizeof(gs), "GPS searching, %d sats", g.sats);
+    else snprintf(gs, sizeof(gs), "GPS %dD fix, %d sats", g.fix, g.sats);
+    snprintf(b, n, "In use (%s)\n%.4f, %.4f\n%s", src, la, lo, gs);
+}
+
+static void fmt_system(char *b, size_t n)
+{
+    wifi_status_t w;
+    wifi_mgr_get_status(&w);
+    const esp_app_desc_t *d = esp_app_get_description();
+    int64_t up = esp_timer_get_time() / 1000000;
+    power_status_t p;
+    power_get(&p);
+    char bat[48] = "no battery data";
+    if (p.available && p.battery) snprintf(bat, sizeof(bat), "%d%% %d.%02d V%s", p.percent, p.mv / 1000, (p.mv % 1000) / 10,
+                                           p.state == POWER_CHARGING ? " charging" : "");
+    else if (p.available && p.vbus) snprintf(bat, sizeof(bat), "USB power, no battery");
+    char url[48] = "no network";
+    if (w.sta_connected) snprintf(url, sizeof(url), "http://%s", w.ip);
+    snprintf(b, n, "Firmware %s\nUp %dh %02dm\nBattery %s\nRAM %u KB   PSRAM %.1f MB\nPanel %s", d ? d->version : "?",
+             (int)(up / 3600), (int)(up / 60 % 60), bat, (unsigned)(esp_get_free_heap_size() / 1024),
+             heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, url);
+}
+
+void set_live_text(char *b, size_t n)
+{
+    b[0] = 0;
+    if (set_wifi_live_text(g_set.page, b, n)) return;
+    switch (g_set.page) {
+    case P_CLOCK: fmt_time(b, n); break;
+    case P_MAPDL: fmt_mapdl(b, n); break;
+    case P_LOCATION: fmt_location(b, n); break;
+    case P_SYSTEM: fmt_system(b, n); break;
+    default: break;
+    }
+}
+
+lv_obj_t *set_add_live(uint32_t col)
+{
+    char b[LIVE_MAX];
+    set_live_text(b, sizeof(b));
+    g_set.live = row_info(b, col);
+    return g_set.live;
+}
+
+// ---------- pages ----------
+static void build_main(void)
+{
+    row_text("Display", ">", NAV(P_DISPLAY, 0));
+    row_text("Screensaver", ">", NAV(P_SAVER, 0));
+    row_text("Clock & time", ">", NAV(P_CLOCK, 0));
+    row_text("Wi-Fi", ">", NAV(P_WIFI, 0));
+    row_text("Flights & map", ">", NAV(P_FLIGHTS, 0));
+    row_text("Location", ">", NAV(P_LOCATION, 0));
+    row_text("System", ">", NAV(P_SYSTEM, 0));
+}
+
+static void build_display(void)
+{
+    char b[40];
+    settings_t s = set_cs();
+    ui_cfg_t u = set_cu();
+    row_back();
+    row_slider("Brightness", SL_BRIGHT, 1, 100, s.brightness);
+    row_switch("Night mode", SW_NIGHT, u.night_on);
+    if (u.night_on) {
+        snprintf(b, sizeof(b), "%02d:00", u.night_start_h);
+        row_text("Night starts", b, A_NIGHT_START);
+        snprintf(b, sizeof(b), "%02d:00", u.night_end_h);
+        row_text("Night ends", b, A_NIGHT_END);
+        row_slider("Night brightness", SL_NIGHT_BRIGHT, 1, 100, u.night_bright);
+    }
+    row_text("Rotation", ROT_NAME[s.rotation > 4 ? 0 : s.rotation], A_ROT);
+    if (s.rotation == 4) row_info("Auto rotation is calibrated in the web panel (Display tab)", UI_COL_MUTED);
+    row_slider("Speaker volume", SL_VOLUME, 0, 100, u.volume);
+    row_text("Screen fit", ">", NAV(P_FIT, 0));
+}
+
+// Everything the screensaver does in one place: when it starts, what it shows and how bright. Backlight dims the whole panel;
+// "Rings, map and clock" only the static parts, which are the ones that burn into an AMOLED.
+static void build_saver(void)
+{
+    static const char *const ITEM_NAME[SAVER_I_COUNT] = {"Aircraft", "Aircraft labels", "Trails", "Sweep", "Range rings",
+                                                         "Compass and distances", "Own position"};
+    char b[40];
+    settings_t s = set_cs();
+    ui_cfg_t u = set_cu();
+    flight_cfg_t f = set_cf();
+    row_back();
+    saver_name(s.saver_s, b, sizeof(b));
+    row_text("Starts after", b, A_SAVER_T);
+    row_text("Shows", SAVER_MODE[u.saver_mode], A_SAVER_MODE);
+    row_slider("Backlight", SL_SAVER_DIM, 5, 100, u.saver_dim);
+    row_slider("Rings, map and clock", SL_SAVER_DETAIL, SAVER_DETAIL_MIN, SAVER_DETAIL_MAX, u.saver_detail);
+    row_text("Clock", CLK_SIZE[u.saver_clock_size], A_SAVER_CLK);
+    row_heading("On the radar");
+    for (int i = 0; i < SAVER_I_COUNT; i++) row_switch(ITEM_NAME[i], SW_SAVER0 + i, (u.saver_items >> i) & 1);
+    row_switch("Map lines", SW_MAPSAVER, f.map_saver);
+    row_switch("Airports", SW_SAVAPT, f.saver_airports);
+    row_switch("Cities", SW_SAVCITY, f.saver_cities);
+}
+
+static void build_fit(void)
+{
+    ui_cfg_t u = set_cu();
+    row_back();
+    row_info("Move the amber ring until it touches the glass edge all around. Shift moves the whole picture on every screen.", UI_COL_MUTED);
+    fit_preview_begin(u.fit_inset, u.fit_dx, u.fit_dy);
+    row_slider("Edge margin", SL_FIT, 0, 45, u.fit_inset);
+    row_slider("Shift right", SL_FITX, 0, 40, u.fit_dx + 20);
+    row_slider("Shift down", SL_FITY, 0, 40, u.fit_dy + 20);
+}
+
+static void build_clock(void)
+{
+    ui_cfg_t u = set_cu();
+    row_back();
+    set_add_live(UI_COL_PHOSPHOR);
+    row_text("Time zone", settings_tz_name(u.tz), A_TZ);
+    row_switch("24-hour clock", SW_24H, u.clock_24h);
+    row_text("Clock style", u.clock_style ? "Analog" : "Digital", A_STYLE);
+    row_switch("Show seconds", SW_SECONDS, u.show_seconds);
+    row_switch("Time on home screen", SW_HOMECLK, u.home_clock);
+}
+
+static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
+{
+    char b[24];
+    row_slider("Radar radius", SL_RADIUS, 5, 250, s->radius_nm);
+    row_slider("Update every", SL_REFRESH, 5, 120, s->refresh_s);
+    row_slider("Max aircraft", SL_MAXAC, 5, FLIGHTS_MAX, f->max_aircraft);
+    row_text("Altitude", ALT_NAME[f->unit_alt > 2 ? 0 : f->unit_alt], A_UNIT_ALT);
+    row_text("Speed", SPD_NAME[f->unit_spd > 2 ? 0 : f->unit_spd], A_UNIT_SPD);
+    row_text("Distance", DIST_NAME[f->unit_dist > 2 ? 0 : f->unit_dist], A_UNIT_DIST);
+    row_text("Labels", LABEL_NAME[f->labels > 4 ? 0 : f->labels], A_LABELS);
+    row_text("Label rank", LABELRANK_NAME[f->label_rank > 3 ? 0 : f->label_rank], A_LABELRANK);
+    snprintf(b, sizeof(b), "%d", f->rings);
+    row_text("Range rings", b, A_RINGS);
+    if (f->trails == 0) snprintf(b, sizeof(b), "Off"); else snprintf(b, sizeof(b), "%d points", f->trails);
+    row_text("Trails", b, A_TRAILS);
+    row_switch("Radar sweep", SW_SWEEP, f->sweep);
+    row_slider("Sweep turn time", SL_SWEEP_S, 25, 60, f->sweep_s);
+    row_text("Sweep style", SWEEP_NAME[f->sweep_style > SWEEP_LONG ? 0 : f->sweep_style], A_SWEEP_STYLE);
+}
+
+static void build_flights_map(const settings_t *s, const flight_cfg_t *f)
+{
+    row_text("Radar theme", vm_theme_get(f->theme)->name, A_THEME);
+    row_text("Map lines and layers", ">", NAV(P_MAPLOOK, 0));
+    row_text("Map background", MAP_NAME[f->map_mode > 2 ? 0 : f->map_mode], A_MAPMODE);
+    row_text("Map type", f->map_kind == MAPK_TILES ? "Background only" : f->map_kind == MAPK_VECTOR ? "Vector only" : "Vector + background", A_MAPKIND);
+    if (f->map_kind != MAPK_VECTOR) {
+        row_text("Map style", f->map_style == MAPSTYLE_OSM ? "OpenStreetMap" : f->map_style == MAPSTYLE_ESRI_LIGHT ? "Esri light, no labels" : "Esri dark, no labels", A_MAPSTYLE);
+        row_slider("Map brightness", SL_MAPBRIGHT, 40, 250, f->map_bright < 40 ? 150 : f->map_bright);
+        row_text("Download map now", ">", A_MAPDL);
+    }
+    row_switch("Weather radar", SW_WX, f->wx_mode != 0);
+    row_slider("Weather opacity", SL_WXOP, 20, 100, f->wx_opacity < 20 ? 60 : f->wx_opacity);
+    row_switch("Animate weather", SW_WXANIM, f->wx_anim);
+    row_switch("Demo data", SW_DEMO, s->flights_demo);
+}
+
+static void build_flights(void)
+{
+    settings_t s = set_cs();
+    flight_cfg_t f = set_cf();
+    row_back();
+    build_flights_feed(&s, &f);
+    build_flights_map(&s, &f);
+}
+
+static void build_maplook(void)
+{
+    flight_cfg_t f = set_cf();
+    char b[16];
+    row_back();
+    row_text("Radar theme", vm_theme_get(f.theme)->name, A_THEME);
+    row_slider("Line brightness", SL_LINEBRIGHT, 20, 200, f.line_bright < 20 ? 100 : f.line_bright);
+    snprintf(b, sizeof(b), "%d", f.line_width < 1 || f.line_width > 3 ? 2 : f.line_width);
+    row_text("Line width", b, A_LINEWIDTH);
+    for (int i = 0; i < VM_L_COUNT; i++) row_switch(vm_layer_name(i), SW_LAYER0 + i, (f.map_layers >> i) & 1);
+}
+
+static void build_mapdl(void)
+{
+    row_back();
+    set_add_live(UI_COL_PHOSPHOR);
+    if (set_cf().map_mode == MAP_OFF) row_info("The map background is off. Turn it on in Flights & map.", UI_COL_MUTED);
+}
+
+static void build_location(void)
+{
+    settings_t s = set_cs();
+    row_back();
+    row_text("Source", s.loc_source == LOC_GPS ? "GPS" : "Manual", A_LOCSRC);
+    set_add_live(UI_COL_PHOSPHOR);
+    row_info("Set the coordinates in the web panel (Location tab)", UI_COL_MUTED);
+}
+
+static void build_system(void)
+{
+    wifi_status_t w;
+    wifi_mgr_get_status(&w);
+    row_back();
+    set_add_live(UI_COL_TEXT);
+    if (w.sta_connected) {  // QR code that opens the web panel (the former Info app)
+        lv_obj_t *r = row_base(QR_ROW_H);
+        lv_obj_t *q = app_make_qr(r, QR_SIZE);
+        lv_obj_center(q);
+        char url[40];
+        snprintf(url, sizeof(url), "http://%s", w.ip);
+        lv_qrcode_update(q, url, strlen(url));
+        row_info("Scan to open the web panel (or tracker.local)", UI_COL_MUTED);
+    }
+    row_text("Sound test", ">", A_SOUND);  // plays the short test sound at the saved volume
+    row_text("Restart", ">", NAV(P_CONFIRM, 0));
+    row_info("Maps: Natural Earth, OurAirports (public domain); tiles: Esri, HERE, Garmin, OpenStreetMap contributors. Weather: RainViewer.", UI_COL_MUTED);
+}
+
+static void build_confirm(void)
+{
+    row_info("Restart the board now?", UI_COL_TEXT);
+    row_text("Restart", "", A_RESTART);
+    row_text("Cancel", "", A_BACK);
+}
+
+typedef struct {
+    const char *title;
+    void (*build)(void);
+} page_def_t;
+
+static const page_def_t PAGES[P_COUNT] = {
+    [P_MAIN] = {"Settings", build_main},       [P_DISPLAY] = {"Display", build_display},      [P_CLOCK] = {"Clock", build_clock},
+    [P_WIFI] = {"Wi-Fi", set_page_wifi},       [P_SCAN] = {"Networks", set_page_scan},        [P_PASS] = {"Password", set_page_pass},
+    [P_NET] = {"Network", set_page_net},       [P_CONNECT] = {"Wi-Fi", set_page_connect},     [P_FLIGHTS] = {"Flights", build_flights},
+    [P_MAPDL] = {"Map", build_mapdl},          [P_LOCATION] = {"Location", build_location},   [P_SYSTEM] = {"System", build_system},
+    [P_CONFIRM] = {"Restart", build_confirm},  [P_FIT] = {"Screen fit", build_fit},           [P_MAPLOOK] = {"Map look", build_maplook},
+    [P_SAVER] = {"Screensaver", build_saver},
+};
+
+void set_build(page_t p)
+{
+    if (p >= P_COUNT || !PAGES[p].build) p = P_MAIN;
+    set_title(PAGES[p].title, UI_COL_PHOSPHOR);
+    PAGES[p].build();
+}

@@ -1,0 +1,1703 @@
+// Flights: animated radar (sweep, echoes, trails, aircraft icons) + nearest-aircraft list + detail card.
+// Swipe left/right switches between radar and list. Everything is configurable from the web panel.
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "apps_internal.h"
+#include "weather.h"
+#include "timesync.h"
+#include <time.h>
+#include "flights.h"
+#include "settings.h"
+#include "maptiles.h"
+#include "vectormap.h"
+#include "ui_geom.h"
+#include "wifi_mgr.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_heap_caps.h"
+
+static int s_rpx = 226;  // set from the screen-fit setting when the radar opens
+#define R_PX (s_rpx)          // radar radius in pixels: the outer ring IS the edge of the app (glass radius 233 px, leaves room for the 3 px burn-in drift)
+#define CARD_W 290
+static uint32_t s_base_ms = 40;  // wanted frame period for the current mode
+static uint32_t s_cur_ms = 40;   // period set on the frame timer
+static int s_render_ema_us;      // smoothed render time
+static uint32_t s_fps_frames;    // rendered frames (the statistics overlay turns the difference into fps)
+#define FRAME_MS 40       // animation frame period while the sweep runs (10 fps; the screensaver and idle views use less)
+#define CANVAS_SIZE 466   // the whole screen
+
+static flights_snapshot_t *s_fp;  // PSRAM (100 aircraft are ~17 KB, internal RAM is scarce); allocated once, kept for the session
+#define s_f (*s_fp)
+static flight_cfg_t s_cfg;
+static uint32_t s_snap_ms;      // lv tick at which the snapshot data was fetched
+static lv_timer_t *s_timer, *s_frame;
+static lv_obj_t *s_zoom;          // rim slider: radar zoom
+static int s_view_nm;             // radius shown on the radar (the zoom); settings hold the fetch radius
+static lv_timer_t *s_zoom_timer;  // debounces saving the zoom to the settings
+static lv_timer_t *s_zoom_hide;   // hides the slider again a few seconds after the last touch
+static const int ZOOM_LEVELS[] = {5, 10, 25, 50, 100, 150, 250, 500, 1000, 2500};  // beyond 250 nm only the map grows: the feeds stop at 250 nm
+#define ZOOM_N 10
+#define FETCH_MAX_NM 250
+static void *s_cbuf;          // canvas pixel buffer (PSRAM): the radar is rendered once per frame
+static lv_obj_t *s_radar, *s_list_box, *s_table, *s_status, *s_card, *s_card_l1, *s_card_l2, *s_card_l3;
+static char s_sel[8];  // hex of the selected aircraft or ""
+static uint32_t s_status_col;  // text color last set on the status label (0 = not set yet)
+static bool s_show_list;
+
+// ---------- colors ----------
+static uint32_t alt_color(const aircraft_t *a)
+{
+    if (a->on_ground) return 0x808890;
+    if (a->alt_ft < 0) return 0xb0b8c0;
+    if (a->alt_ft < 5000) return 0x3ddc84;
+    if (a->alt_ft < 15000) return 0xc6e03a;
+    if (a->alt_ft < 25000) return 0xffc247;
+    if (a->alt_ft < 35000) return 0xff8a3d;
+    return 0x4dd0ff;
+}
+
+static uint32_t speed_color(const aircraft_t *a)
+{
+    if (a->gs_kn < 150) return 0x4da3ff;
+    if (a->gs_kn < 300) return 0x3ddc84;
+    if (a->gs_kn < 420) return 0xffc247;
+    return 0xff7a45;
+}
+
+static uint32_t aircraft_color(const aircraft_t *a)
+{
+    if (a->flags & FLIGHT_F_EMERGENCY) return 0xff4d4d;
+    if (s_cfg.color_mode == COLOR_SPEED) return speed_color(a);
+    if (s_cfg.color_mode == COLOR_SINGLE) return 0x3ddc84;
+    return alt_color(a);
+}
+
+// ---------- helpers ----------
+static int view_nm(void) { return s_view_nm > 0 ? s_view_nm : (s_f.radius_nm > 0 ? s_f.radius_nm : 25); }
+
+static const aircraft_t *find_sel(void)
+{
+    if (!s_sel[0]) return NULL;
+    for (int i = 0; i < s_f.count; i++)
+        if (!strcmp(s_f.list[i].hex, s_sel)) return &s_f.list[i];
+    return NULL;
+}
+
+static float snap_age_s(void)
+{
+    uint32_t d = lv_tick_get() - s_snap_ms;
+    return d / 1000.0f;
+}
+
+// pixel position of an aircraft, optionally advanced along its track
+static void to_screen(const aircraft_t *a, int cx, int cy, float scale, bool smooth, int *x, int *y)
+{
+    float e, n;
+    flights_extrapolate(a, smooth ? snap_age_s() : 0, &e, &n);
+    *x = cx + (int)(e * scale);
+    *y = cy - (int)(n * scale);
+}
+
+// ---------- drawing primitives ----------
+static void draw_text(lv_layer_t *layer, const char *txt, int x, int y, uint32_t col, lv_opa_t opa, const lv_font_t *font)
+{
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.text = txt;
+    d.text_local = 1;  // the draw task outlives this stack buffer
+    d.font = font;
+    d.color = lv_color_hex(col);
+    d.opa = opa;
+    lv_area_t a = {x, y, x + 130, y + 18};
+    lv_draw_label(layer, &d, &a);
+}
+
+typedef enum { K_AIRLINER, K_LIGHT, K_HELI, K_VEHICLE, K_UNKNOWN } kind_t;
+
+static kind_t kind_of(const aircraft_t *a)
+{
+    if (a->cat[0] == 'A') {
+        if (a->cat[1] == '7') return K_HELI;
+        if (a->cat[1] == '1' || a->cat[1] == '2') return K_LIGHT;
+        return K_AIRLINER;  // A3..A6
+    }
+    if (a->cat[0] == 'C') return K_VEHICLE;
+    if (a->cat[0] == 'B') return K_LIGHT;  // glider, balloon, ultralight...
+    if (a->type[0]) return K_AIRLINER;
+    return K_UNKNOWN;
+}
+
+// ---------- aircraft sprites ----------
+// Each aircraft silhouette is rasterized once (2x2 supersampled) into a small 8-bit coverage mask per kind / size / heading
+// (10 degree steps) and cached; every frame a mask is just blended into the canvas in the aircraft color.
+#define SPR 40
+#define SPR_C 20
+#define HEADINGS 36
+#define SCALES 6
+static uint8_t *s_spr[5][SCALES][HEADINGS];
+
+// triangles in icon units, nose up: x0,y0,x1,y1,x2,y2
+static const float T_AIRLINER[5][6] = {
+    {0, -11, -1.9f, 7, 1.9f, 7},                       // fuselage
+    {-0.5f, -1, -10.5f, 6, -0.5f, 3.5f},               // wings
+    {0.5f, -1, 10.5f, 6, 0.5f, 3.5f},
+    {-0.5f, 5.5f, -4.8f, 10, -0.5f, 8.2f},             // tail plane
+    {0.5f, 5.5f, 4.8f, 10, 0.5f, 8.2f},
+};
+static const float T_LIGHT[5][6] = {
+    {0, -9, -1.7f, 6.5f, 1.7f, 6.5f},
+    {-0.5f, -3.5f, -9, -1.2f, -0.5f, 0.8f},
+    {0.5f, -3.5f, 9, -1.2f, 0.5f, 0.8f},
+    {-0.5f, 4.5f, -3.8f, 6.8f, -0.5f, 6.5f},
+    {0.5f, 4.5f, 3.8f, 6.8f, 0.5f, 6.5f},
+};
+static const float T_HELI[1][6] = {{-0.8f, 3, 0.8f, 3, 0, 11}};  // tail boom; body and rotor disc are circles
+static const float T_VEHICLE[2][6] = {{-3, -3, 3, -3, 3, 3}, {-3, -3, 3, 3, -3, 3}};
+static const float T_UNKNOWN[1][6] = {{0, -8, -5, 6, 5, 6}};
+
+static bool in_tri(float px, float py, const float *t)
+{
+    float d1 = (px - t[2]) * (t[1] - t[3]) - (t[0] - t[2]) * (py - t[3]);
+    float d2 = (px - t[4]) * (t[3] - t[5]) - (t[2] - t[4]) * (py - t[5]);
+    float d3 = (px - t[0]) * (t[5] - t[1]) - (t[4] - t[0]) * (py - t[1]);
+    bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
+    return !(neg && pos);
+}
+
+static float scale_of(int idx)
+{
+    static const float base[3] = {0.8f, 1.0f, 1.3f};
+    return base[idx % 3] * (idx >= 3 ? 1.2f : 1.0f);  // idx >= 3: heavy aircraft
+}
+
+static int s_spr_budget;  // new sprites that may still be rasterized in this frame (the others are drawn as dots until ready)
+
+static const uint8_t *sprite_get(kind_t kind, int scale_idx, int hb)
+{
+    uint8_t **slot = &s_spr[kind][scale_idx][hb];
+    if (*slot) return *slot;
+    if (s_spr_budget <= 0) return NULL;
+    s_spr_budget--;
+    uint8_t *m = heap_caps_calloc(SPR * SPR, 1, MALLOC_CAP_SPIRAM);
+    if (!m) return NULL;
+    const float k = scale_of(scale_idx);
+    const float h = hb * (2.0f * (float)M_PI / HEADINGS);
+    const float c = cosf(h), sn = sinf(h);
+    const float (*tris)[6];
+    int nt;
+    switch (kind) {
+    case K_AIRLINER: tris = T_AIRLINER; nt = 5; break;
+    case K_LIGHT: tris = T_LIGHT; nt = 5; break;
+    case K_HELI: tris = T_HELI; nt = 1; break;
+    case K_VEHICLE: tris = T_VEHICLE; nt = 2; break;
+    default: tris = T_UNKNOWN; nt = 1;
+    }
+    // bounding box of the silhouette in sprite pixels: rotate the triangle vertices forward (the loop below uses the inverse)
+    float bx0 = SPR, by0 = SPR, bx1 = 0, by1 = 0;
+    for (int t = 0; t < nt; t++)
+        for (int v = 0; v < 3; v++) {
+            float ix = tris[t][2 * v], iy = tris[t][2 * v + 1];
+            float fx = SPR_C + k * (ix * c - iy * sn), fy = SPR_C + k * (ix * sn + iy * c);
+            if (fx < bx0) bx0 = fx;
+            if (fx > bx1) bx1 = fx;
+            if (fy < by0) by0 = fy;
+            if (fy > by1) by1 = fy;
+        }
+    if (kind == K_HELI) {  // body and rotor disc are circles of radius up to 9.8 icon units
+        if (SPR_C - 10.0f * k < bx0) bx0 = SPR_C - 10.0f * k;
+        if (SPR_C + 10.0f * k > bx1) bx1 = SPR_C + 10.0f * k;
+        if (SPR_C - 10.0f * k < by0) by0 = SPR_C - 10.0f * k;
+        if (SPR_C + 10.0f * k > by1) by1 = SPR_C + 10.0f * k;
+    }
+    int xa = (int)floorf(bx0) - 1, xb = (int)ceilf(bx1) + 1, ya = (int)floorf(by0) - 1, yb = (int)ceilf(by1) + 1;
+    if (xa < 0) xa = 0;
+    if (ya < 0) ya = 0;
+    if (xb > SPR - 1) xb = SPR - 1;
+    if (yb > SPR - 1) yb = SPR - 1;
+    for (int y = ya; y <= yb; y++) {
+        for (int x = xa; x <= xb; x++) {
+            int acc = 0;
+            for (int j = 0; j < 4; j++) {
+                float u = (x + ((j & 1) + 0.5f) * 0.5f - SPR_C) / k;
+                float v = (y + ((j >> 1) + 0.5f) * 0.5f - SPR_C) / k;
+                float px = u * c + v * sn, py = -u * sn + v * c;  // inverse rotation into icon space
+                int val = 0;
+                for (int t = 0; t < nt; t++)
+                    if (in_tri(px, py, tris[t])) { val = 255; break; }
+                if (kind == K_HELI && val < 255) {
+                    float r = hypotf(px, py);
+                    if (r <= 4.0f) val = 255;
+                    else if (fabsf(r - 9.0f) < 0.8f) val = 120;  // rotor disc
+                }
+                acc += val;
+            }
+            m[y * SPR + x] = (uint8_t)(acc / 4);
+        }
+    }
+    *slot = m;
+    return m;
+}
+
+// ---------- radar rendering ----------
+// Software rendering on PSRAM is pixel-bound, so each frame only touches what changed:
+//   * a cached static layer (rings, labels, own position) is the "background"
+//   * the sweep wedge is blended pixel by pixel through per-bearing pixel lists; the previous wedge is restored
+//     from the background first
+//   * icons, labels and trails are drawn with LVGL's draw API; their rectangles are restored from the background
+//     next frame
+//   * only the changed rectangles are invalidated, so the display flush stays small
+#define WEDGE_N 48  // longest wedge in bearing buckets (256 buckets per turn)
+#define TILE 32     // invalidation tile size
+#define TILES_X ((CANVAS_SIZE + TILE - 1) / TILE)
+#define TILE_BYTES ((TILES_X * TILES_X + 7) / 8)
+#define MAX_DYN 256
+
+typedef struct { int16_t x1, y1, x2, y2; } rect_t;
+
+static uint32_t *s_pix;                // canvas pixel offsets of the radar disk, grouped by bearing bucket (kept while the radius is unchanged)
+static int s_tab_r;                    // radius the geometry tables (s_pix, s_bstart, s_bbox, s_btile) were built for
+static uint32_t s_bstart[257];
+static rect_t s_bbox[256];             // bounding box of each bucket
+static void *s_bg;                     // cached static layer
+static uint8_t s_btile[256][TILE_BYTES];  // tiles touched by each bearing bucket
+static uint8_t s_wtiles[TILE_BYTES];     // tiles changed by the last wedge update
+static uint8_t s_walpha[WEDGE_N];        // 5-bit alpha of each wedge bucket, [0] = leading edge
+static int s_wlen = WEDGE_N;             // buckets of the wedge that are visible (the faint tail has alpha 0 and is skipped)
+static int s_prev_len;                   // wedge length drawn in the previous frame
+static uint64_t s_static_key = ~0ULL;  // describes the static layer (without the radius and the tile generation); rebuild when it changes
+static int s_static_radius = -1;       // view radius the static layer was built for (a change is debounced, see render_radar)
+static uint32_t s_static_gen;          // tile generation the static layer was built with
+static uint32_t s_static_ms;           // when the static layer was last built
+static int s_seen_radius = -1;         // radius seen by the last frame and when it changed (zoom debounce)
+static uint32_t s_seen_radius_ms;
+static bool s_in_saver;                // the launcher dimmed the screen (map mode "after wake" hides the map then)
+static uint8_t s_sv_items = SAVER_I_ALL;  // ui_cfg_t.saver_items / saver_detail: read when the saver starts and every second in it
+static int s_sv_detail = SAVER_DETAIL_DEF;
+
+// what the radar shows right now: everything while awake, only the selected parts in the screensaver
+static bool shows(unsigned item) { return !s_in_saver || (s_sv_items & item); }
+static bool sweep_on(void) { return s_cfg.sweep && shows(SAVER_I_SWEEP); }
+static int face_pct(void) { return s_in_saver ? s_sv_detail : 100; }  // brightness of the static radar face
+static bool s_map_complete = true;     // all tiles of the last map paint were available
+static uint32_t s_map_try_ms;
+// weather overlay (RainViewer): painted over the map, under the rings. With the loop on, the map layer (basemap + vectors) is cached in
+// s_bgmap so a new radar frame only costs a memcpy + the overlay + the rings, not a full map rebuild.
+static void *s_bgmap;                  // PSRAM, 434 KB, only allocated while the loop is on
+static bool s_bgmap_valid;
+static int s_nvl;                      // number of vector labels of the cached map layer
+static vm_label_t s_vl[VM_MAX_LABELS];
+static int s_wx_idx;                   // radar frame shown now
+static uint32_t s_wx_step_ms;          // when the loop last advanced
+static uint32_t s_static_wgen;         // weather generation the static layer was built with
+static uint64_t s_wx_key = ~0ULL;      // overlay state of the static layer (on, opacity, frame time)
+static bool s_wx_complete = true;      // all overlay tiles of the last paint were available
+static uint32_t s_wx_try_ms;
+static bool s_wx_started;
+static rect_t *s_dyn;                  // PSRAM: [0..MAX_DYN) = rectangles of the previous frame, [MAX_DYN..) = of this frame
+#define s_prev s_dyn
+#define s_cur_rects (s_dyn + MAX_DYN)
+static bool s_dyn_over;                // more dynamic rectangles than fit: redraw everything next frame
+static int s_prev_n;
+static int s_prev_head = -1;           // sweep head bucket of the previous frame (-1: no wedge drawn)
+static bool s_full;                    // next frame must redraw the whole canvas
+
+static void tables_free(void);
+static void tables_free_pre(void) { tables_free(); }  // a previous instance may still be fading out
+
+static bool tables_init(void)
+{
+    tables_free_pre();
+    const int W = CANVAS_SIZE, c = CANVAS_SIZE / 2;
+    s_bg = heap_caps_aligned_alloc(64, W * W * 2, MALLOC_CAP_SPIRAM);
+    s_dyn = heap_caps_calloc(2 * MAX_DYN, sizeof(rect_t), MALLOC_CAP_SPIRAM);
+    if (!s_bg || !s_dyn) { heap_caps_free(s_bg); heap_caps_free(s_dyn); s_bg = NULL; s_dyn = NULL; return false; }
+    if (s_pix && s_tab_r == R_PX) {  // the (expensive: atan2 over ~140k pixels) geometry tables are still valid: reuse them
+        s_static_key = ~0ULL;
+        s_static_radius = -1;
+        s_prev_n = 0;
+        s_prev_head = -1;
+        s_full = true;
+        return true;
+    }
+    if (s_pix) { heap_caps_free(s_pix); s_pix = NULL; }  // the radius changed (screen fit)
+    uint8_t *tmp = heap_caps_malloc(W * W, MALLOC_CAP_SPIRAM);  // bucket per pixel, only needed while building
+    if (!tmp) { heap_caps_free(s_bg); heap_caps_free(s_dyn); s_bg = NULL; s_dyn = NULL; return false; }
+    uint32_t cnt[256] = {0};
+    memset(s_btile, 0, sizeof(s_btile));
+    for (int i = 0; i < 256; i++) { s_bbox[i].x1 = s_bbox[i].y1 = 32767; s_bbox[i].x2 = s_bbox[i].y2 = -1; }
+    uint32_t total = 0;
+    for (int y = 0; y < W; y++) {
+        int dy = y - c;
+        for (int x = 0; x < W; x++) {
+            int dx = x - c;
+            if (dx * dx + dy * dy > R_PX * R_PX) continue;
+            float deg = atan2f((float)dx, (float)(-dy)) * (180.0f / (float)M_PI);
+            if (deg < 0) deg += 360.0f;
+            int bk = (int)(deg * (256.0f / 360.0f)) & 255;
+            tmp[y * W + x] = (uint8_t)bk;
+            cnt[bk]++;
+            total++;
+            rect_t *r = &s_bbox[bk];
+            if (x < r->x1) r->x1 = x;
+            if (x > r->x2) r->x2 = x;
+            if (y < r->y1) r->y1 = y;
+            if (y > r->y2) r->y2 = y;
+        }
+    }
+    s_pix = heap_caps_malloc(total * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
+    s_tab_r = R_PX;
+    if (!s_pix) { heap_caps_free(tmp); heap_caps_free(s_bg); heap_caps_free(s_dyn); s_bg = NULL; s_dyn = NULL; return false; }
+    s_bstart[0] = 0;
+    for (int i = 0; i < 256; i++) s_bstart[i + 1] = s_bstart[i] + cnt[i];
+    uint32_t fill[256] = {0};
+    for (int y = 0; y < W; y++) {
+        for (int x = 0; x < W; x++) {
+            int dx = x - c, dy = y - c;
+            if (dx * dx + dy * dy > R_PX * R_PX) continue;
+            int bk = tmp[y * W + x];
+            s_pix[s_bstart[bk] + fill[bk]++] = (uint32_t)(y * W + x);
+            int tile = (y / TILE) * TILES_X + (x / TILE);
+            s_btile[bk][tile >> 3] |= (uint8_t)(1u << (tile & 7));
+        }
+    }
+    heap_caps_free(tmp);
+    s_static_key = ~0ULL;
+    s_static_radius = -1;
+    s_prev_n = 0;
+    s_prev_head = -1;
+    s_full = true;
+    return true;
+}
+
+// Frees what belongs to one radar instance. The geometry tables (s_pix, ~570 KB PSRAM) and the sprite masks are deliberately kept
+// for the next open: they only depend on the radius / the aircraft shapes (both are rebuilt or lazily refilled when needed).
+static void tables_free(void)
+{
+    if (s_bg) { heap_caps_free(s_bg); s_bg = NULL; }
+    if (s_dyn) { heap_caps_free(s_dyn); s_dyn = NULL; }
+    if (s_bgmap) { heap_caps_free(s_bgmap); s_bgmap = NULL; }
+    s_bgmap_valid = false;
+    s_wx_key = ~0ULL;
+    s_static_key = ~0ULL;
+    s_static_radius = -1;
+}
+
+// alpha a: 0..32. Both pixels are spread into the 0x07E0F81F layout so all three channels are blended by one multiply.
+static inline uint16_t blend565(uint16_t dst, uint16_t src, uint32_t a)
+{
+    uint32_t d = ((uint32_t)dst | ((uint32_t)dst << 16)) & 0x07E0F81Fu;
+    uint32_t sc = ((uint32_t)src | ((uint32_t)src << 16)) & 0x07E0F81Fu;
+    uint32_t r = ((((sc - d) * a) >> 5) + d) & 0x07E0F81Fu;
+    return (uint16_t)(r | (r >> 16));
+}
+
+// plain 3x3 dot (many aircraft far from the center, or a sprite that is not rasterized yet)
+static void draw_dot(uint16_t *cbuf, int x, int y, uint32_t rgb, uint32_t opa)
+{
+    uint16_t col = (uint16_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x001F));
+    uint32_t al = (opa + 4) >> 3;  // 0..32
+    for (int dy = -1; dy <= 1; dy++) {
+        int py = y + dy;
+        if (py < 0 || py >= CANVAS_SIZE) continue;
+        for (int dx = -1; dx <= 1; dx++) {
+            int px = x + dx;
+            if (px < 0 || px >= CANVAS_SIZE) continue;
+            cbuf[py * CANVAS_SIZE + px] = blend565(cbuf[py * CANVAS_SIZE + px], col, al);
+        }
+    }
+}
+
+static void mark_bucket(int bk)
+{
+    for (int i = 0; i < TILE_BYTES; i++) s_wtiles[i] |= s_btile[bk][i];
+}
+
+// 0xRRGGBB scaled by pct percent (saturating: above 100 it brightens)
+static uint32_t dim_rgb(uint32_t c, int pct)
+{
+    uint32_t out = 0;
+    for (int sh = 0; sh <= 16; sh += 8) {
+        uint32_t v = ((c >> sh) & 255) * (uint32_t)pct / 100;
+        out |= (v > 255 ? 255 : v) << sh;
+    }
+    return out;
+}
+
+// Alpha table of a sweep style: n buckets, power-law fade; the leading edge is one thin faint line.
+static int s_wstyle = -1;
+static bool s_prev_dual;  // the previous frame drew two opposite wedges
+static void wedge_table(int style)
+{
+    int n = 24, pw = 3;
+    float amp = 5.0f;
+    if (style == SWEEP_LONG) { n = WEDGE_N; pw = 2; amp = 4.0f; }  // long, slowly fading tail
+    else if (style == SWEEP_DUAL) { n = 14; pw = 2; amp = 5.0f; }  // two short tails
+    memset(s_walpha, 0, sizeof(s_walpha));
+    for (int d = 0; d < n; d++) {
+        float f = 1.0f - (float)d / n;
+        s_walpha[d] = (uint8_t)((pw == 3 ? f * f * f : f * f) * amp + 0.5f);
+    }
+    s_walpha[0] = 9;
+    s_walpha[1] = 5;
+    s_wlen = 2;
+    for (int d = 2; d < n; d++)
+        if (s_walpha[d]) s_wlen = d + 1;  // everything after this bucket is invisible: never touch those pixels
+    s_wstyle = style;
+}
+
+// Restores the buckets that left the wedge and blends the whole new wedge from the background (alpha changes along it).
+// Dual style: a second wedge 180 degrees behind. Fills s_wtiles with the tiles that changed. head < 0 removes the wedge.
+static void wedge_update(int head, int len)
+{
+    uint16_t *px = (uint16_t *)s_cbuf;
+    const uint16_t *bg = (const uint16_t *)s_bg;
+    memset(s_wtiles, 0, sizeof(s_wtiles));
+    const int style = s_cfg.sweep_style;
+    if (style != s_wstyle) wedge_table(style);
+    const bool dual = style == SWEEP_DUAL && head >= 0;
+    if (len > s_wlen) len = s_wlen;
+    if (head >= 0 && len < 2) len = 2;
+    const int nh = dual ? 2 : (head >= 0 ? 1 : 0);
+    const int heads[2] = {head, (head + 128) & 255};
+    if (s_prev_head >= 0) {
+        for (int k = 0; k < (s_prev_dual ? 2 : 1); k++) {
+            const int ph = (s_prev_head + 128 * k) & 255;
+            for (int d = 0; d < s_prev_len; d++) {  // buckets of the old wedge that the new one does not cover
+                int bk = (ph - d) & 255;
+                bool covered = false;
+                for (int j = 0; j < nh; j++)
+                    if (((heads[j] - bk) & 255) < len) covered = true;
+                if (covered) continue;  // still covered: re-blended below
+                for (uint32_t i = s_bstart[bk]; i < s_bstart[bk + 1]; i++) px[s_pix[i]] = bg[s_pix[i]];
+                mark_bucket(bk);
+            }
+        }
+    }
+    if (head >= 0) {
+        const vm_theme_t *th = vm_theme_get(s_cfg.theme);
+        const uint16_t wedge = vm_col565(th->wedge, 85), beam = vm_col565(th->beam, 100);
+        for (int j = 0; j < nh; j++)
+            for (int d = 0; d < len; d++) {
+                uint16_t col = d < 1 ? beam : wedge;
+                uint32_t al = s_walpha[d];
+                int bk = (heads[j] - d) & 255;
+                for (uint32_t i = s_bstart[bk]; i < s_bstart[bk + 1]; i++) px[s_pix[i]] = blend565(bg[s_pix[i]], col, al);
+                mark_bucket(bk);
+            }
+    }
+    s_prev_head = head;
+    s_prev_dual = dual;
+    s_prev_len = head >= 0 ? len : 0;
+}
+
+// What the static layer shows under the aircraft right now (bit set): the dim raster basemap and/or the crisp vector overlay
+enum { MV_TILES = 1, MV_VECTOR = 2, MV_DIM = 4, MV_SLINES = 8, MV_SAPT = 16, MV_SCITY = 32 };  // the last three: screensaver items
+static int map_view(void)
+{
+    if (s_cfg.map_mode == MAP_OFF) return 0;
+    if (!s_in_saver)
+        return s_cfg.map_kind == MAPK_TILES ? MV_TILES : s_cfg.map_kind == MAPK_VECTOR ? MV_VECTOR : (MV_TILES | MV_VECTOR);
+    if (s_cfg.map_kind == MAPK_TILES) return s_cfg.map_mode == MAP_ALWAYS ? MV_TILES : 0;
+    // screensaver: dim vector items, each switchable (lines, airports, cities); none selected = no map
+    int sv = 0;
+    if (s_cfg.map_saver || s_cfg.map_mode == MAP_ALWAYS) sv |= MV_SLINES;
+    if (s_cfg.saver_airports) sv |= MV_SAPT;
+    if (s_cfg.saver_cities) sv |= MV_SCITY;
+    return sv ? (MV_VECTOR | MV_DIM | sv) : 0;
+}
+
+static bool wx_wanted(void)
+{
+    return s_cfg.wx_mode != 0 && !s_in_saver && (s_f.center_lat != 0 || s_f.center_lon != 0);
+}
+
+// reuse_map: only the weather frame changed, so the cached map layer (basemap + vectors) is copied instead of rebuilt
+static void draw_static_layer(bool reuse_map)
+{
+    lv_layer_t layer_s;
+    int mv = map_view();
+    const vm_theme_t *th = vm_theme_get(s_cfg.theme);
+    vectormap_set_style(s_cfg.theme, s_cfg.map_layers, s_cfg.line_bright, s_cfg.line_width, s_sv_detail);
+    const bool have_pos = s_f.center_lat != 0 || s_f.center_lon != 0;
+    const bool wx = wx_wanted();
+    const int r = view_nm();
+    const float ppn = (float)R_PX / (r > 0 ? r : 25);
+    int nvl;
+    if (reuse_map && s_bgmap && s_bgmap_valid) {
+        memcpy(s_cbuf, s_bgmap, CANVAS_SIZE * CANVAS_SIZE * 2);
+        nvl = s_nvl;
+    } else {
+        lv_canvas_fill_bg(s_radar, lv_color_black(), LV_OPA_COVER);
+        nvl = 0;
+        s_map_complete = true;
+        if (mv && have_pos) {  // map first: weather, rings and labels are drawn on top of it
+            if (mv & MV_TILES) {
+                maptiles_render((uint16_t *)s_cbuf, CANVAS_SIZE, CANVAS_SIZE / 2, CANVAS_SIZE / 2, R_PX, s_f.center_lat,
+                                s_f.center_lon, ppn, &s_map_complete);
+                s_map_try_ms = lv_tick_get();
+            }
+            if (mv & MV_VECTOR)
+                nvl = vectormap_render((uint16_t *)s_cbuf, CANVAS_SIZE, CANVAS_SIZE / 2, CANVAS_SIZE / 2, R_PX, s_f.center_lat,
+                                       s_f.center_lon, ppn, r,
+                                       (mv & MV_DIM) ? (VM_F_DIM | ((mv & MV_SLINES) ? VM_F_LINES : 0) | ((mv & MV_SAPT) ? VM_F_AIRPORTS : 0) |
+                                                        ((mv & MV_SCITY) ? VM_F_CITIES : 0))
+                                                     : 0u,
+                                       s_vl, VM_MAX_LABELS);
+        }
+        s_nvl = nvl;
+        s_bgmap_valid = false;
+        if (wx && s_cfg.wx_anim) {  // keep the map layer for the loop (only while it runs; allocated on demand)
+            if (!s_bgmap) s_bgmap = heap_caps_aligned_alloc(64, CANVAS_SIZE * CANVAS_SIZE * 2, MALLOC_CAP_SPIRAM);
+            if (s_bgmap) {
+                memcpy(s_bgmap, s_cbuf, CANVAS_SIZE * CANVAS_SIZE * 2);
+                s_bgmap_valid = true;
+            }
+        }
+    }
+    s_wx_complete = true;
+    if (wx) {
+        weather_render((uint16_t *)s_cbuf, CANVAS_SIZE, CANVAS_SIZE / 2, CANVAS_SIZE / 2, R_PX, s_f.center_lat, s_f.center_lon, ppn,
+                       s_wx_idx, s_cfg.wx_opacity, &s_wx_complete);
+        s_wx_try_ms = lv_tick_get();
+    }
+    lv_canvas_init_layer(s_radar, &layer_s);
+    for (int i = 0; i < nvl; i++) {
+        const bool dimmed = (mv & MV_DIM) != 0;
+        uint32_t col = s_vl[i].airport ? th->label_apt : th->label;
+        if (dimmed) col = dim_rgb(col, 40 * s_sv_detail / 100);  // screensaver: dim text
+        else if (!s_vl[i].airport && s_vl[i].rank > 1) col = dim_rgb(col, 85);  // small towns a little quieter
+        if (!dimmed)  // the tiles carry no names any more: a dark 1 px shadow keeps the text readable on the street pattern
+            draw_text(&layer_s, s_vl[i].text, s_vl[i].x + 1, s_vl[i].y + 1, 0x04070a, LV_OPA_COVER, &lv_font_montserrat_14);
+        draw_text(&layer_s, s_vl[i].text, s_vl[i].x, s_vl[i].y, col, LV_OPA_COVER, &lv_font_montserrat_14);
+    }
+    lv_layer_t *layer = &layer_s;
+    int cx = CANVAS_SIZE / 2, cy = CANVAS_SIZE / 2;
+    int radius = view_nm();
+
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.center.x = cx; arc.center.y = cy;
+    arc.start_angle = 0; arc.end_angle = 360;
+    arc.width = 1;
+    const int fp = face_pct();
+    const uint32_t ring_text = dim_rgb(th->ring_text, fp);
+    if (shows(SAVER_I_RINGS)) {
+        arc.color = lv_color_hex(dim_rgb(th->ring, fp));
+        for (int i = 1; i <= s_cfg.rings; i++) {
+            arc.radius = R_PX * i / s_cfg.rings;
+            lv_draw_arc(layer, &arc);
+        }
+        lv_draw_line_dsc_t ln;
+        lv_draw_line_dsc_init(&ln);
+        ln.width = 1;
+        ln.color = lv_color_hex(dim_rgb(th->axis, fp));
+        ln.p1.x = cx - R_PX; ln.p1.y = cy; ln.p2.x = cx + R_PX; ln.p2.y = cy;
+        lv_draw_line(layer, &ln);
+        ln.p1.x = cx; ln.p1.y = cy - R_PX; ln.p2.x = cx; ln.p2.y = cy + R_PX;
+        lv_draw_line(layer, &ln);
+    }
+    if (shows(SAVER_I_COMPASS)) {  // compass marks sit just INSIDE the outer ring (the ring is the edge of the app)
+        draw_text(layer, "N", cx - 5, cy - R_PX + 5, dim_rgb(th->north, fp), LV_OPA_COVER, &lv_font_montserrat_14);
+        draw_text(layer, "E", cx + R_PX - 18, cy - 8, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
+        draw_text(layer, "S", cx - 4, cy + R_PX - 24, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
+        draw_text(layer, "W", cx - R_PX + 9, cy - 8, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
+    }
+    if (shows(SAVER_I_RINGS)) {  // zoomed out beyond the data feed: dashed ring where the aircraft data ends
+        const int fr = s_f.radius_nm;
+        if (fr > 0 && radius > fr) {
+            const int rr = (int)((float)R_PX * fr / radius + 0.5f);
+            if (rr >= 6) {
+                arc.radius = rr; arc.width = 1; arc.color = lv_color_hex(dim_rgb(th->dash, fp));
+                for (int a0 = 0; a0 < 360; a0 += 16) {
+                    arc.start_angle = a0; arc.end_angle = a0 + 8;
+                    lv_draw_arc(layer, &arc);
+                }
+                arc.start_angle = 0; arc.end_angle = 360;
+            }
+        }
+    }
+    char tmp[40];
+    for (int i = 1; shows(SAVER_I_COMPASS) && i <= s_cfg.rings; i++) {  // distance labels along the vertical axis
+        float nm = (float)radius * i / s_cfg.rings;
+        float v = s_cfg.unit_dist == UNIT_DIST_KM ? nm * 1.852f : s_cfg.unit_dist == UNIT_DIST_MI ? nm * 1.15078f : nm;
+        if (i == s_cfg.rings) snprintf(tmp, sizeof(tmp), "%.0f %s", v, flights_unit_dist(&s_cfg));
+        else snprintf(tmp, sizeof(tmp), "%.0f", v);
+        int ly = (i == s_cfg.rings) ? cy - R_PX + 24 : cy - R_PX * i / s_cfg.rings + 4;  // outer label one row below the N mark
+        draw_text(layer, tmp, cx + 7, ly, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
+    }
+    // (the weather source/time caption lives in the statistics overlay: long press on the radar)
+    if (shows(SAVER_I_OWN)) {
+        arc.radius = 3; arc.width = 3; arc.color = lv_color_hex(dim_rgb(th->own, fp));  // own position
+        lv_draw_arc(layer, &arc);
+    }
+    lv_canvas_finish_layer(s_radar, layer);
+    memcpy(s_bg, s_cbuf, CANVAS_SIZE * CANVAS_SIZE * 2);
+}
+
+static void add_dyn(rect_t *list, int *n, int x1, int y1, int x2, int y2)
+{
+    if (*n >= MAX_DYN) { s_dyn_over = true; return; }
+    if (x1 < 0) x1 = 0;
+    if (y1 < 0) y1 = 0;
+    if (x2 > CANVAS_SIZE - 1) x2 = CANVAS_SIZE - 1;
+    if (y2 > CANVAS_SIZE - 1) y2 = CANVAS_SIZE - 1;
+    if (x2 < x1 || y2 < y1) return;
+    list[*n] = (rect_t){(int16_t)x1, (int16_t)y1, (int16_t)x2, (int16_t)y2};
+    (*n)++;
+}
+
+static void restore_rect(const rect_t *r)
+{
+    uint16_t *px = (uint16_t *)s_cbuf;
+    const uint16_t *bg = (const uint16_t *)s_bg;
+    for (int y = r->y1; y <= r->y2; y++)
+        memcpy(px + y * CANVAS_SIZE + r->x1, bg + y * CANVAS_SIZE + r->x1, (r->x2 - r->x1 + 1) * 2);
+}
+
+static void invalidate_rect(const rect_t *r)
+{
+    if (r->x2 < r->x1 || r->y2 < r->y1) return;
+    lv_area_t ar;
+    lv_obj_get_coords(s_radar, &ar);
+    // the screensaver drift shifts the object with a style translation; cover both the plain and the shifted position
+    int tx = lv_obj_get_style_translate_x(s_radar, 0), ty = lv_obj_get_style_translate_y(s_radar, 0);
+    lv_area_t a = {ar.x1 + r->x1 + (tx < 0 ? tx : 0), ar.y1 + r->y1 + (ty < 0 ? ty : 0),
+                   ar.x1 + r->x2 + (tx > 0 ? tx : 0), ar.y1 + r->y2 + (ty > 0 ? ty : 0)};
+    lv_obj_invalidate_area(s_radar, &a);
+}
+
+// Tells LVGL what changed this frame without ever overflowing its small invalid-area list (a full 466x466 flush is the worst case).
+// Few rectangles: invalidated exactly. Many: they are merged through the 32 px tile bitmap into at most INV_MAX rectangles,
+// and if even that is too many, one bounding box is used.
+#define INV_MAX 20
+static void invalidate_dirty(const rect_t *prev, int pn, const rect_t *cur, int cn)
+{
+    rect_t wr[64];  // runs of changed wedge tiles (horizontally merged)
+    int wn = 0;
+    bool wover = false;
+    for (int ty_ = 0; ty_ < TILES_X; ty_++) {
+        int tx_ = 0;
+        while (tx_ < TILES_X) {
+            int t = ty_ * TILES_X + tx_;
+            if (!(s_wtiles[t >> 3] & (1u << (t & 7)))) { tx_++; continue; }
+            int run = tx_;
+            while (run + 1 < TILES_X) {
+                int t2 = ty_ * TILES_X + run + 1;
+                if (!(s_wtiles[t2 >> 3] & (1u << (t2 & 7)))) break;
+                run++;
+            }
+            rect_t r = {(int16_t)(tx_ * TILE), (int16_t)(ty_ * TILE), (int16_t)((run + 1) * TILE - 1), (int16_t)((ty_ + 1) * TILE - 1)};
+            if (r.x2 >= CANVAS_SIZE) r.x2 = CANVAS_SIZE - 1;
+            if (r.y2 >= CANVAS_SIZE) r.y2 = CANVAS_SIZE - 1;
+            if (wn < 64) wr[wn++] = r; else wover = true;
+            tx_ = run + 1;
+        }
+    }
+    if (!wover && wn + pn + cn <= INV_MAX) {  // the common case: exact rectangles
+        for (int i = 0; i < wn; i++) invalidate_rect(&wr[i]);
+        for (int i = 0; i < pn; i++) invalidate_rect(&prev[i]);
+        for (int i = 0; i < cn; i++) invalidate_rect(&cur[i]);
+        return;
+    }
+    uint8_t tb[TILE_BYTES];  // tile bitmap of everything that changed
+    memcpy(tb, s_wtiles, sizeof(tb));
+    for (int pass = 0; pass < 2; pass++) {
+        const rect_t *l = pass ? cur : prev;
+        const int n = pass ? cn : pn;
+        for (int i = 0; i < n; i++)
+            for (int ty_ = l[i].y1 / TILE; ty_ <= l[i].y2 / TILE; ty_++)
+                for (int tx_ = l[i].x1 / TILE; tx_ <= l[i].x2 / TILE; tx_++) {
+                    int t = ty_ * TILES_X + tx_;
+                    tb[t >> 3] |= (uint8_t)(1u << (t & 7));
+                }
+    }
+    rect_t mr[INV_MAX];
+    int mn = 0;
+    bool mover = false;
+    int bx1 = CANVAS_SIZE, by1 = CANVAS_SIZE, bx2 = -1, by2 = -1;
+    for (int ty_ = 0; ty_ < TILES_X; ty_++) {
+        int tx_ = 0;
+        while (tx_ < TILES_X) {
+            int t = ty_ * TILES_X + tx_;
+            if (!(tb[t >> 3] & (1u << (t & 7)))) { tx_++; continue; }
+            int run = tx_;
+            while (run + 1 < TILES_X) {
+                int t2 = ty_ * TILES_X + run + 1;
+                if (!(tb[t2 >> 3] & (1u << (t2 & 7)))) break;
+                run++;
+            }
+            rect_t r = {(int16_t)(tx_ * TILE), (int16_t)(ty_ * TILE), (int16_t)((run + 1) * TILE - 1), (int16_t)((ty_ + 1) * TILE - 1)};
+            if (r.x2 >= CANVAS_SIZE) r.x2 = CANVAS_SIZE - 1;
+            if (r.y2 >= CANVAS_SIZE) r.y2 = CANVAS_SIZE - 1;
+            if (r.x1 < bx1) bx1 = r.x1;
+            if (r.y1 < by1) by1 = r.y1;
+            if (r.x2 > bx2) bx2 = r.x2;
+            if (r.y2 > by2) by2 = r.y2;
+            bool merged = false;
+            for (int k = 0; k < mn; k++)  // same columns as a rectangle that ends in the row above: grow it downwards
+                if (mr[k].x1 == r.x1 && mr[k].x2 == r.x2 && mr[k].y2 == r.y1 - 1) { mr[k].y2 = r.y2; merged = true; break; }
+            if (!merged) { if (mn < INV_MAX) mr[mn++] = r; else mover = true; }
+            tx_ = run + 1;
+        }
+    }
+    if (mover) {
+        rect_t b = {(int16_t)bx1, (int16_t)by1, (int16_t)bx2, (int16_t)by2};
+        invalidate_rect(&b);
+    } else {
+        for (int i = 0; i < mn; i++) invalidate_rect(&mr[i]);
+    }
+}
+
+// Which aircraft get a label (and, in the crowded/continental views, a sprite): the label_count nearest, lowest, fastest or highest.
+// The list is sorted by distance, so index order breaks ties in favor of the nearer aircraft. Recomputed only when the snapshot,
+// the rank or the count changed (O(n * N) with n <= 100).
+static bool s_lab[FLIGHTS_MAX];
+
+static void update_label_set(void)
+{
+    static uint32_t s_key = UINT32_MAX;
+    const uint32_t key = s_snap_ms * 31u + (uint32_t)s_f.count * 7u + s_cfg.label_rank * 1000003u + s_cfg.label_count * 65537u;
+    if (key == s_key) return;
+    s_key = key;
+    const int n = s_f.count < FLIGHTS_MAX ? s_f.count : FLIGHTS_MAX;
+    memset(s_lab, 0, sizeof(s_lab));
+    int want = s_cfg.label_count;
+    if (s_cfg.label_rank == LABELRANK_NEAREST) {
+        for (int i = 0; i < n && i < want; i++) s_lab[i] = true;
+        return;
+    }
+    for (int picked = 0; picked < want; picked++) {
+        int best = -1;
+        float bv = 0;
+        for (int i = 0; i < n; i++) {
+            const aircraft_t *a = &s_f.list[i];
+            if (s_lab[i] || a->on_ground) continue;
+            float v;  // larger is better
+            if (s_cfg.label_rank == LABELRANK_FASTEST) {
+                if (a->gs_kn <= 0) continue;
+                v = a->gs_kn;
+            } else {
+                if (a->alt_ft < 0) continue;
+                v = s_cfg.label_rank == LABELRANK_LOWEST ? -(float)a->alt_ft : (float)a->alt_ft;
+            }
+            if (best < 0 || v > bv) { best = i; bv = v; }  // strict '>' keeps the nearer aircraft on ties
+        }
+        if (best < 0) break;
+        s_lab[best] = true;
+    }
+}
+
+static void render_radar(void)
+{
+    if (!s_cbuf || !s_radar || !s_bg || !s_pix || !s_dyn) return;
+    int64_t t_start = esp_timer_get_time();
+    s_spr_budget = 2;
+    int radius = view_nm();
+    uint32_t now0 = lv_tick_get();
+    uint64_t key = (uint64_t)s_cfg.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
+    key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && radius > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
+    key = key * 1000003u + (uint64_t)(s_cfg.theme | (s_cfg.line_bright << 8) | (s_cfg.line_width << 16)) + ((uint64_t)s_cfg.map_layers << 24);  // look of map + radar face
+    if (s_in_saver) key = key * 1000003u + 1u + s_sv_items + ((uint64_t)s_sv_detail << 8);  // screensaver parts and their level
+    int mv = map_view();
+    if (mv) {  // the map depends on its kind and the view center (the raster basemap also on which tiles have arrived, see below)
+        key = key * 1000003u + 1 + mv + ((uint64_t)s_cfg.map_bright << 16);  // brightness change rebuilds the layer
+        key = key * 1000003u + (uint32_t)(int32_t)(s_f.center_lat * 2000.0);
+        key = key * 1000003u + (uint32_t)(int32_t)(s_f.center_lon * 2000.0);
+    }
+    const uint32_t gen = (mv & MV_TILES) ? maptiles_generation() : 0;
+    // weather overlay: frame to show (the loop steps every 700 ms, 1.8 s on the newest frame), and the state the layer depends on
+    const bool wx = wx_wanted();
+    if (wx && weather_frame_count() > 0) {
+        const int nf = weather_frame_count();
+        if (s_cfg.wx_anim && nf > 1) {
+            if (s_wx_idx >= nf) s_wx_idx = nf - 1;
+            if (now0 - s_wx_step_ms >= (s_wx_idx == nf - 1 ? 1800u : 700u)) {
+                s_wx_idx = (s_wx_idx + 1) % nf;
+                s_wx_step_ms = now0;
+            }
+        } else {
+            s_wx_idx = nf - 1;
+        }
+    }
+    const uint64_t wkey = wx ? 1u + ((uint64_t)s_cfg.wx_opacity << 8) + ((uint64_t)weather_frame_time(s_wx_idx) << 16) : 0;
+    const uint32_t wgen = wx ? weather_generation() : 0;
+    if (radius != s_seen_radius) { s_seen_radius = radius; s_seen_radius_ms = now0; }
+    // Rebuilding the static layer (map, rings, labels) is expensive: kind / center / saver changes rebuild at once, a zoom change
+    // only after the radius was stable for 150 ms (dragging the arc), and arriving map tiles at most once per second.
+    bool rebuild = key != s_static_key;
+    if (!rebuild && radius != s_static_radius && now0 - s_seen_radius_ms >= 150) rebuild = true;
+    if (!rebuild && (mv & MV_TILES)) {
+        if (gen != s_static_gen && now0 - s_static_ms >= 1000) rebuild = true;
+        else if (!s_map_complete && now0 - s_map_try_ms > 8000) rebuild = true;  // retry missing tiles now and then
+    }
+    bool wx_rebuild = false;  // only the weather changed: the cached map layer can be reused
+    if (!rebuild && wx) {
+        if (wkey != s_wx_key) wx_rebuild = true;  // other frame, opacity, or the overlay was just switched on
+        else if (wgen != s_static_wgen && now0 - s_static_ms >= 1000) wx_rebuild = true;  // new tiles / frame list
+        else if (!s_wx_complete && now0 - s_wx_try_ms > 8000) wx_rebuild = true;  // retry missing tiles now and then
+    }
+    if (!rebuild && !wx && s_wx_key != 0 && s_wx_key != ~0ULL) wx_rebuild = true;  // overlay switched off: repaint without it
+    if (rebuild || wx_rebuild) {
+        draw_static_layer(!rebuild);
+        s_wx_key = wkey;
+        s_static_gen = gen;
+        s_static_wgen = wgen;
+        s_static_key = key;
+        s_static_radius = radius;
+        s_static_gen = gen;
+        s_static_ms = now0;
+        s_full = true;
+        s_prev_n = 0;
+        s_prev_head = -1;
+    }
+    if (s_full) {
+        memcpy(s_cbuf, s_bg, CANVAS_SIZE * CANVAS_SIZE * 2);
+        s_prev_n = 0;
+        s_prev_head = -1;
+    }
+    for (int i = 0; i < s_prev_n; i++) restore_rect(&s_prev[i]);  // erase last frame's icons / labels / trails
+
+    uint32_t now = lv_tick_get();
+    float sweep_deg = 0;
+    if (sweep_on()) {
+        sweep_deg = fmodf((float)now / (s_cfg.sweep_s * 1000.0f) * 360.0f, 360.0f);
+        wedge_update((int)(sweep_deg * (256.0f / 360.0f)) & 255, s_cfg.sweep_style == SWEEP_BEAM ? 3 : WEDGE_N);
+    } else if (s_prev_head >= 0) {
+        wedge_update(-1, 0);  // sweep was switched off: remove the old wedge
+    }
+
+    int cx = CANVAS_SIZE / 2, cy = CANVAS_SIZE / 2;
+    float scale = (float)R_PX / radius;
+    bool blink = (now / 400) % 2 == 0;
+    rect_t *cur = s_cur_rects;
+    int cur_n = 0;
+    // every aircraft gets its icon at every zoom; only when more than ICON_MAX are shown do the farthest ones (the list is sorted
+    // by distance) fall back to plain dots, unless they carry a label / are selected / are in an alert state
+    enum { ICON_MAX = 70 };
+    const bool lod = s_f.count > ICON_MAX;
+    update_label_set();
+
+    // --- aircraft icons: cached sprite masks blended straight into the canvas (far ones first, near ones on top)
+    static int16_t s_ax[FLIGHTS_MAX], s_ay[FLIGHTS_MAX];
+    static bool s_vis[FLIGHTS_MAX];
+    const bool show_ac = shows(SAVER_I_AIRCRAFT);
+    {
+        uint16_t *cbuf = (uint16_t *)s_cbuf;
+        // wide views (500 nm and more) use the smallest sprite so that many icons stay readable
+        const int ssz = radius >= 500 ? 1 : (s_cfg.icon_size >= 1 && s_cfg.icon_size <= 3 ? s_cfg.icon_size : 2);
+        for (int i = s_f.count - 1; i >= 0; i--) {
+            const aircraft_t *a = &s_f.list[i];
+            s_vis[i] = false;
+            if (!show_ac) continue;
+            float ee, nn;
+            flights_extrapolate(a, s_cfg.smooth ? snap_age_s() : 0, &ee, &nn);
+            if (hypotf(ee, nn) > radius * 1.04f) continue;
+            int x = cx + (int)(ee * scale), y = cy - (int)(nn * scale);
+            s_ax[i] = (int16_t)x;
+            s_ay[i] = (int16_t)y;
+            s_vis[i] = true;
+            uint32_t opa = 255;
+            if (sweep_on()) {  // echo: bright when the sweep has just passed, then fades
+                float brg = atan2f(ee, nn) * 180.0f / (float)M_PI;
+                if (brg < 0) brg += 360;
+                float delta = fmodf(sweep_deg - brg + 360.0f, 360.0f);  // degrees since the sweep passed
+                if (s_cfg.sweep_style == SWEEP_DUAL) delta = fmodf(delta, 180.0f);  // two beams: the nearer one counts
+                opa = (uint32_t)(255.0f * (0.28f + 0.72f * expf(-delta / 150.0f)));
+            }
+            if (lod && i >= ICON_MAX && !s_lab[i] && !(s_sel[0] && !strcmp(a->hex, s_sel)) &&
+                !(a->flags & (FLIGHT_F_EMERGENCY | FLIGHT_F_HIGHLIGHT)) && !(s_f.alert && !strcmp(a->hex, s_f.alert_hex))) {
+                draw_dot(cbuf, x, y, aircraft_color(a), opa);
+                add_dyn(cur, &cur_n, x - 2, y - 2, x + 2, y + 2);
+                continue;
+            }
+            int hb = ((int)(a->track / (360.0f / HEADINGS) + 0.5f)) % HEADINGS;
+            if (hb < 0) hb += HEADINGS;
+            int scale_idx = (ssz - 1) + ((a->cat[0] == 'A' && a->cat[1] == '5') ? 3 : 0);
+            const uint8_t *m = sprite_get(kind_of(a), scale_idx, hb);
+            if (!m) {  // sprite not ready yet (or no memory): a dot for now
+                draw_dot(cbuf, x, y, aircraft_color(a), opa);
+                add_dyn(cur, &cur_n, x - 2, y - 2, x + 2, y + 2);
+                continue;
+            }
+            uint32_t rgb = aircraft_color(a);
+            uint16_t col = (uint16_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x001F));
+            int x0 = x - SPR_C, y0 = y - SPR_C;
+            for (int sy = 0; sy < SPR; sy++) {
+                int py = y0 + sy;
+                if (py < 0 || py >= CANVAS_SIZE) continue;
+                uint16_t *row = cbuf + py * CANVAS_SIZE;
+                const uint8_t *mr = m + sy * SPR;
+                for (int sx = 0; sx < SPR; sx++) {
+                    uint32_t mv = mr[sx];
+                    if (!mv) continue;
+                    int px = x0 + sx;
+                    if (px < 0 || px >= CANVAS_SIZE) continue;
+                    uint32_t al = (mv * opa + 1023) >> 11;  // 0..32
+                    if (al) row[px] = blend565(row[px], col, al);
+                }
+            }
+            add_dyn(cur, &cur_n, x - SPR_C, y - SPR_C, x + SPR_C, y + SPR_C);
+        }
+    }
+
+    lv_layer_t layer_s;
+    lv_canvas_init_layer(s_radar, &layer_s);
+    lv_layer_t *layer = &layer_s;
+    lv_draw_arc_dsc_t arc;
+    lv_draw_arc_dsc_init(&arc);
+    arc.start_angle = 0; arc.end_angle = 360;
+
+    // --- trails
+    float cosl = cosf((float)s_f.center_lat * (float)M_PI / 180.0f);
+    if (s_cfg.trails && show_ac && shows(SAVER_I_TRAILS)) {
+        for (int i = 0; i < s_f.count; i++) {
+            const aircraft_t *a = &s_f.list[i];
+            if (!a->trail_n) continue;
+            if (lod && i >= 70 && !s_lab[i]) continue;  // no trails for the plain dots (beyond the 70 nearest)
+            lv_draw_line_dsc_t tl;
+            lv_draw_line_dsc_init(&tl);
+            tl.width = 1;
+            tl.color = lv_color_hex(aircraft_color(a));
+            int px = 0, py = 0, cur_x, cur_y;
+            int bx1 = 32767, by1 = 32767, bx2 = -1, by2 = -1;
+            to_screen(a, cx, cy, scale, s_cfg.smooth, &cur_x, &cur_y);
+            for (int k = 0; k <= a->trail_n; k++) {
+                int x, y;
+                if (k < a->trail_n) {
+                    float e = (a->trail[k].lon - (float)s_f.center_lon) * cosl * 60.0f;
+                    float n = (a->trail[k].lat - (float)s_f.center_lat) * 60.0f;
+                    x = cx + (int)(e * scale);
+                    y = cy - (int)(n * scale);
+                } else {
+                    x = cur_x; y = cur_y;
+                }
+                if (x < bx1) bx1 = x;
+                if (x > bx2) bx2 = x;
+                if (y < by1) by1 = y;
+                if (y > by2) by2 = y;
+                if (k > 0) {
+                    tl.p1.x = px; tl.p1.y = py; tl.p2.x = x; tl.p2.y = y;
+                    tl.opa = (lv_opa_t)(40 + 150 * k / (a->trail_n + 1));
+                    lv_draw_line(layer, &tl);
+                }
+                px = x; py = y;
+            }
+            add_dyn(cur, &cur_n, bx1 - 2, by1 - 2, bx2 + 2, by2 + 2);
+        }
+    }
+
+    // --- selection / alert rings and labels (few objects, drawn with LVGL)
+    for (int i = s_f.count - 1; i >= 0; i--) {
+        if (!s_vis[i]) continue;
+        const aircraft_t *a = &s_f.list[i];
+        int x = s_ax[i], y = s_ay[i];
+        bool sel = s_sel[0] && !strcmp(a->hex, s_sel);
+        bool alert = s_f.alert && !strcmp(a->hex, s_f.alert_hex);
+        if (sel || alert || (a->flags & (FLIGHT_F_EMERGENCY | FLIGHT_F_HIGHLIGHT))) {
+            arc.center.x = x; arc.center.y = y;
+            arc.radius = alert ? (blink ? 17 : 14) : 15;
+            arc.width = 2;
+            arc.opa = LV_OPA_COVER;
+            arc.color = sel ? lv_color_white() : (a->flags & FLIGHT_F_EMERGENCY) ? lv_color_hex(0xff4d4d)
+                        : alert ? lv_color_hex(0xffa030) : lv_color_hex(0xffe066);
+            if (!((a->flags & FLIGHT_F_EMERGENCY) && !blink)) lv_draw_arc(layer, &arc);
+        }
+        // labels
+        if (s_cfg.labels != LABEL_NONE && (s_lab[i] || sel) && shows(SAVER_I_LABELS)) {
+            char alt[16], t[32];
+            flights_fmt_alt(&s_cfg, a, alt, sizeof(alt));
+            switch (s_cfg.labels) {
+            case LABEL_TYPE: snprintf(t, sizeof(t), "%s", a->type[0] ? a->type : a->callsign); break;
+            case LABEL_ALT: snprintf(t, sizeof(t), "%s", alt); break;
+            case LABEL_CALLSIGN_ALT: snprintf(t, sizeof(t), "%s %s", a->callsign, alt); break;
+            default: snprintf(t, sizeof(t), "%s", a->callsign);
+            }
+            draw_text(layer, t, x + 12, y - 8, sel ? 0xffffff : 0xa0a8b2, LV_OPA_COVER, &lv_font_montserrat_14);
+            add_dyn(cur, &cur_n, x + 10, y - 10, x + 10 + 132, y + 12);
+        }
+    }
+    lv_canvas_finish_layer(s_radar, layer);
+
+    // --- tell LVGL what changed
+    static int last_tx, last_ty;
+    int tx = lv_obj_get_style_translate_x(s_radar, 0), ty = lv_obj_get_style_translate_y(s_radar, 0);
+    bool moved = tx != last_tx || ty != last_ty;  // only while the picture glides; otherwise partial updates suffice
+    last_tx = tx;
+    last_ty = ty;
+    if (s_full || moved) {
+        lv_obj_invalidate(s_radar);
+    } else {
+        invalidate_dirty(s_prev, s_prev_n, cur, cur_n);
+    }
+    memcpy(s_prev, cur, cur_n * sizeof(rect_t));
+    s_prev_n = cur_n;
+    s_full = false;
+    if (s_dyn_over) {  // too many moving parts to track: repaint the whole canvas next frame
+        s_dyn_over = false;
+        s_full = true;
+        lv_obj_invalidate(s_radar);
+    }
+
+    static int64_t acc_us, last_log;
+    static int frames;
+    int64_t took = esp_timer_get_time() - t_start;
+    s_render_ema_us = s_render_ema_us ? (s_render_ema_us * 7 + (int)took) / 8 : (int)took;
+    s_fps_frames++;
+    acc_us += took;
+    frames++;
+    if (esp_timer_get_time() - last_log > 5000000) {
+        ESP_LOGI("radar", "PERF: %d frames in 5 s, avg render %d us (%d aircraft)", frames, (int)(acc_us / frames), s_f.count);
+        acc_us = 0; frames = 0; last_log = esp_timer_get_time();
+    }
+}
+
+// ---------- UI update ----------
+static void update_card(void)
+{
+    const aircraft_t *a = find_sel();
+    if (!a || s_show_list) { lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN); return; }
+    char alt[16], spd[16], dist[16], b[80];
+    flights_fmt_alt(&s_cfg, a, alt, sizeof(alt));
+    flights_fmt_speed(&s_cfg, a->gs_kn, spd, sizeof(spd));
+    flights_fmt_dist(&s_cfg, a->dist_nm, dist, sizeof(dist));
+    snprintf(b, sizeof(b), "%s  %s", a->callsign, a->type[0] ? a->type : "?");
+    lv_label_set_text(s_card_l1, b);
+    const char *vs = a->vs_fpm > 300 ? " " LV_SYMBOL_UP : a->vs_fpm < -300 ? " " LV_SYMBOL_DOWN : "";
+    snprintf(b, sizeof(b), "%s%s  %s  trk %03.0f", alt, vs, spd, a->track);
+    lv_label_set_text(s_card_l2, b);
+    snprintf(b, sizeof(b), "%s  brg %03.0f  %s", dist, a->brg, a->reg);
+    lv_label_set_text(s_card_l3, b);
+    lv_obj_remove_flag(s_card, LV_OBJ_FLAG_HIDDEN);
+}
+
+#define LIST_ROWS 24  // nearest aircraft in the (scrollable) list
+static void cell(int r, int c, const char *t)  // only touch the table when the text changed (spares allocations)
+{
+    const char *o = lv_table_get_cell_value(s_table, r, c);
+    if (!o || strcmp(o, t)) lv_table_set_cell_value(s_table, r, c, t);
+}
+
+static void update_list(void)
+{
+    char head[16];
+    snprintf(head, sizeof(head), "%s", flights_unit_dist(&s_cfg));
+    cell(0, 3, head);
+    if (lv_table_get_row_count(s_table) != LIST_ROWS + 1) lv_table_set_row_count(s_table, LIST_ROWS + 1);
+    for (int r = 0; r < LIST_ROWS; r++) {
+        if (r < s_f.count) {
+            const aircraft_t *a = &s_f.list[r];
+            char alt[16], d[12];
+            flights_fmt_alt(&s_cfg, a, alt, sizeof(alt));
+            float dv = s_cfg.unit_dist == UNIT_DIST_KM ? a->dist_nm * 1.852f : s_cfg.unit_dist == UNIT_DIST_MI ? a->dist_nm * 1.15078f : a->dist_nm;
+            snprintf(d, sizeof(d), "%.1f", dv);
+            cell(r + 1, 0, a->callsign);
+            cell(r + 1, 1, a->type);
+            cell(r + 1, 2, alt);
+            cell(r + 1, 3, d);
+        } else {
+            for (int c = 0; c < 4; c++) cell(r + 1, c, "");
+        }
+    }
+}
+
+
+// Smooth sweep: aim for 25 fps, but never spend more than ~40% of the time rendering (the idle task, Wi-Fi and the watchdog need the rest)
+static void frame_tick(lv_timer_t *t)
+{
+    if (s_show_list) return;
+    render_radar();
+    uint32_t want = (uint32_t)(s_render_ema_us * 5 / 2000);
+    if (want < s_base_ms) want = s_base_ms;
+    if (want > 1000) want = 1000;
+    if (s_frame && (want > s_cur_ms + 8 || want + 8 < s_cur_ms)) { s_cur_ms = want; lv_timer_set_period(s_frame, want); }
+}
+
+// Frame period follows what actually moves: a 10-30 s sweep needs few frames, aircraft move well under a pixel per second,
+// and the dimmed screensaver needs even fewer. Idle time between frames also lets the idle task (and the watchdog) run.
+static void apply_frame_rate(void)
+{
+    if (!s_frame) return;
+    uint32_t ms;
+    // at 30+ s per turn the beam moves well under a degree per frame, so a few frames per second look just as smooth
+    if (s_in_saver) ms = sweep_on() ? 100 : shows(SAVER_I_AIRCRAFT) ? 600 : 1000;  // no sweep, no aircraft: nothing moves
+    else if (s_cfg.sweep) ms = FRAME_MS;
+    else if (s_cfg.smooth || s_f.alert || s_cfg.trails) ms = 400;
+    else ms = 1000;
+    s_base_ms = s_cur_ms = ms;
+    lv_timer_set_period(s_frame, ms);
+}
+
+static lv_obj_t *mk_label(lv_obj_t *p, const lv_font_t *f, uint32_t col);
+
+// ---------- statistics overlay (long press on the radar; tap = next page, last tap closes) ----------
+static lv_obj_t *s_scr;
+static lv_obj_t *s_stats, *s_stats_t, *s_stats_k, *s_stats_v;
+static int s_stats_page;           // 0 = hidden, 1 = radar, 2 = system
+static bool s_long_fired;          // a long press just opened the overlay: swallow the CLICKED event that follows its release
+static uint32_t s_fps_prev_frames, s_fps_prev_ms;
+
+static void stats_update(void)
+{
+    if (!s_stats || !s_stats_page) return;
+    char k[256], v[256], t[24];
+    const uint32_t now = lv_tick_get();
+    if (s_stats_page == 1) {
+        settings_t st;
+        settings_get(&st);
+        const int fetch = s_f.radius_nm, view = view_nm();
+        char wx[28] = "off";
+        if (s_cfg.wx_mode) {
+            const int nf = weather_frame_count();
+            const uint32_t ft = nf > 0 ? weather_frame_time(nf - 1) : 0;
+            if (ft) {
+                time_t tt = (time_t)ft;
+                struct tm tmv;
+                localtime_r(&tt, &tmv);
+                snprintf(wx, sizeof(wx), "%02d:%02d (%d fr.)", tmv.tm_hour, tmv.tm_min, nf);
+            } else {
+                snprintf(wx, sizeof(wx), "loading...");
+            }
+        }
+        char fs[26];
+        strlcpy(fs, s_f.status, sizeof(fs));
+        char age[12] = "--";
+        if (s_f.age_ms != UINT32_MAX) snprintf(age, sizeof(age), "%u s", (unsigned)(s_f.age_ms / 1000));
+        snprintf(k, sizeof(k), "Aircraft\nLimit\nData radius\nView radius\nSource\nRefresh\nLast update\nFeed\nWeather");
+        snprintf(v, sizeof(v), "%d / %d\n%u\n%d nm / %d km\n%d nm / %d km\n%s\n%u s\n%s ago\n%s\nRainViewer %s",
+                 s_f.count, s_f.total, (unsigned)s_cfg.max_aircraft, fetch, (int)(fetch * 1.852f + 0.5f), view,
+                 (int)(view * 1.852f + 0.5f),
+                 s_cfg.source == SRC_AIRPLANES_LIVE ? "airplanes.live" : s_cfg.source == SRC_CUSTOM ? "custom" : "adsb.lol",
+                 (unsigned)st.refresh_s, age, fs, wx);
+        snprintf(t, sizeof(t), "Radar  1/2");
+    } else {
+        static const char *const MS[] = {"Esri dark", "Esri light", "OSM"};
+        wifi_status_t w;
+        wifi_mgr_get_status(&w);
+        const uint32_t dt = now - s_fps_prev_ms;
+        const int fps = dt > 200 ? (int)((s_fps_frames - s_fps_prev_frames) * 1000u / dt) : 0;
+        s_fps_prev_ms = now;
+        s_fps_prev_frames = s_fps_frames;
+        const uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000);
+        char ws[16] = "--";
+        if (w.sta_connected) snprintf(ws, sizeof(ws), "%d dBm", w.rssi);
+        snprintf(k, sizeof(k), "Map\nMap tiles\nRender\nFrame rate\nInternal RAM\nPSRAM\nWi-Fi\nUptime");
+        snprintf(v, sizeof(v), "%s%s\n%s\n%.1f ms\n%d fps\n%u KB free\n%.1f MB free\n%s\n%uh %02um",
+                 s_cfg.map_url[0] ? "custom" : MS[s_cfg.map_style > 2 ? 0 : s_cfg.map_style], s_cfg.map_mode ? "" : " (off)",
+                 s_map_complete ? "complete" : "loading", s_render_ema_us / 1000.0f, fps,
+                 (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+                 heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, ws, (unsigned)(up / 3600), (unsigned)((up / 60) % 60));
+        snprintf(t, sizeof(t), "System  2/2");
+    }
+    if (strcmp(lv_label_get_text(s_stats_t), t)) lv_label_set_text(s_stats_t, t);
+    if (strcmp(lv_label_get_text(s_stats_k), k)) lv_label_set_text(s_stats_k, k);
+    if (strcmp(lv_label_get_text(s_stats_v), v)) lv_label_set_text(s_stats_v, v);
+}
+
+static void stats_hide(void)
+{
+    s_stats_page = 0;
+    if (s_stats) lv_obj_add_flag(s_stats, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void stats_click(lv_event_t *e)
+{
+    if (++s_stats_page > 2) stats_hide();
+    else stats_update();
+}
+
+static void stats_open(void)
+{
+    if (!s_scr) return;
+    if (!s_stats) {  // created on first use: no cost while the overlay is never opened
+        s_stats = lv_obj_create(s_scr);
+        lv_obj_set_size(s_stats, 304, 232);
+        lv_obj_align(s_stats, LV_ALIGN_CENTER, 0, 0);
+        lv_obj_set_style_bg_color(s_stats, lv_color_black(), 0);
+        lv_obj_set_style_bg_opa(s_stats, LV_OPA_80, 0);
+        lv_obj_set_style_border_color(s_stats, lv_color_hex(0x3a424c), 0);
+        lv_obj_set_style_border_width(s_stats, 1, 0);
+        lv_obj_set_style_radius(s_stats, 18, 0);
+        lv_obj_set_style_pad_all(s_stats, 0, 0);
+        lv_obj_remove_flag(s_stats, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(s_stats, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(s_stats, stats_click, LV_EVENT_CLICKED, NULL);
+        s_stats_t = mk_label(s_stats, &lv_font_montserrat_14, 0x3ddc84);
+        lv_obj_align(s_stats_t, LV_ALIGN_TOP_MID, 0, 12);
+        s_stats_k = mk_label(s_stats, &lv_font_montserrat_14, 0x8b929c);
+        lv_obj_set_width(s_stats_k, 120);
+        lv_obj_set_style_text_line_space(s_stats_k, 5, 0);
+        lv_obj_align(s_stats_k, LV_ALIGN_TOP_LEFT, 22, 38);
+        s_stats_v = mk_label(s_stats, &lv_font_montserrat_14, 0xe8eaed);
+        lv_obj_set_width(s_stats_v, 150);
+        lv_obj_set_style_text_align(s_stats_v, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_line_space(s_stats_v, 5, 0);
+        lv_obj_align(s_stats_v, LV_ALIGN_TOP_RIGHT, -22, 38);
+        launcher_fit_apply_active();  // the launcher's screen-fit shift also applies to objects created later
+    }
+    lv_obj_remove_flag(s_stats, LV_OBJ_FLAG_HIDDEN);
+    s_stats_page = 1;
+    stats_update();
+}
+
+// The statistics open only on a deliberate hold: the finger must stay within ~20 px for a full second (LVGL's own long-press time is
+// 400 ms, far too short: slow taps and the start of a swipe fired it). Fired from LV_EVENT_LONG_PRESSED_REPEAT, which repeats while held.
+static uint32_t s_press_t0;
+static lv_point_t s_press_p;
+
+static void radar_press(lv_event_t *e)
+{
+    s_press_t0 = lv_tick_get();
+    lv_indev_get_point(lv_indev_active(), &s_press_p);
+    s_long_fired = false;
+}
+
+static void radar_long(lv_event_t *e)
+{
+    if (s_show_list || s_in_saver || s_long_fired) return;
+    if (lv_tick_elaps(s_press_t0) < 1000) return;
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    int dx = p.x - s_press_p.x, dy = p.y - s_press_p.y;
+    if (dx * dx + dy * dy > 400) return;  // the finger is moving: a swipe, not a hold
+    s_long_fired = true;
+    stats_open();
+}
+
+static void refresh(lv_timer_t *t)
+{
+    flights_get(&s_f);
+    flights_cfg_get(&s_cfg);
+    if (s_cfg.wx_mode && !s_wx_started && weather_start() == ESP_OK) s_wx_started = true;  // lazy: no task while the overlay is unused
+    if (s_wx_started) weather_set_enabled(wx_wanted());
+    s_snap_ms = lv_tick_get() - (s_f.age_ms == UINT32_MAX ? 0 : s_f.age_ms);
+    maptiles_set_url(s_cfg.map_url);
+    maptiles_set_style(s_cfg.map_style);
+    maptiles_set_brightness(s_cfg.map_bright);
+    char b[96] = "";
+    uint32_t sc = 0;
+    if (s_f.alert) {
+        const aircraft_t *al = NULL;
+        for (int i = 0; i < s_f.count; i++)
+            if (!strcmp(s_f.list[i].hex, s_f.alert_hex)) al = &s_f.list[i];
+        char d[16] = "";
+        if (al) flights_fmt_dist(&s_cfg, al->dist_nm, d, sizeof(d));
+        snprintf(b, sizeof(b), LV_SYMBOL_WARNING " %s %s", al ? al->callsign : "?", d);
+        sc = 0xffa030;
+    } else if (!s_f.ok) {
+        snprintf(b, sizeof(b), "No data");  // details are in the statistics overlay (long press)
+        sc = 0xffc247;
+    }
+    if (b[0]) {  // the status line is only for the proximity alert and a failing feed
+        if (strcmp(lv_label_get_text(s_status), b)) lv_label_set_text(s_status, b);  // only touch the label when its text changed
+        if (sc != s_status_col) { s_status_col = sc; lv_obj_set_style_text_color(s_status, lv_color_hex(sc), 0); }
+        lv_obj_remove_flag(s_status, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(s_status, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_stats_page) stats_update();
+    if (s_sel[0] && !find_sel()) s_sel[0] = 0;
+    if (s_show_list) update_list();  // the table is only worth updating while it is visible (set_view fills it when it opens)
+    if (s_sel[0] || !lv_obj_has_flag(s_card, LV_OBJ_FLAG_HIDDEN)) update_card();
+    apply_frame_rate();
+    // the radar itself is redrawn by frame_tick
+}
+
+static void set_view(bool list)
+{
+    s_show_list = list;
+    if (list) stats_hide();
+    if (list) update_list();
+    if (list) { lv_obj_add_flag(s_radar, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_list_box, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_remove_flag(s_radar, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_list_box, LV_OBJ_FLAG_HIDDEN); render_radar(); }
+    update_card();
+}
+
+// ---------- events ----------
+static void radar_click(lv_event_t *e)
+{
+    if (s_long_fired) { s_long_fired = false; return; }  // the release of the long press that opened the statistics
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    lv_area_t ar;
+    lv_obj_get_coords(s_radar, &ar);
+    int cx = (ar.x1 + ar.x2) / 2, cy = (ar.y1 + ar.y2) / 2;
+    int radius = view_nm();
+    float scale = (float)R_PX / radius;
+    int best = -1, bestd = 36 * 36;
+    for (int i = 0; i < s_f.count; i++) {
+        int x, y;
+        to_screen(&s_f.list[i], cx, cy, scale, s_cfg.smooth, &x, &y);
+        int d = (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y);
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    if (best >= 0 && strcmp(s_sel, s_f.list[best].hex)) strlcpy(s_sel, s_f.list[best].hex, sizeof(s_sel));
+    else s_sel[0] = 0;  // tap on empty space or on the selected aircraft clears the selection
+    update_card();
+    render_radar();
+}
+
+static void table_click(lv_event_t *e)
+{
+    uint32_t row, col;
+    lv_table_get_selected_cell(s_table, &row, &col);
+    if (row >= 1 && (int)row - 1 < s_f.count) {
+        strlcpy(s_sel, s_f.list[row - 1].hex, sizeof(s_sel));
+        set_view(false);
+        render_radar();
+    }
+}
+
+static void zoom_show(void);
+static void zoom_hide(void);
+
+static void gesture(lv_event_t *e)
+{
+    lv_dir_t d = lv_indev_get_gesture_dir(lv_indev_active());
+    if (d == LV_DIR_LEFT) {
+        zoom_hide();
+        set_view(true);
+    } else if (d == LV_DIR_RIGHT) {
+        if (s_show_list) set_view(false);
+        else zoom_show();  // swipe right on the radar: the zoom slider slides in on the left rim
+    }
+}
+
+// ---------- create / destroy ----------
+static lv_obj_t *mk_label(lv_obj_t *p, const lv_font_t *f, uint32_t col)
+{
+    lv_obj_t *l = lv_label_create(p);
+    lv_obj_set_style_text_font(l, f, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
+    return l;
+}
+
+static void canvas_deleted(lv_event_t *e);
+
+static int nearest_level(int nm)
+{
+    int best = 0;
+    for (int i = 1; i < ZOOM_N; i++)
+        if (abs(ZOOM_LEVELS[i] - nm) < abs(ZOOM_LEVELS[best] - nm)) best = i;
+    return best;
+}
+
+// saves the chosen zoom as the radar radius shortly after the finger stops, which also refetches the aircraft for that radius
+static void zoom_commit_cb(lv_timer_t *t)
+{
+    s_zoom_timer = NULL;  // one-shot timers delete themselves
+    settings_t s;
+    settings_get(&s);
+    const int fetch = s_view_nm > FETCH_MAX_NM ? FETCH_MAX_NM : s_view_nm;  // the feeds stop at 250 nm
+    if (s.radius_nm != fetch) {
+        s.radius_nm = (uint16_t)fetch;
+        settings_update(&s);
+    }
+    flights_set_view_nm(s_view_nm);
+    flights_refresh_now();
+}
+
+static lv_timer_t *s_zoom_rt;  // one-shot: redraws the static layer once the zoom arc stopped moving
+static void zoom_render_cb(lv_timer_t *t)
+{
+    s_zoom_rt = NULL;  // one-shot timers delete themselves
+    if (!s_show_list) render_radar();
+}
+
+static void zoom_changed(lv_event_t *e)
+{
+    int idx = ZOOM_N - 1 - lv_arc_get_value(s_zoom);
+    if (idx < 0) idx = 0;
+    if (idx >= ZOOM_N) idx = ZOOM_N - 1;
+    if (ZOOM_LEVELS[idx] == s_view_nm) return;
+    s_view_nm = ZOOM_LEVELS[idx];
+    refresh(NULL);  // new status line right away
+    render_radar();  // aircraft use the new scale at once; the static layer (map, rings) follows after the debounce below
+    if (s_zoom_rt) {
+        lv_timer_reset(s_zoom_rt);
+    } else {
+        s_zoom_rt = lv_timer_create(zoom_render_cb, 170, NULL);
+        lv_timer_set_repeat_count(s_zoom_rt, 1);
+    }
+    if (s_zoom_timer) {
+        lv_timer_reset(s_zoom_timer);
+    } else {
+        s_zoom_timer = lv_timer_create(zoom_commit_cb, 700, NULL);
+        lv_timer_set_repeat_count(s_zoom_timer, 1);
+    }
+}
+
+static void zoom_hide_cb(lv_timer_t *t)
+{
+    s_zoom_hide = NULL;  // one-shot
+    if (s_zoom) lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void zoom_hide(void)
+{
+    if (s_zoom_hide) { lv_timer_delete(s_zoom_hide); s_zoom_hide = NULL; }
+    if (s_zoom) lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);
+}
+
+// shows the slider (or keeps it shown) and schedules it to disappear after 4 s without a touch
+static void zoom_show(void)
+{
+    if (!s_zoom) return;
+    { int fx, fy; launcher_fit_offset(&fx, &fy); lv_obj_set_style_translate_x(s_zoom, fx, 0); lv_obj_set_style_translate_y(s_zoom, fy, 0); }
+    lv_obj_remove_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);
+    if (s_zoom_hide) {
+        lv_timer_reset(s_zoom_hide);
+    } else {
+        s_zoom_hide = lv_timer_create(zoom_hide_cb, 4000, NULL);
+        lv_timer_set_repeat_count(s_zoom_hide, 1);
+    }
+}
+
+static void zoom_touched(lv_event_t *e) { zoom_show(); }  // dragging keeps the slider visible
+
+// screensaver clock: small dim time at the top of the radar (moves with the burn-in drift because it is a child of the screen)
+static lv_obj_t *s_saver_clock;
+static lv_timer_t *s_clock_timer;
+
+static int s_clock_sz = -1;  // size applied to the label (ui_cfg_t.saver_clock_size)
+static int s_clock_pct = -1; // brightness applied to the label (ui_cfg_t.saver_detail)
+#define SAVER_CLOCK_RGB 0x9aa3ad
+
+static void apply_clock_size(int sz)
+{
+    if (sz == s_clock_sz || !s_saver_clock) return;
+    s_clock_sz = sz;
+    const bool big = sz >= 2;
+    lv_obj_set_style_text_font(s_saver_clock, big ? &lv_font_montserrat_48 : &lv_font_montserrat_28, 0);
+    lv_obj_set_width(s_saver_clock, 230);
+    lv_obj_set_style_text_align(s_saver_clock, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_transform_scale(s_saver_clock, sz == 3 ? 384 : 256, 0);  // 3 = large: the 48 px font at 150%
+    lv_obj_set_style_transform_pivot_x(s_saver_clock, 115, 0);
+    lv_obj_set_style_transform_pivot_y(s_saver_clock, big ? 28 : 16, 0);
+    lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0, sz == 3 ? -135 : -150);
+}
+
+// screensaver parts may change from the panel while the saver runs: pick them up (once a second, from the clock tick)
+static void saver_cfg_refresh(const ui_cfg_t *u)
+{
+    const bool items_changed = u->saver_items != s_sv_items;
+    s_sv_items = u->saver_items;
+    s_sv_detail = u->saver_detail;
+    if (items_changed) apply_frame_rate();
+}
+
+static void saver_clock_tick(lv_timer_t *t)
+{
+    struct tm tm;
+    if (!s_saver_clock) return;
+    ui_cfg_t u;
+    uicfg_get(&u);
+    saver_cfg_refresh(&u);
+    if (!s_in_saver || u.saver_clock_size == 0 || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); return; }
+    apply_clock_size(u.saver_clock_size);
+    if (s_clock_pct != s_sv_detail) {
+        s_clock_pct = s_sv_detail;
+        lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(dim_rgb(SAVER_CLOCK_RGB, s_clock_pct)), 0);
+    }
+    char b[16];
+    strftime(b, sizeof(b), u.clock_24h ? "%H:%M" : "%I:%M", &tm);
+    const char *p = (!u.clock_24h && b[0] == '0') ? b + 1 : b;
+    if (strcmp(lv_label_get_text(s_saver_clock), p)) lv_label_set_text(s_saver_clock, p);
+    lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+}
+
+// the launcher tells the screensaver app when it is dimmed and when a touch woke it
+static void flights_on_saver(bool active)
+{
+    s_in_saver = active;
+    if (active) stats_hide();
+    if (s_wx_started) weather_set_enabled(wx_wanted());  // off in the screensaver: no traffic, tiles are kept for a few minutes
+    if (s_clock_timer) { if (active) lv_timer_resume(s_clock_timer); else lv_timer_pause(s_clock_timer); }  // the clock only ticks in the saver
+    saver_clock_tick(NULL);
+    apply_frame_rate();
+    zoom_hide();  // hidden while dimmed and after waking up too: swipe right to bring it back
+    if (s_zoom) {
+        int fx, fy;
+        launcher_fit_offset(&fx, &fy);
+        lv_obj_set_style_translate_x(s_zoom, fx, 0);
+        lv_obj_set_style_translate_y(s_zoom, fy, 0);
+    }
+}
+
+static void flights_create(lv_obj_t *scr)
+{
+    if (!s_fp) s_fp = heap_caps_calloc(1, sizeof(*s_fp), MALLOC_CAP_SPIRAM);
+    if (!s_fp) return;  // no memory: leave an empty black screen rather than crash
+    memset(&s_f, 0, sizeof(s_f));
+    flights_cfg_get(&s_cfg);
+    maptiles_set_url(s_cfg.map_url);
+    maptiles_set_style(s_cfg.map_style);
+    maptiles_set_brightness(s_cfg.map_bright);
+    s_in_saver = false;
+    { ui_cfg_t fu; uicfg_get(&fu); s_rpx = 233 - fu.fit_inset - 3; }  // screen fit: radar edge ring radius; 3 px less so the burn-in drift (+-3 px) never leaves the fitted area
+    s_snap_ms = lv_tick_get();
+    s_sel[0] = 0;
+    s_show_list = false;
+    s_status_col = 0;
+
+    s_cbuf = heap_caps_aligned_alloc(64, CANVAS_SIZE * CANVAS_SIZE * 2, MALLOC_CAP_SPIRAM);
+    s_radar = lv_canvas_create(scr);
+    if (s_cbuf) lv_canvas_set_buffer(s_radar, s_cbuf, CANVAS_SIZE, CANVAS_SIZE, LV_COLOR_FORMAT_RGB565);
+    if (!tables_init()) tables_free();
+    s_full = true;
+    lv_obj_center(s_radar);
+    lv_obj_add_flag(s_radar, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_radar, radar_click, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_radar, radar_press, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(s_radar, radar_long, LV_EVENT_LONG_PRESSED_REPEAT, NULL);
+    s_scr = scr;
+    s_stats = s_stats_t = s_stats_k = s_stats_v = NULL;
+    s_stats_page = 0;
+    s_long_fired = false;
+    lv_obj_add_event_cb(s_radar, canvas_deleted, LV_EVENT_DELETE, s_cbuf);
+
+    // detail card (hidden until an aircraft is selected)
+    s_card = lv_obj_create(scr);
+    lv_obj_set_size(s_card, CARD_W, 84);
+    lv_obj_align(s_card, LV_ALIGN_CENTER, 0, 100);
+    lv_obj_set_style_bg_color(s_card, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_card, LV_OPA_80, 0);
+    lv_obj_set_style_border_color(s_card, lv_color_hex(0x3a424c), 0);
+    lv_obj_set_style_border_width(s_card, 1, 0);
+    lv_obj_set_style_radius(s_card, 14, 0);
+    lv_obj_set_style_pad_all(s_card, 6, 0);
+    lv_obj_remove_flag(s_card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_remove_flag(s_card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN);
+    s_card_l1 = mk_label(s_card, &lv_font_montserrat_20, 0xffffff);
+    lv_obj_align(s_card_l1, LV_ALIGN_TOP_MID, 0, 0);
+    s_card_l2 = mk_label(s_card, &lv_font_montserrat_14, 0xe8eaed);
+    lv_obj_align(s_card_l2, LV_ALIGN_TOP_MID, 0, 28);
+    s_card_l3 = mk_label(s_card, &lv_font_montserrat_14, 0x8b929c);
+    lv_obj_align(s_card_l3, LV_ALIGN_TOP_MID, 0, 50);
+
+    // list view
+    s_list_box = lv_obj_create(scr);
+    lv_obj_set_size(s_list_box, 330, 330);
+    lv_obj_center(s_list_box);
+    lv_obj_set_style_bg_opa(s_list_box, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_list_box, 0, 0);
+    lv_obj_set_style_pad_all(s_list_box, 0, 0);
+    lv_obj_add_flag(s_list_box, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_list_box, LV_DIR_VER);  // up to LIST_ROWS aircraft, scroll with a vertical swipe
+    lv_obj_add_flag(s_list_box, LV_OBJ_FLAG_HIDDEN);
+    s_table = lv_table_create(s_list_box);
+    lv_table_set_column_count(s_table, 4);
+    lv_table_set_column_width(s_table, 0, 110);
+    lv_table_set_column_width(s_table, 1, 60);
+    lv_table_set_column_width(s_table, 2, 95);
+    lv_table_set_column_width(s_table, 3, 65);
+    lv_obj_set_style_bg_opa(s_table, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_table, 0, 0);
+    lv_obj_set_style_bg_opa(s_table, LV_OPA_TRANSP, LV_PART_ITEMS);
+    lv_obj_set_style_border_width(s_table, 0, LV_PART_ITEMS);
+    lv_obj_set_style_text_color(s_table, lv_color_white(), LV_PART_ITEMS);
+    lv_obj_set_style_text_font(s_table, &lv_font_montserrat_14, LV_PART_ITEMS);
+    lv_obj_set_style_pad_top(s_table, 8, LV_PART_ITEMS);
+    lv_obj_set_style_pad_bottom(s_table, 8, LV_PART_ITEMS);
+    lv_obj_set_style_bg_color(s_table, lv_color_hex(0x1c2128), LV_PART_ITEMS | LV_STATE_PRESSED);
+    lv_obj_align(s_table, LV_ALIGN_TOP_MID, 0, 0);
+    lv_table_set_row_count(s_table, LIST_ROWS + 1);
+    lv_table_set_cell_value(s_table, 0, 0, "Callsign");
+    lv_table_set_cell_value(s_table, 0, 1, "Type");
+    lv_table_set_cell_value(s_table, 0, 2, "Alt");
+    lv_table_set_cell_value(s_table, 0, 3, "nm");
+    lv_obj_add_event_cb(s_table, table_click, LV_EVENT_CLICKED, NULL);
+
+    s_status = mk_label(scr, &lv_font_montserrat_14, 0x8b929c);
+    lv_obj_add_flag(s_status, LV_OBJ_FLAG_HIDDEN);  // shown only for a proximity alert or a failing feed
+    lv_label_set_text(s_status, "");
+    lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_status, ui_chord_w(UI_CENTER + 200, 4));  // fits the chord of the circle at that height
+    lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 190);
+
+    // zoom slider along the LEFT rim of the round screen: drag the knob up to zoom in, down to zoom out
+    {
+        settings_t cs;
+        settings_get(&cs);
+        int idx = nearest_level(cs.radius_nm);
+        s_view_nm = ZOOM_LEVELS[idx];
+        flights_set_view_nm(s_view_nm);
+        s_zoom = lv_arc_create(scr);
+        lv_obj_set_size(s_zoom, 2 * (R_PX - 8), 2 * (R_PX - 8));  // ring radius 218, drawn 20 px wide (198..218): well clear of the glass edge (233 px)
+        lv_obj_center(s_zoom);
+        lv_arc_set_rotation(s_zoom, 0);
+        lv_arc_set_bg_angles(s_zoom, 130, 230);  // left side only, 100 degrees around 9 o'clock: stays clear of the bottom exit strip
+        lv_arc_set_range(s_zoom, 0, ZOOM_N - 1);
+        lv_arc_set_value(s_zoom, ZOOM_N - 1 - idx);  // up = zoom in, down = zoom out
+        lv_obj_set_style_bg_opa(s_zoom, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(s_zoom, 0, 0);
+        lv_obj_set_style_pad_all(s_zoom, 0, 0);
+        // a thick, translucent track: the width is also the grab zone (a press within two widths of the rim starts the drag)
+        lv_obj_set_style_arc_width(s_zoom, 20, LV_PART_MAIN);
+        lv_obj_set_style_arc_color(s_zoom, lv_color_hex(0x3a424c), LV_PART_MAIN);
+        lv_obj_set_style_arc_opa(s_zoom, LV_OPA_50, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(s_zoom, 20, LV_PART_INDICATOR);
+        lv_obj_set_style_arc_color(s_zoom, lv_color_hex(0x2f8f5a), LV_PART_INDICATOR);
+        lv_obj_set_style_arc_opa(s_zoom, LV_OPA_60, LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(s_zoom, lv_color_hex(0xffffff), LV_PART_KNOB);
+        lv_obj_set_style_pad_all(s_zoom, 7, LV_PART_KNOB);  // a big handle (about 34 px) is easy to hit with a thumb
+        // without advanced hit testing the arc swallows every touch inside its square (radar taps and swipes died):
+        // with it only the ring itself (within its angle range) belongs to the slider
+        lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_ADV_HITTEST);
+        lv_obj_set_ext_click_area(s_zoom, 12);
+        lv_obj_remove_flag(s_zoom, LV_OBJ_FLAG_GESTURE_BUBBLE);  // dragging along the rim must not count as a swipe
+        lv_obj_add_event_cb(s_zoom, zoom_changed, LV_EVENT_VALUE_CHANGED, NULL);
+        lv_obj_add_event_cb(s_zoom, zoom_touched, LV_EVENT_PRESSING, NULL);
+        lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);  // appears on a swipe to the right
+    }
+
+    s_saver_clock = lv_label_create(scr);
+    s_clock_sz = -1;
+    lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(SAVER_CLOCK_RGB), 0);
+    lv_label_set_text(s_saver_clock, "");
+    apply_clock_size(1);
+    lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+    s_clock_timer = lv_timer_create(saver_clock_tick, 1000, NULL);
+    lv_timer_pause(s_clock_timer);  // resumed by flights_on_saver(true)
+
+    lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, NULL);
+    s_timer = lv_timer_create(refresh, 1000, NULL);
+    s_frame = lv_timer_create(frame_tick, FRAME_MS, NULL);
+    refresh(s_timer);
+    render_radar();  // first frame right away (refresh no longer renders)
+}
+
+static void flights_destroy(void)
+{
+    flights_set_view_nm(0);  // radar closed: back to the plain fetch radius
+    if (s_wx_started) weather_set_enabled(false);
+    if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
+    if (s_frame) { lv_timer_delete(s_frame); s_frame = NULL; }
+    if (s_clock_timer) { lv_timer_delete(s_clock_timer); s_clock_timer = NULL; }
+    s_saver_clock = NULL;
+    s_stats = s_stats_t = s_stats_k = s_stats_v = NULL;  // the objects die with the screen
+    s_stats_page = 0;
+    s_scr = NULL;
+    if (s_zoom_rt) { lv_timer_delete(s_zoom_rt); s_zoom_rt = NULL; }
+    if (s_zoom_timer) { lv_timer_delete(s_zoom_timer); s_zoom_timer = NULL; }
+    if (s_zoom_hide) { lv_timer_delete(s_zoom_hide); s_zoom_hide = NULL; }
+    s_zoom = NULL;
+}
+
+// the canvas outlives destroy() while the screen fades out: free its pixels only when the canvas is deleted
+static void canvas_deleted(lv_event_t *e)
+{
+    // runs when a Flights screen is deleted, possibly after a new instance already exists (fast app switch):
+    // free only what belongs to the dying canvas
+    lv_obj_t *dying = lv_event_get_target_obj(e);
+    if (dying != s_radar) { heap_caps_free(lv_event_get_user_data(e)); return; }
+    if (s_cbuf) { heap_caps_free(s_cbuf); s_cbuf = NULL; }
+    tables_free();
+    s_radar = NULL;
+}
+
+const app_t APP_FLIGHTS = {.name = "Flights", .icon = LV_SYMBOL_EYE_OPEN, .color = 0x0a5fb4,
+                           .create = flights_create, .destroy = flights_destroy, .screensaver = true,
+                           .draw_icon = launcher_icon_radar, .on_saver = flights_on_saver};

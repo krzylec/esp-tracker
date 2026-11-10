@@ -1,0 +1,13 @@
+# third_party
+
+`waveshare__esp32_s3_touch_amoled_1_75` is a local copy of `waveshare/esp32_s3_touch_amoled_1_75` (Component Registry) with one patch:
+`buffer_height` 50 -> 12 in `esp32_s3_touch_amoled_1_75.c`. Wi-Fi leaves internal RAM fragmented, and the
+SPI driver needs a DMA bounce buffer (one flush chunk) in internal RAM; 50 rows (46 KB) failed, 12 rows (11 KB) fit (20 rows no longer did once more firmware features were added).
+It is wired in through `override_path` in `main/idf_component.yml`.
+
+Second patch: `bsp_display_set_orientation(degrees)` (hardware picture rotation + touch remap) at the end of
+`esp32_s3_touch_amoled_1_75.c`, declared in `include/bsp/esp32_s3_touch_amoled_1_75.h`.
+
+Third patch: `bsp_display_start()` pins the LVGL task to core 1 (`task_core_id = 1`) so heavy drawing cannot starve Wi-Fi on core 0.
+
+Update (firmware 0.21.1): `buffer_height` 12 -> 8 and `use_psram` true -> false in the same file. With PSRAM draw buffers the SPI panel driver allocated an internal bounce buffer for every flush; after some hours internal RAM was fragmented (largest block fell below one chunk) and the display and web server stalled. Now both draw buffers (2 x 8 rows, about 15 KB) are allocated once at boot in internal DMA RAM, so no per-flush allocation remains.

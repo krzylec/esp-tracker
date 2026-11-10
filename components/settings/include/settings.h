@@ -1,0 +1,116 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include "esp_err.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum { LOC_MANUAL = 0, LOC_GPS = 1 } loc_source_t;
+
+typedef struct {
+    uint32_t version;
+    char wifi_ssid[33];
+    char wifi_pass[65];
+    double lat;            // manual location
+    double lon;
+    uint16_t radius_nm;    // radar radius [nautical miles]
+    uint16_t refresh_s;    // flight data refresh [s]
+    uint8_t brightness;    // 1..100 %
+    uint8_t loc_source;    // loc_source_t
+    uint8_t start_app;     // start app index (0 = launcher)
+    uint8_t rotation;      // 0..3 = 0/90/180/270 degrees clockwise, 4 = auto (IMU)
+    uint8_t flights_demo;  // 1 = use simulated aircraft instead of the live API
+    uint16_t saver_s;      // idle seconds before the flight-tracker screensaver starts, 0 = off
+} settings_t;
+
+/** Display / clock preferences (own NVS blob, independent from settings_t). */
+typedef struct {
+    uint8_t version;
+    uint8_t tz;             // index into the time zone table (settings_tz_*)
+    uint8_t clock_24h;      // 1 = 24 h, 0 = 12 h with AM/PM
+    uint8_t clock_style;    // 0 = digital, 1 = analog
+    uint8_t saver_mode;     // 0 = flight radar, 1 = clock, 2 = auto (radar by day, clock at night)
+    uint8_t saver_dim;      // screen brightness during the screensaver, % of the normal brightness (5..100)
+    uint8_t night_on;       // 1 = night mode: lower brightness between night_start_h and night_end_h
+    uint8_t night_start_h;  // 0..23
+    uint8_t night_end_h;    // 0..23
+    uint8_t night_bright;   // absolute brightness at night, % (1..100)
+    uint8_t home_clock;     // 1 = show the time in the middle of the home screen
+    uint8_t show_seconds;   // 1 = clock shows seconds
+    uint8_t saver_clock_size;  // clock on the screensaver: 0 = off, 1 = small, 2 = medium, 3 = large
+    uint8_t volume;         // speaker volume 0..100
+    uint8_t fit_inset;      // screen fit: pixels between the radar edge ring and the 233 px glass radius (0..45, default 7)
+    int8_t fit_dx;          // screen fit: shift of the whole picture to the right in pixels (-20..20)
+    int8_t fit_dy;          // screen fit: shift of the whole picture down in pixels (-20..20)
+    // screensaver content (appended later: older blobs get the defaults = everything shown at the default level)
+    uint8_t saver_items;    // SAVER_I_* mask: what the radar screensaver draws
+    uint8_t saver_detail;   // brightness of the static parts (rings, compass, map, clock) in the screensaver, % (20..200, default 100)
+} ui_cfg_t;
+
+// ui_cfg_t.saver_items: parts of the radar screensaver (the map items live in flight_cfg_t: map_saver, saver_airports, saver_cities)
+#define SAVER_I_AIRCRAFT 0x01u
+#define SAVER_I_LABELS   0x02u  // aircraft labels
+#define SAVER_I_TRAILS   0x04u
+#define SAVER_I_SWEEP    0x08u
+#define SAVER_I_RINGS    0x10u  // range rings + the cross
+#define SAVER_I_COMPASS  0x20u  // N/E/S/W marks + ring distances
+#define SAVER_I_OWN      0x40u  // own position mark
+#define SAVER_I_COUNT    7
+#define SAVER_I_ALL      ((1u << SAVER_I_COUNT) - 1u)
+#define SAVER_DETAIL_MIN 20
+#define SAVER_DETAIL_MAX 200
+#define SAVER_DETAIL_DEF 100
+
+void uicfg_get(ui_cfg_t *out);
+/** Factory values of the display / clock preferences (nothing is saved). */
+void uicfg_defaults(ui_cfg_t *out);
+/** Validates, saves and applies (time zone) the preferences. */
+esp_err_t uicfg_update(const ui_cfg_t *in);
+/** Time zone presets: name for display, POSIX TZ string for tzset(). */
+int settings_tz_count(void);
+const char *settings_tz_name(int i);
+const char *settings_tz_posix(int i);
+
+typedef void (*settings_listener_t)(const settings_t *s);
+
+/** Initializes NVS and loads settings (or defaults). */
+esp_err_t settings_init(void);
+/** Copy of the current settings (thread-safe). */
+void settings_get(settings_t *out);
+/** Factory values (nothing is saved; the Wi-Fi password field is left empty). */
+void settings_defaults(settings_t *out);
+/** Validates, saves settings to NVS and calls the listener. */
+esp_err_t settings_update(const settings_t *in);
+/** Writes pending settings to NVS now (they are normally written ~500 ms after the last change). Call before esp_restart(). */
+void settings_flush(void);
+
+/** Home menu layout (own NVS blob, deferred write). Apps are identified by a 16-bit hash of their name so that the layout
+ *  survives a different registration order. Apps that are not listed are appended after the listed ones, visible. */
+#define MENU_MAX 16
+typedef struct {
+    uint16_t id;      // menu_app_id(app name)
+    uint8_t hidden;   // 1 = no tile on the home screen
+    uint8_t pad;
+} menu_entry_t;
+typedef struct {
+    uint8_t version;
+    uint8_t count;        // used entries of e[], in display order
+    uint16_t start_id;    // app opened at boot, 0 = the menu itself
+    menu_entry_t e[MENU_MAX];
+} menu_cfg_t;
+
+uint16_t menu_app_id(const char *name);   // never 0
+void menucfg_get(menu_cfg_t *out);
+esp_err_t menucfg_update(const menu_cfg_t *in);
+/** Single listener called after every change (from the updating thread). */
+void settings_set_listener(settings_listener_t cb);
+
+/** Panel password (HTTP Basic auth, user "admin"). Stored separately from settings_t. */
+bool panel_password_get(char out[33]);         // true if a password is set
+esp_err_t panel_password_set(const char *pw);  // "" clears it; max 32 characters
+
+#ifdef __cplusplus
+}
+#endif

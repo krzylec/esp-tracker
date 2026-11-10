@@ -1,0 +1,310 @@
+// Settings: on-device configuration (display, clock, Wi-Fi, flights & map, location, system).
+// One scrollable list of rows; tap cycles a choice, sliders commit on release, sub-pages are kept on a small stack.
+// This file: app lifecycle, navigation, actions and value commits (see settings_internal.h for the other parts).
+#include <stdio.h>
+#include <string.h>
+#include "settings_internal.h"
+#include "alarm.h"
+#include "maptiles.h"
+#include "sound.h"
+#include "esp_system.h"
+
+#define STACK_MAX 6
+#define TICK_MS 500
+#define FIT_SHIFT_MID 20  // shift sliders run 0..40, the middle is no shift
+#define TITLE_W 236       // fits the chord of the round glass at the title row
+#define TITLE_Y 24
+
+set_ui_t g_set;
+static lv_timer_t *s_timer;
+static page_t s_stack[STACK_MAX];
+static int s_sp;
+
+static void put_s(const settings_t *s) { settings_update(s); }
+static void put_u(const ui_cfg_t *u) { uicfg_update(u); }
+static void put_f(const flight_cfg_t *f) { flights_cfg_set(f); }
+
+static const uint16_t SAVER_OPT[] = {0, 60, 120, 300, 600, 1800};
+#define SAVER_N ((int)(sizeof(SAVER_OPT) / sizeof(SAVER_OPT[0])))
+static const uint8_t TRAIL_OPT[] = {0, 3, 5, 8};
+#define TRAIL_N ((int)(sizeof(TRAIL_OPT) / sizeof(TRAIL_OPT[0])))
+
+// ---------- navigation ----------
+static void show_page(page_t p, bool keep_scroll)
+{
+    int32_t sy = keep_scroll ? lv_obj_get_scroll_y(g_set.list) : 0;
+    set_extra_clear();
+    fit_preview_end();
+    lv_obj_clean(g_set.list);
+    lv_obj_set_hidden(g_set.list, false);
+    g_set.live = NULL;
+    g_set.page = p;
+    set_build(p);
+    lv_obj_update_layout(g_set.list);
+    lv_obj_scroll_to_y(g_set.list, sy, LV_ANIM_OFF);
+    launcher_fit_apply_active();  // widgets created by the page (keyboard, buttons) get the screen-fit shift too
+}
+
+void set_push(page_t p)
+{
+    if (s_sp < STACK_MAX) s_stack[s_sp++] = g_set.page;
+    show_page(p, false);
+}
+
+void set_pop(void)
+{
+    if (s_sp == 0) { launcher_home(); return; }
+    show_page(s_stack[--s_sp], false);
+}
+
+void set_nav_drop(void)
+{
+    if (s_sp > 0) g_set.page = s_stack[--s_sp];
+}
+
+static void rebuild_cb(void *arg)
+{
+    if (g_set.list) show_page(g_set.page, true);
+}
+
+void set_rebuild_async(void) { lv_async_call(rebuild_cb, NULL); }
+
+void set_title(const char *text, uint32_t col)
+{
+    char b[UI_TEXT_MAX + 1];
+    snprintf(b, sizeof(b), "[ %s ]", text);
+    ui_theme_set_upper(g_set.title, b);
+    lv_obj_set_style_text_color(g_set.title, lv_color_hex(col), 0);
+}
+
+// ---------- sliders ----------
+static void slider_text(int id, int v, char *b, size_t n)
+{
+    switch (id) {
+    case SL_SWEEP_S: case SL_REFRESH: snprintf(b, n, "%d s", v); break;
+    case SL_RADIUS: snprintf(b, n, "%d nm", v); break;
+    case SL_MAXAC: snprintf(b, n, "%d", v); break;
+    case SL_FIT: snprintf(b, n, "%d px", v); break;
+    case SL_FITX: case SL_FITY: snprintf(b, n, "%+d px", v - FIT_SHIFT_MID); break;
+    default: snprintf(b, n, "%d%%", v); break;
+    }
+}
+
+// live feedback while dragging: brightness preview and the screen-fit ring
+static void slider_preview(lv_obj_t *sl, int id, int v)
+{
+    if ((id == SL_BRIGHT || id == SL_NIGHT_BRIGHT) && lv_obj_has_state(sl, LV_STATE_PRESSED)) launcher_brightness_preview(v);
+    if (id == SL_FIT) fit_preview_inset(v);
+    if (id == SL_FITX) fit_preview_dx(v - FIT_SHIFT_MID);
+    if (id == SL_FITY) fit_preview_dy(v - FIT_SHIFT_MID);
+}
+
+static void slider_commit(int id, int v)
+{
+    if (id == SL_BRIGHT) { settings_t s = set_cs(); s.brightness = v; put_s(&s); launcher_refresh_brightness(); }
+    else if (id == SL_SAVER_DIM) { ui_cfg_t u = set_cu(); u.saver_dim = v; put_u(&u); launcher_refresh_brightness(); }
+    else if (id == SL_SAVER_DETAIL) { ui_cfg_t u = set_cu(); u.saver_detail = (uint8_t)(v / 10 * 10); put_u(&u); }
+    else if (id == SL_VOLUME) { ui_cfg_t u = set_cu(); u.volume = v; put_u(&u); }
+    else if (id == SL_NIGHT_BRIGHT) { ui_cfg_t u = set_cu(); u.night_bright = v; put_u(&u); launcher_refresh_brightness(); }
+    else if (id == SL_SWEEP_S) { flight_cfg_t f = set_cf(); f.sweep_s = v; put_f(&f); }
+    else if (id == SL_RADIUS) { settings_t s = set_cs(); s.radius_nm = v; put_s(&s); }
+    else if (id == SL_REFRESH) { settings_t s = set_cs(); s.refresh_s = v; put_s(&s); }
+    else if (id == SL_MAXAC) { flight_cfg_t f = set_cf(); f.max_aircraft = v; put_f(&f); }
+    else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); f.wx_opacity = v; put_f(&f); }
+    else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); f.map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
+    else if (id == SL_LINEBRIGHT) { flight_cfg_t f = set_cf(); f.line_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
+    else if (id == SL_FIT) { ui_cfg_t u = set_cu(); u.fit_inset = v; put_u(&u); }
+    else if (id == SL_FITX) { ui_cfg_t u = set_cu(); u.fit_dx = v - FIT_SHIFT_MID; put_u(&u); launcher_fit_changed(); }
+    else if (id == SL_FITY) { ui_cfg_t u = set_cu(); u.fit_dy = v - FIT_SHIFT_MID; put_u(&u); launcher_fit_changed(); }
+}
+
+void set_slider_cb(lv_event_t *e)
+{
+    lv_obj_t *sl = lv_event_get_target_obj(e);
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    int v = lv_slider_get_value(sl);
+    if (id == SL_RADIUS || id == SL_REFRESH) { v = (v + 2) / 5 * 5; if (v < 5) v = 5; }
+    lv_obj_t *vl = lv_obj_get_user_data(sl);
+    char b[24];
+    slider_text(id, v, b, sizeof(b));
+    if (vl) lv_label_set_text(vl, b);
+    if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) slider_preview(sl, id, v);
+    else slider_commit(id, v);  // released
+}
+
+// ---------- switches ----------
+void set_switch_cb(lv_event_t *e)
+{
+    lv_obj_t *sw = lv_event_get_target_obj(e);
+    int id = (int)(intptr_t)lv_event_get_user_data(e);
+    int on = lv_obj_has_state(sw, LV_STATE_CHECKED) ? 1 : 0;
+    if (id == SW_DEMO) { settings_t s = set_cs(); s.flights_demo = on; put_s(&s); flights_refresh_now(); return; }
+    if (id == SW_WX) { flight_cfg_t f = set_cf(); f.wx_mode = on; put_f(&f); return; }
+    if (id == SW_WXANIM) { flight_cfg_t f = set_cf(); f.wx_anim = on; put_f(&f); return; }
+    if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); return; }
+    if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
+    if (id == SW_SAVCITY) { flight_cfg_t f = set_cf(); f.saver_cities = on; put_f(&f); return; }
+    if (id == SW_SWEEP) { flight_cfg_t f = set_cf(); f.sweep = on; put_f(&f); return; }
+    if (id >= SW_SAVER0 && id <= SW_SAVER_LAST) {
+        ui_cfg_t u = set_cu();
+        const uint8_t bit = (uint8_t)(1u << (id - SW_SAVER0));
+        u.saver_items = on ? (u.saver_items | bit) : (u.saver_items & ~bit);
+        put_u(&u);
+        return;
+    }
+    if (id >= SW_LAYER0 && id <= SW_LAYER_LAST) {
+        flight_cfg_t f = set_cf();
+        const uint16_t bit = (uint16_t)(1u << (id - SW_LAYER0));
+        f.map_layers = on ? (f.map_layers | bit) : (f.map_layers & ~bit);
+        put_f(&f);
+        return;
+    }
+    ui_cfg_t u = set_cu();
+    if (id == SW_NIGHT) u.night_on = on;
+    else if (id == SW_24H) u.clock_24h = on;
+    else if (id == SW_SECONDS) u.show_seconds = on;
+    else if (id == SW_HOMECLK) u.home_clock = on;
+    put_u(&u);
+    if (id == SW_NIGHT) launcher_refresh_brightness();
+}
+
+// ---------- tap actions ----------
+static int next_saver(int cur)
+{
+    int best = 0;
+    for (int i = 0; i < SAVER_N; i++) if (SAVER_OPT[i] == cur) best = i;
+    return SAVER_OPT[(best + 1) % SAVER_N];
+}
+
+// Cycles one of the settings_t / ui_cfg_t choices. False when `id` is not one of them.
+static bool act_device(int id)
+{
+    settings_t s = set_cs();
+    ui_cfg_t u = set_cu();
+    switch (id) {
+    case A_SAVER_T: s.saver_s = next_saver(s.saver_s); put_s(&s); return true;
+    case A_ROT: s.rotation = (s.rotation + 1) % 5; put_s(&s); return true;
+    case A_LOCSRC: s.loc_source = s.loc_source == LOC_GPS ? LOC_MANUAL : LOC_GPS; put_s(&s); flights_refresh_now(); return true;
+    case A_SAVER_MODE: u.saver_mode = (u.saver_mode + 1) % 3; put_u(&u); return true;
+    case A_SAVER_CLK: u.saver_clock_size = (u.saver_clock_size + 1) % 4; put_u(&u); return true;
+    case A_NIGHT_START: u.night_start_h = (u.night_start_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
+    case A_NIGHT_END: u.night_end_h = (u.night_end_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
+    case A_TZ: u.tz = (u.tz + 1) % settings_tz_count(); put_u(&u); return true;
+    case A_STYLE: u.clock_style = !u.clock_style; put_u(&u); return true;
+    default: return false;
+    }
+}
+
+static int next_trail(int cur)
+{
+    int i = 0;
+    for (int k = 0; k < TRAIL_N; k++) if (TRAIL_OPT[k] == cur) i = k;
+    return TRAIL_OPT[(i + 1) % TRAIL_N];
+}
+
+// Cycles one of the flight_cfg_t choices. False when `id` is not one of them.
+static bool act_flights(int id)
+{
+    flight_cfg_t f = set_cf();
+    switch (id) {
+    case A_UNIT_ALT: f.unit_alt = (f.unit_alt + 1) % 3; break;
+    case A_UNIT_SPD: f.unit_spd = (f.unit_spd + 1) % 3; break;
+    case A_UNIT_DIST: f.unit_dist = (f.unit_dist + 1) % 3; break;
+    case A_SWEEP_STYLE: f.sweep_style = (f.sweep_style + 1) % (SWEEP_LONG + 1); break;
+    case A_THEME: f.theme = (uint8_t)((f.theme + 1) % vm_theme_count()); break;
+    case A_LINEWIDTH: f.line_width = f.line_width >= 3 || f.line_width < 1 ? 1 : f.line_width + 1; break;
+    case A_LABELS: f.labels = (f.labels + 1) % 5; break;
+    case A_LABELRANK: f.label_rank = (f.label_rank + 1) % 4; break;
+    case A_RINGS: f.rings = f.rings >= 4 ? 1 : f.rings + 1; break;
+    case A_TRAILS: f.trails = next_trail(f.trails); break;
+    case A_MAPKIND: f.map_kind = f.map_kind == MAPK_STREETS ? MAPK_TILES : f.map_kind == MAPK_TILES ? MAPK_VECTOR : MAPK_STREETS; break;
+    case A_MAPMODE: f.map_mode = (f.map_mode + 1) % 3; break;
+    case A_MAPSTYLE: {  // cycles the tile source; the tile cache is replaced, so the download starts at once
+        f.map_style = (uint8_t)((f.map_style + 1) % 3);
+        put_f(&f);
+        maptiles_set_style(f.map_style);
+        int total = 0;
+        if (f.map_mode != MAP_OFF) maptiles_prefetch_here(&total);
+        return true;
+    }
+    default: return false;
+    }
+    put_f(&f);
+    return true;
+}
+
+void set_do_action(int id)
+{
+    if (id >= NAV_BASE) {
+        int v = id - NAV_BASE;
+        g_set.ctx = v >> 8;
+        set_push((page_t)(v & 0xff));
+        return;
+    }
+    const int arg = id >> 8;  // list index for A_PICK
+    id &= 0xff;
+    if (set_wifi_action(id, arg)) return;
+    switch (id) {
+    case A_BACK: set_pop(); return;
+    case A_MAPDL: { int total = 0; maptiles_prefetch_here(&total); set_push(P_MAPDL); return; }
+    case A_RESTART: settings_flush(); alarm_flush(); esp_restart(); return;
+    case A_SOUND: sound_play_womp(); return;
+    default: break;
+    }
+    if (act_device(id) || act_flights(id)) set_rebuild_async();
+}
+
+// ---------- app ----------
+static void tick(lv_timer_t *t)
+{
+    if (!g_set.list) return;
+    if (g_set.live) {
+        char b[256];
+        set_live_text(b, sizeof(b));
+        if (strcmp(lv_label_get_text(g_set.live), b)) lv_label_set_text(g_set.live, b);
+    }
+    set_wifi_tick();
+}
+
+static void settings_create(lv_obj_t *scr)
+{
+    memset(&g_set, 0, sizeof(g_set));
+    g_set.scr = scr;
+    s_sp = 0;
+    set_wifi_reset();
+    g_set.title = lv_label_create(scr);
+    ui_theme_heading(g_set.title, "", UI_FONT_M);
+    lv_label_set_long_mode(g_set.title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(g_set.title, TITLE_W);
+    lv_obj_set_style_text_align(g_set.title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(g_set.title, LV_ALIGN_TOP_MID, 0, TITLE_Y);
+
+    lv_obj_t *list = g_set.list = lv_obj_create(scr);
+    lv_obj_set_size(list, 340, 408);
+    lv_obj_align(list, LV_ALIGN_TOP_MID, 0, 58);
+    lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(list, 0, 0);
+    lv_obj_set_style_pad_top(list, 4, 0);
+    lv_obj_set_style_pad_bottom(list, 130, 0);
+    lv_obj_set_style_pad_left(list, 0, 0);
+    lv_obj_set_style_pad_right(list, 0, 0);
+    lv_obj_set_style_pad_row(list, 8, 0);
+    lv_obj_set_scrollbar_mode(list, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_set_scroll_dir(list, LV_DIR_VER);
+    lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+
+    g_set.page = P_MAIN;
+    show_page(P_MAIN, false);
+    s_timer = lv_timer_create(tick, TICK_MS, NULL);
+}
+
+static void settings_destroy(void)
+{
+    if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
+    fit_preview_end();
+    memset(&g_set, 0, sizeof(g_set));  // the launcher deletes the screen and its children
+}
+
+const app_t APP_SETTINGS = {.name = "Settings", .icon = LV_SYMBOL_SETTINGS, .color = 0x6b7280, .create = settings_create,
+                            .destroy = settings_destroy, .draw_icon = launcher_icon_bars};
