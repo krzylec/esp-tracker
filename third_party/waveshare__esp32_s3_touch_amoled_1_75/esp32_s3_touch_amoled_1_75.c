@@ -33,6 +33,7 @@ sdmmc_card_t *bsp_sdcard = NULL; // Global uSD card handler
 static esp_lcd_touch_handle_t tp = NULL;
 static esp_lcd_panel_handle_t panel_handle = NULL; // LCD panel handle
 #define BSP_LCD_COL_GAP 6  // first visible column of the CO5300 RAM (see the CASET in the init sequence)
+#define BSP_LCD_GAP_MAX 14  // 480-line RAM - 466 visible
 static esp_lcd_panel_io_handle_t io_handle = NULL;
 uint8_t brightness;
 static i2s_chan_handle_t i2s_tx_chan = NULL;
@@ -625,26 +626,25 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint8_t madctl = 0x00;
-
-    switch (rotation)
-    {
-    case BSP_DISPLAY_ROTATE_0:
-        madctl = 0x00;
-        break;
-    case BSP_DISPLAY_ROTATE_90:
-        madctl = 0x60;
-        break;
-    case BSP_DISPLAY_ROTATE_180:
-        madctl = 0xC0;
-        break;
-    case BSP_DISPLAY_ROTATE_270:
-        madctl = 0xA0;
-        break;
-    default:
+    // local patch: per rotation, the MADCTL value and the window offset that puts LVGL's 466 x 466 picture on the visible panel.
+    // The visible area starts at RAM column 6 (CASET 0x0006..0x01D7). With MV (90 / 270) LVGL's y runs along the panel columns,
+    // so the offset moves to y; a mirrored axis counts from the far end of the 480-line RAM: 480 - 466 - 6 = 8. A wrong offset
+    // shifts the picture and leaves a strip of never-written (stale) pixels at one edge. 0 is the stock value; 270 was checked
+    // on the board; 90 / 180 follow the same rule but are not verified yet (POST /api/gap tries values live).
+    static const struct {
+        uint8_t madctl;
+        int8_t gap_x, gap_y;
+    } ROT[] = {
+        [BSP_DISPLAY_ROTATE_0] = {0x00, 6, 0},
+        [BSP_DISPLAY_ROTATE_90] = {0x60, 0, 6},    // MV | MX
+        [BSP_DISPLAY_ROTATE_180] = {0xC0, 6, 0},   // MY | MX (stock offset)
+        [BSP_DISPLAY_ROTATE_270] = {0xA0, 0, 8},   // MV | MY: the column axis is mirrored
+    };
+    if ((unsigned)rotation >= sizeof(ROT) / sizeof(ROT[0])) {
         ESP_LOGE(TAG, "Invalid rotation value: %d", rotation);
         return ESP_ERR_INVALID_ARG;
     }
+    const uint8_t madctl = ROT[rotation].madctl;
 
     uint32_t lcd_cmd = 0x36;
     lcd_cmd &= 0xff;
@@ -653,13 +653,17 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
 
     ESP_LOGI(TAG, "Set display rotation: %d (MADCTL=0x%02X)", rotation, madctl);
 
-    // local patch: the visible panel starts at RAM column 6 (CASET 0x0006..0x01D7). With MV set (90 / 270 degrees) LVGL's y runs
-    // along the panel columns, so the offset moves to the y axis; left on x it shifted the picture by 6 px and left a strip of
-    // never-written columns (stale pixels, a thin coloured line) at one edge.
-    const bool mv = (madctl & 0x20) != 0;
-    esp_lcd_panel_set_gap(panel_handle, mv ? 0 : BSP_LCD_COL_GAP, mv ? BSP_LCD_COL_GAP : 0);
+    bsp_display_gap_set(ROT[rotation].gap_x, ROT[rotation].gap_y);
 
     return esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, &madctl, 1);
+}
+
+esp_err_t bsp_display_gap_set(int x, int y)
+{
+    ESP_RETURN_ON_FALSE(panel_handle, ESP_ERR_INVALID_STATE, TAG, "panel not initialized");
+    ESP_RETURN_ON_FALSE(x >= 0 && x <= BSP_LCD_GAP_MAX && y >= 0 && y <= BSP_LCD_GAP_MAX, ESP_ERR_INVALID_ARG, TAG, "gap out of range");
+    ESP_LOGI(TAG, "panel window offset x=%d y=%d", x, y);
+    return esp_lcd_panel_set_gap(panel_handle, x, y);
 }
 
 /**

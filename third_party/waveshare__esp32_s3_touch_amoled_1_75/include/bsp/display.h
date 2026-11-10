@@ -76,6 +76,9 @@ esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_hand
 esp_err_t bsp_display_brightness_init(void);
 
 esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation);
+/** Local addition: offset of LVGL's window in the panel RAM (0..14 px per axis). Set by bsp_display_rotation_set; calling it
+ *  directly is a calibration aid (the next rotation change resets it). Redraw the whole screen afterwards. */
+esp_err_t bsp_display_gap_set(int x, int y);
 
 /**
  * @brief Set display's brightness

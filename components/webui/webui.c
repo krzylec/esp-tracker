@@ -8,6 +8,8 @@
 #include "flights.h"
 #include "maptiles.h"
 #include "vectormap.h"
+#include "lvgl.h"
+#include "bsp/esp-bsp.h"  // display lock and the panel window offset (debug aid /api/gap)
 #include "power.h"
 #include "orient.h"
 #include "launcher.h"
@@ -705,6 +707,27 @@ static esp_err_t ha_lights_get_h(httpd_req_t *req)
 
 // ---------- screenshot (debug aid: BMP of the current screen) ----------
 esp_err_t snapshot_send(httpd_req_t *req);  // components/webui/snapshot.c
+// debug aid: POST /api/gap?x=0&y=8 moves the picture's window in the panel RAM live (not saved) to find the offset of a rotation
+static esp_err_t gap_post_h(httpd_req_t *req)
+{
+    AUTH();
+    char q[32], v[8];
+    int x = -1, y = -1;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK) {
+        if (httpd_query_key_value(q, "x", v, sizeof(v)) == ESP_OK) x = atoi(v);
+        if (httpd_query_key_value(q, "y", v, sizeof(v)) == ESP_OK) y = atoi(v);
+    }
+    if (bsp_display_lock(1000) != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "display busy");
+    esp_err_t r = bsp_display_gap_set(x, y);
+    if (r == ESP_OK) lv_obj_invalidate(lv_screen_active());  // every pixel lands somewhere else now
+    bsp_display_unlock();
+    if (r != ESP_OK) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "x, y: 0..14");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "x", x);
+    cJSON_AddNumberToObject(o, "y", y);
+    return send_json(req, o);
+}
+
 static esp_err_t screenshot_h(httpd_req_t *req)
 {
     AUTH();
@@ -1395,6 +1418,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/ha/lights", .method = HTTP_GET, .handler = ha_lights_get_h},
     {.uri = "/api/open", .method = HTTP_POST, .handler = open_app_h},
     {.uri = "/api/screenshot", .method = HTTP_GET, .handler = screenshot_h},
+    {.uri = "/api/gap", .method = HTTP_POST, .handler = gap_post_h},
     {.uri = "/api/menu", .method = HTTP_GET, .handler = menu_get_h},
     {.uri = "/api/menu", .method = HTTP_POST, .handler = menu_post_h},
     {.uri = "/api/alarms", .method = HTTP_GET, .handler = alarms_get_h},
