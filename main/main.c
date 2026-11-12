@@ -14,6 +14,8 @@
 #include "launcher.h"
 #include "timesync.h"
 #include "alarm.h"
+#include "notify.h"
+#include "calfeed.h"
 #include "ha.h"
 #include "pcmon.h"
 #include "apps.h"
@@ -59,6 +61,8 @@ void app_main(void)
     timesync_start();  // SNTP: the clock shows the time once the network is up
     pcmon_start();     // PC monitor: reads the stats lines sent by tools/pc_agent.py over USB
     alarm_start();     // alarms + countdown timer (ring whatever is on the screen)
+    notify_start();    // toast overlay for notifications
+    calfeed_start();   // calendar (iCal) notifications; idle until enabled in the panel
     maptiles_start();  // map tile cache + downloader (needs Wi-Fi only when a tile is not cached yet)
     ESP_ERROR_CHECK(webui_start());
     static esp_timer_handle_t valid_timer;

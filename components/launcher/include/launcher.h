@@ -70,6 +70,10 @@ void launcher_menu_changed(void);
 void launcher_home(void);
 /** Opens the app with the given index (safe from any thread). */
 void launcher_open(int index);
+/** LVGL thread only: counts as user activity, so a running screensaver ends on the next idle tick. */
+void launcher_wake(void);
+/** LVGL thread only: true while the screensaver (dimmed screen) is active. */
+bool launcher_saver_active(void);
 
 #ifdef __cplusplus
 }

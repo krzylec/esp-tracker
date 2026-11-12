@@ -29,6 +29,7 @@ static const char *TAG = "menu";
 #define BATT_DY_BIG 54         // battery label below the date in the hub (large / small time font)
 #define BATT_DY_SMALL 38
 #define CLOCK_TICK_MS 1000
+#define CLOCK_TAP_PAD 30  // extra touch area around the time and the date, px (the time label alone is about 60 px tall)
 #define BATT_TICK_MS 3000
 
 typedef struct {
@@ -42,12 +43,31 @@ static lv_obj_t *s_batt;
 static lv_obj_t *s_title, *s_time, *s_date;
 static uint32_t s_vis_mask;  // visibility of the auto_hide apps the current tiles were built for
 static int s_inset = -1;     // screen-fit margin the current tiles were built for
+static uint8_t s_clock_tap;  // ui_cfg_t.clock_tap the current tiles were built for (1 = no Clock tile, the time opens it)
 
 static int fit_inset(void)
 {
     ui_cfg_t u;
     uicfg_get(&u);
     return u.fit_inset;
+}
+
+static uint8_t clock_tap_cfg(void)
+{
+    ui_cfg_t u;
+    uicfg_get(&u);
+    // The tile is only dropped while the time it is replaced by can actually be tapped; otherwise the Clock would be unreachable.
+    return u.clock_tap && u.home_clock && !u.night_hide_home;
+}
+
+static bool is_clock_app(const app_t *a) { return menu_app_id(a->name) == menu_app_id("Clock"); }
+
+// Tap on the time / date in the middle of the home screen (only clickable while clock_tap = 1 and the labels are shown).
+static void time_cb(lv_event_t *e)
+{
+    const int n = launcher_app_count();
+    for (int i = 0; i < n; i++)
+        if (is_clock_app(launcher_app_get(i))) { launcher_tile_open(i); return; }
 }
 
 // Largest tile diameter for `n` tiles on one ring: neighbours must not touch (chord between centers >= tile * (1 + gap)) and
@@ -73,9 +93,12 @@ static void clock_tick(lv_timer_t *t)
     ui_cfg_t u;
     uicfg_get(&u);
     struct tm tm;
-    const bool show = u.home_clock && timesync_get(&tm);
-    if (lv_obj_is_hidden(s_title) != show) {  // only on a change: setting the same flag every second would redraw the hub
-        lv_obj_set_hidden(s_title, show);
+    // night mode can blank the whole header (the static title burns in like the clock does)
+    const bool blank = u.night_hide_home && timesync_is_night_cfg(&u);
+    const bool show = !blank && u.home_clock && timesync_get(&tm);
+    const bool want_title = !blank && !show;
+    if (lv_obj_is_hidden(s_title) == want_title || lv_obj_is_hidden(s_time) == show) {  // only on a change: the same flag every second would redraw the hub
+        lv_obj_set_hidden(s_title, !want_title);
         lv_obj_set_hidden(s_time, !show);
         lv_obj_set_hidden(s_date, !show);
     }
@@ -128,7 +151,12 @@ static void hub_create(void)
     s_date = hub_label(UI_FONT_S, UI_COL_MUTED, UI_HEAD_SPACE);
     lv_obj_set_hidden(s_time, true);
     lv_obj_set_hidden(s_date, true);
-    s_batt = hub_label(UI_FONT_S, UI_COL_MUTED, 0);
+    lv_obj_t *const tap[] = {s_time, s_date};
+    for (size_t k = 0; k < sizeof(tap) / sizeof(tap[0]); k++) {
+        lv_obj_set_ext_click_area(tap[k], CLOCK_TAP_PAD);
+        lv_obj_add_event_cb(tap[k], time_cb, LV_EVENT_CLICKED, NULL);  // a swipe is a gesture, not a click: navigation is unaffected
+    }
+    s_batt =hub_label(UI_FONT_S, UI_COL_MUTED, 0);
     lv_timer_create(clock_tick, CLOCK_TICK_MS, NULL);
     lv_timer_create(batt_tick, BATT_TICK_MS, NULL);
 }
@@ -149,6 +177,7 @@ static bool tile_wanted(int i, uint32_t vm)
 {
     const app_t *a = launcher_app_get(i);
     if (!a || a->hidden) return false;  // the Wi-Fi setup screen and other launcher-opened screens never get a tile
+    if (s_clock_tap && is_clock_app(a)) return false;  // opened by a tap on the time instead
     if (a->auto_hide && a->visible && !(vm & (1u << i))) return false;
     return true;
 }
@@ -164,7 +193,7 @@ static uint32_t vis_mask(void)
     return m;
 }
 
-bool menu_layout_stale(void) { return vis_mask() != s_vis_mask || fit_inset() != s_inset; }
+bool menu_layout_stale(void) { return vis_mask() != s_vis_mask || fit_inset() != s_inset || clock_tap_cfg() != s_clock_tap; }
 
 // App indexes in display order: the stored layout first (apps found by name hash), then the rest in registration order.
 static int menu_order(int *out, int max, uint32_t vm)
@@ -264,6 +293,9 @@ void menu_rebuild(void)
     const int64_t t0 = esp_timer_get_time();
     if (s_root) { lv_obj_delete(s_root); s_root = NULL; }
     const uint32_t vm = vis_mask();
+    s_clock_tap = clock_tap_cfg();  // before menu_order(): tile_wanted() reads it
+    lv_obj_set_clickable(s_time, s_clock_tap);  // hidden labels (night blank) are not clickable either
+    lv_obj_set_clickable(s_date, s_clock_tap);
     int order[LAUNCHER_MAX_APPS];
     const int n = menu_order(order, LAUNCHER_MAX_APPS, vm);
     s_vis_mask = vm;

@@ -1,5 +1,6 @@
-// Live aircraft feeds: one HTTP request to a point endpoint (adsb.lol / airplanes.live v2, or a custom tar1090-style URL) and the
-// JSON reply parsed into aircraft_t. Runs in the flights task only (TLS + JSON need its large PSRAM stack).
+// Live aircraft feeds: one HTTP request to a point endpoint (the public readsb-style feeds in FEEDS, or a custom tar1090-style
+// URL) and the JSON reply parsed into aircraft_t. While the configured feed keeps failing, the next public one takes over.
+// Runs in the flights task only (TLS + JSON need its large PSRAM stack).
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -8,6 +9,7 @@
 #include "esp_crt_bundle.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "cJSON.h"
 
 static const char *TAG = "flights";
@@ -80,9 +82,81 @@ static int parse_body(const char *body, double clat, double clon, int view_nm, a
     return n;
 }
 
-static void build_url(char *url, size_t n, const flight_cfg_t *c, double lat, double lon, int radius)
+// ---------- feeds ----------
+typedef struct {
+    const char *name;
+    const char *url_fmt;  // printf format taking lat, lon, radius (nm); NULL = the user's URL
+} feed_t;
+
+static const feed_t FEEDS[SRC_COUNT] = {
+    [SRC_ADSBLOL] = {"adsb.lol", "https://api.adsb.lol/v2/point/%.4f/%.4f/%d"},
+    [SRC_AIRPLANES_LIVE] = {"airplanes.live", "https://api.airplanes.live/v2/point/%.4f/%.4f/%d"},
+    [SRC_CUSTOM] = {"custom", NULL},
+    [SRC_ADSBFI] = {"adsb.fi", "https://opendata.adsb.fi/api/v2/lat/%.4f/lon/%.4f/dist/%d"},
+};
+// the public feeds, in the order they take over from a failing one
+static const uint8_t PUBLIC_FEEDS[] = {SRC_ADSBLOL, SRC_ADSBFI, SRC_AIRPLANES_LIVE};
+#define PUBLIC_N ((int)(sizeof(PUBLIC_FEEDS) / sizeof(PUBLIC_FEEDS[0])))
+
+#define FALLBACK_AFTER_FAILS 2                  // failed requests in a row before another feed is tried
+#define FALLBACK_RETURN_US (10 * 60 * 1000000LL)  // the configured feed is tried again this long after it was left
+#define SRC_NONE 0xFF
+
+// Fallback state; flights task only (the in-use value is also read by the web panel: one byte).
+static uint8_t s_wanted = SRC_NONE;  // configured feed the state below belongs to
+static uint8_t s_alt = SRC_NONE;     // feed that took over, SRC_NONE = the configured one is in use
+static uint8_t s_fails;              // failed requests in a row to the feed in use
+static int64_t s_alt_since_us;
+static volatile uint8_t s_in_use = SRC_ADSBLOL;
+
+const char *flights_source_name(int src) { return src >= 0 && src < SRC_COUNT ? FEEDS[src].name : "?"; }
+
+int flights_source_in_use(void) { return s_in_use; }
+
+// the configured feed; "custom" without a URL means the default feed
+static uint8_t wanted_source(const flight_cfg_t *c)
 {
-    if (c->source == SRC_CUSTOM && c->custom_url[0]) {
+    if (c->source >= SRC_COUNT || (c->source == SRC_CUSTOM && !c->custom_url[0])) return SRC_ADSBLOL;
+    return c->source;
+}
+
+static uint8_t next_public(uint8_t src)
+{
+    for (int i = 0; i < PUBLIC_N; i++)
+        if (PUBLIC_FEEDS[i] == src) return PUBLIC_FEEDS[(i + 1) % PUBLIC_N];
+    return PUBLIC_FEEDS[0];
+}
+
+// The feed for the next request: the configured one, or the one that took over while it fails.
+static uint8_t pick_source(const flight_cfg_t *c)
+{
+    const uint8_t wanted = wanted_source(c);
+    if (wanted != s_wanted || c->source_strict) {  // another feed was chosen, or switching is off: start over
+        s_wanted = wanted;
+        s_alt = SRC_NONE;
+        s_fails = 0;
+    }
+    if (s_alt != SRC_NONE && esp_timer_get_time() - s_alt_since_us >= FALLBACK_RETURN_US) {
+        s_alt = SRC_NONE;                      // give the configured feed another chance;
+        s_fails = FALLBACK_AFTER_FAILS - 1;    // one more failure and the next feed takes over again
+    }
+    return s_alt != SRC_NONE ? s_alt : wanted;
+}
+
+static void note_result(const flight_cfg_t *c, uint8_t src, bool ok)
+{
+    if (ok) { s_fails = 0; return; }
+    if (c->source_strict || ++s_fails < FALLBACK_AFTER_FAILS) return;
+    s_fails = 0;
+    const uint8_t next = next_public(src);
+    if (s_alt == SRC_NONE) s_alt_since_us = esp_timer_get_time();
+    s_alt = next == s_wanted ? SRC_NONE : next;  // went round: back on the configured feed
+    ESP_LOGW(TAG, "feed %s keeps failing: trying %s", FEEDS[src].name, FEEDS[next].name);
+}
+
+static void build_url(char *url, size_t n, const flight_cfg_t *c, uint8_t src, double lat, double lon, int radius)
+{
+    if (src == SRC_CUSTOM) {
         char tmp[96 + 40];
         strlcpy(tmp, c->custom_url, sizeof(tmp));
         // replace {lat} {lon} {r}
@@ -97,8 +171,7 @@ static void build_url(char *url, size_t n, const flight_cfg_t *c, double lat, do
         strlcpy(url, out, n);
         return;
     }
-    const char *host = c->source == SRC_AIRPLANES_LIVE ? "https://api.airplanes.live" : "https://api.adsb.lol";
-    snprintf(url, n, "%s/v2/point/%.4f/%.4f/%d", host, lat, lon, radius);
+    snprintf(url, n, FEEDS[src].url_fmt, lat, lon, radius);
 }
 
 // reads the whole reply into a PSRAM buffer (the caller frees it); NULL after setting an error status
@@ -136,11 +209,18 @@ static char *read_body(esp_http_client_handle_t cl)
     return NULL;
 }
 
+static volatile uint32_t s_requests;
+
+uint32_t flights_request_count(void) { return s_requests; }
+
 int flights_fetch(double plat, double plon, int fetch_nm, double clat, double clon, int view_nm, const flight_cfg_t *c,
                   aircraft_t *out, int max)
 {
+    s_requests++;
+    const uint8_t src = pick_source(c);
+    s_in_use = src;
     char url[200];
-    build_url(url, sizeof(url), c, plat, plon, fetch_nm);
+    build_url(url, sizeof(url), c, src, plat, plon, fetch_nm);
     esp_http_client_config_t cfg = {.url = url, .timeout_ms = 12000, .crt_bundle_attach = esp_crt_bundle_attach,
                                     .buffer_size = 2048, .user_agent = "esp-tracker/1.0"};
     esp_http_client_handle_t cl = esp_http_client_init(&cfg);
@@ -159,5 +239,6 @@ int flights_fetch(double plat, double plon, int fetch_nm, double clat, double cl
     }
     esp_http_client_close(cl);
     esp_http_client_cleanup(cl);
+    note_result(c, src, n >= 0);
     return n;
 }

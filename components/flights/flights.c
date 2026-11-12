@@ -11,6 +11,7 @@
 #include "vectormap.h"
 #include "gps.h"
 #include "wifi_mgr.h"
+#include "timesync.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_heap_caps.h"
@@ -93,6 +94,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->wx_mode = 0;
     c->wx_opacity = 60;
     c->wx_anim = 0;
+    c->demo_count = FLIGHT_DEMO_DEF;
 }
 
 static void cfg_sanitize(flight_cfg_t *c)
@@ -124,7 +126,8 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->sweep_s < 25) c->sweep_s = 25;  // a calm sweep: 25 s per turn at the fastest, up to a minute
     if (c->sweep_s > 60) c->sweep_s = 60;
     if (c->alert_nm > 50) c->alert_nm = 50;
-    if (c->source > SRC_CUSTOM) c->source = SRC_ADSBLOL;
+    if (c->source >= SRC_COUNT) c->source = SRC_ADSBLOL;
+    c->source_strict = !!c->source_strict;
     c->custom_url[sizeof(c->custom_url) - 1] = 0;
     if (c->map_mode > MAP_ALWAYS) c->map_mode = MAP_ON_WAKE;
     c->map_url[sizeof(c->map_url) - 1] = 0;
@@ -145,6 +148,8 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->wx_opacity < 20 || c->wx_opacity > 100) c->wx_opacity = 60;
     c->wx_anim = !!c->wx_anim;
     if (c->label_rank > LABELRANK_HIGHEST) c->label_rank = LABELRANK_NEAREST;
+    // also catches the 0 of an older blob (the byte was padding, or lies beyond its end)
+    if (c->demo_count < FLIGHT_DEMO_MIN || c->demo_count > FLIGHT_DEMO_MAX) c->demo_count = FLIGHT_DEMO_DEF;
 }
 
 static void cfg_load(void)
@@ -156,7 +161,9 @@ static void cfg_load(void)
     flights_cfg_defaults(&tmp);
     size_t len = 0;
     // blob layout history: v1 ended before map_mode, then map_mode+map_url were appended, then sweep_style, then map_kind+map_saver, then wx_mode+wx_opacity+wx_anim, then saver_airports + saver_cities (blobs of 264 bytes or less keep the pre-filled defaults airports on / cities off), then map_style (blobs shorter than offsetof(map_style)+1 keep the default Esri dark gray: tmp is pre-filled), then theme + line_bright + line_width + map_layers (shorter blobs keep the pre-filled defaults: nvs_get_blob writes only len bytes), then label_rank (stored in the former padding byte: defaults memset to 0, so older blobs read 0 = nearest) (a shorter blob keeps the defaults for them: tmp is pre-filled)
-    _Static_assert(sizeof(flight_cfg_t) == 276, "flight_cfg_t size changed: append fields only and extend the migration below");
+    // then demo_count (in the former tail padding: older blobs read 0, which cfg_sanitize turns into the default) + source_strict
+    // (276-byte blobs keep the pre-filled 0 = feed fallback on)
+    _Static_assert(sizeof(flight_cfg_t) == 278, "flight_cfg_t size changed: append fields only and extend the migration below");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode) && len <= sizeof(tmp)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode
@@ -253,7 +260,12 @@ void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float
 {
     float b = a->brg * (float)M_PI / 180.0f;
     float e = a->dist_nm * sinf(b), n = a->dist_nm * cosf(b);
-    if (age_s > 0 && !a->on_ground && a->gs_kn > 20) {
+    if (age_s > 0 && age_s < FLIGHT_BLEND_S) {  // first real data after a night simulation: settle from where the simulation had it
+        const float w = 1.0f - age_s / FLIGHT_BLEND_S;
+        e += a->blend_e * w;
+        n += a->blend_n * w;
+    }
+    if (age_s > 0 && !a->on_ground && a->gs_kn > FLIGHTS_MOVE_MIN_KN) {
         if (age_s > 30) age_s = 30;  // stale data: do not wander off
         float v = a->gs_kn / 3600.0f * age_s;
         float t = a->track * (float)M_PI / 180.0f;
@@ -315,7 +327,11 @@ static trail_t *trail_find(const char *hex, bool create)
     return free_slot;
 }
 
-static void trails_update(aircraft_t *all, int n, int keep)
+#define TRAIL_MOVED_DEG 1e-5f  // a smaller change of position is the same report again
+#define DEMO_TRAIL_DIV 40      // artificial traffic is published every second: its trail points are radius / this apart
+
+// `min_deg`: an aircraft gets a new trail point only when it moved at least this far (degrees of latitude or longitude).
+static void trails_update(aircraft_t *all, int n, int keep, float min_deg)
 {
     for (int i = 0; i < MAX_TRAILS; i++)
         if (s_trails[i].hex[0]) s_trails[i].miss++;
@@ -327,8 +343,8 @@ static void trails_update(aircraft_t *all, int n, int keep)
         trail_t *t = trail_find(all[i].hex, true);
         if (!t) continue;
         t->miss = 0;
-        if (t->n && fabsf(t->pts[t->n - 1].lat - (float)all[i].lat) < 1e-5f &&
-            fabsf(t->pts[t->n - 1].lon - (float)all[i].lon) < 1e-5f)
+        if (t->n && fabsf(t->pts[t->n - 1].lat - (float)all[i].lat) < min_deg &&
+            fabsf(t->pts[t->n - 1].lon - (float)all[i].lon) < min_deg)
             continue;  // not moved
         if (t->n >= FLIGHT_TRAIL_MAX) {
             memmove(&t->pts[0], &t->pts[1], (FLIGHT_TRAIL_MAX - 1) * sizeof(flight_pos_t));
@@ -463,31 +479,66 @@ static bool select_spread(uint16_t *idx, int n, int keep, int radius, const flig
     return true;
 }
 
-void flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, bool demo)
+// The first real data after a night simulation starts each aircraft where the simulation had it (plus the time since) and lets the
+// offset die out in flights_extrapolate, so the picture does not jump. Runs before the new list is stored, without the lock: only
+// this task replaces the list, so reading the old (simulated) one here is safe and the search stays out of the readers' way.
+#define BLEND_MAX_NM 10.0f  // farther apart, the simulated and the real aircraft are not one picture: no slide across the radar
+
+static void blend_from_sim(aircraft_t *all, const uint16_t *idx, int shown)
 {
-    flight_cfg_t c;
-    flights_cfg_get(&c);
-    int total = n;
+    if (!s_snap->sim) return;
+    const float age = (float)((esp_timer_get_time() - s_last_ok_us) / 1000000.0);
+    for (int i = 0; i < shown; i++) {
+        aircraft_t *a = &all[idx[i]];
+        for (int j = 0; j < s_snap->count; j++) {
+            const aircraft_t *old = &s_snap->list[j];
+            if (strcmp(old->hex, a->hex)) continue;
+            float pe, pn;
+            flights_extrapolate(old, age, &pe, &pn);
+            const float b = a->brg * (float)M_PI / 180.0f;
+            const float de = pe - a->dist_nm * sinf(b), dn = pn - a->dist_nm * cosf(b);
+            if (hypotf(de, dn) <= BLEND_MAX_NM) { a->blend_e = de; a->blend_n = dn; }
+            break;
+        }
+    }
+}
+
+// Drops what the user filtered out and marks the highlighted callsigns. Compacts `all`, returns the number kept.
+static int apply_filters(aircraft_t *all, int n, const flight_cfg_t *c)
+{
     int m = 0;
-    for (int i = 0; i < n; i++) {  // filters
+    for (int i = 0; i < n; i++) {
         aircraft_t *a = &all[i];
-        if (c.hide_ground && a->on_ground) continue;
-        if (c.hide_vehicles && a->cat[0] == 'C') continue;
-        if (c.only_moving && a->gs_kn < 30) continue;
-        if (c.alt_min_ft && !a->on_ground && a->alt_ft >= 0 && a->alt_ft < c.alt_min_ft) continue;
-        if (c.alt_max_ft && !a->on_ground && a->alt_ft > c.alt_max_ft) continue;
-        bool match = callsign_matches(&c, a->callsign);
-        if (c.callsign_only && c.callsigns[0] && !match) continue;
+        a->blend_e = a->blend_n = 0;
+        if (c->hide_ground && a->on_ground) continue;
+        if (c->hide_vehicles && a->cat[0] == 'C') continue;
+        if (c->only_moving && a->gs_kn < 30) continue;
+        if (c->alt_min_ft && !a->on_ground && a->alt_ft >= 0 && a->alt_ft < c->alt_min_ft) continue;
+        if (c->alt_max_ft && !a->on_ground && a->alt_ft > c->alt_max_ft) continue;
+        bool match = callsign_matches(c, a->callsign);
+        if (c->callsign_only && c->callsigns[0] && !match) continue;
         a->flags = (a->flags & ~FLIGHT_F_HIGHLIGHT) | (match ? FLIGHT_F_HIGHLIGHT : 0);
         if (m != i) all[m] = *a;
         m++;
     }
-    n = m;
-    // trail points are collected when the awake radar or the screensaver shows them
+    return m;
+}
+
+static void publish_impl(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason, int sim_age_s)
+{
+    flight_cfg_t c;
+    flights_cfg_get(&c);
     ui_cfg_t u;
     uicfg_get(&u);
+    const bool sim = sim_age_s >= 0, demo = demo_reason != FLIGHT_DEMO_OFF;
+    // the proximity alert is for real positions; the demo the user switched on shows it off too
+    const bool alerts = !sim && demo_reason <= FLIGHT_DEMO_SETTING;
+    if (!sim && !demo && u.night_sim) flights_sim_save(all, n, clat, clon, radius);  // before the filters: the base is the full reply
+    const int total = n;
+    n = apply_filters(all, n, &c);
+    // trail points are collected when the awake radar or the screensaver shows them
     const int trail_len = ((c.radar_items | u.saver_items) & RADAR_I_TRAILS) ? c.trails : 0;
-    trails_update(all, n, trail_len);
+    trails_update(all, n, trail_len, demo ? (float)radius / (60.0f * DEMO_TRAIL_DIV) : TRAIL_MOVED_DEG);
     if (n > UINT16_MAX) n = UINT16_MAX;
     uint16_t *idx = heap_caps_malloc((size_t)(n > 0 ? n : 1) * sizeof(*idx), MALLOC_CAP_SPIRAM);  // up to the wide-view pool size
     if (!idx) { flights_set_status(false, "Out of memory"); return; }
@@ -502,12 +553,14 @@ void flights_publish(aircraft_t *all, int n, double clat, double clon, int radiu
     const int shown = keep < FLIGHTS_MAX ? keep : FLIGHTS_MAX;
     for (int i = 0; i < shown; i++) trail_fill(&all[idx[i]], trail_len, clat, clon);  // the trigonometry stays outside the lock
 
+    if (!sim) blend_from_sim(all, idx, shown);
+
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_snap->count = shown;
     for (int i = 0; i < s_snap->count; i++) {
         s_snap->list[i] = all[idx[i]];
         aircraft_t *a = &s_snap->list[i];
-        if (c.alert_nm && !a->on_ground && a->dist_nm <= c.alert_nm && !alert) {
+        if (alerts && c.alert_nm && !a->on_ground && a->dist_nm <= c.alert_nm && !alert) {
             alert = true;
             strlcpy(alert_hex, a->hex, sizeof(alert_hex));
         }
@@ -517,111 +570,127 @@ void flights_publish(aircraft_t *all, int n, double clat, double clon, int radiu
     s_snap->center_lon = clon;
     s_snap->radius_nm = radius;
     s_snap->demo = demo;
+    s_snap->demo_reason = demo_reason;
     s_snap->alert = alert;
+    s_snap->sim = sim;
+    s_snap->sim_age_s = sim ? (uint16_t)sim_age_s : 0;
     strlcpy(s_snap->alert_hex, alert_hex, sizeof(s_snap->alert_hex));
-    s_last_ok_us = esp_timer_get_time();
+    s_last_ok_us = esp_timer_get_time();  // for a simulated list too: the radar only dead-reckons the few seconds since this step
     xSemaphoreGive(s_mx);
     heap_caps_free(idx);
 }
 
-// ---------- demo data ----------
-static const struct { const char *cs, *type, *reg, *cat; int alt; int gs; } DEMO[] = {
-    {"LOT3AB", "B738", "SP-LWA", "A3", 36000, 440}, {"RYR84KD", "B738", "EI-DLH", "A3", 38000, 450},
-    {"DLH7XY", "A320", "D-AIZZ", "A3", 24000, 410}, {"WZZ1234", "A21N", "HA-LJA", "A3", 12000, 320},
-    {"BAW88C", "B789", "G-ZBKA", "A5", 41000, 490}, {"KLM1G", "E190", "PH-EZA", "A3", 8500, 280},
-    {"EZY45", "A319", "G-EZBA", "A3", 31000, 430}, {"UAE9", "B77W", "A6-ENA", "A5", 37000, 500},
-    {"SAS401", "A320", "SE-ROA", "A3", 5200, 240},  {"LOT7", "DH8D", "SP-EQA", "A2", 3200, 190},
-    {"AUA52", "E195", "OE-LWA", "A3", 19000, 380},  {"TVF22", "B738", "F-GZHA", "A3", 28000, 420},
-    {"N123AB", "C172", "N123AB", "A1", 2500, 105},  {"FIN1R", "A333", "OH-LTO", "A5", 39000, 470},
-    {"HEMS01", "EC35", "SP-HXA", "A7", 1800, 110},  {"TWR02", "", "", "C2", 0, 5},
-};
-#define NDEMO ((int)(sizeof(DEMO) / sizeof(DEMO[0])))
-
-static void demo_fetch(double clat, double clon, int radius)
+void flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason)
 {
-    static aircraft_t all[NDEMO];
-    double t = esp_timer_get_time() / 1e6 * 20.0;  // 20x speed so motion is visible
-    for (int i = 0; i < NDEMO; i++) {
-        double h = fmod(i * 47.0 + 20, 360) * M_PI / 180.0;
-        double v = DEMO[i].gs / 3600.0;  // nm per second
-        double cross = 2.0 * radius * (0.5 + 0.04 * i);
-        double T = cross / v;
-        double tau = fmod(t + i * 37.0, T);
-        double a = i * 0.9;
-        double r0 = radius * (0.1 + 0.05 * (i % 12));
-        double x = r0 * sin(a) + v * sin(h) * (tau - T / 2);
-        double y = r0 * cos(a) + v * cos(h) * (tau - T / 2);
-        if (DEMO[i].cat[0] == 'C') { x = r0 * sin(a); y = r0 * cos(a); }  // the vehicle stays put
-        aircraft_t *p = &all[i];
-        memset(p, 0, sizeof(*p));
-        snprintf(p->hex, sizeof(p->hex), "%06X", 0x48A000 + i * 17);
-        strlcpy(p->callsign, DEMO[i].cs, sizeof(p->callsign));
-        strlcpy(p->type, DEMO[i].type, sizeof(p->type));
-        strlcpy(p->reg, DEMO[i].reg, sizeof(p->reg));
-        strlcpy(p->cat, DEMO[i].cat, sizeof(p->cat));
-        p->lat = clat + y / 60.0;
-        p->lon = clon + x / (60.0 * cos(clat * M_PI / 180.0));
-        p->alt_ft = DEMO[i].alt;
-        p->on_ground = DEMO[i].alt == 0;
-        p->gs_kn = DEMO[i].gs;
-        p->track = (float)(h * 180.0 / M_PI);
-        if (i == 8) p->vs_fpm = -900;
-        if (i == 3) p->vs_fpm = 1800;
-        if (i == 2) { strlcpy(p->squawk, "7700", sizeof(p->squawk)); p->flags |= FLIGHT_F_EMERGENCY; }
-        if (i == 11) p->flags |= FLIGHT_F_MILITARY;
-        flights_rel_pos(clat, clon, p->lat, p->lon, &p->dist_nm, &p->brg);
-    }
-    flights_publish(all, NDEMO, clat, clon, radius, true);
-    flights_set_status(true, "Demo data");
+    publish_impl(all, n, clat, clon, radius, demo_reason, -1);
 }
 
+void flights_publish_sim(aircraft_t *all, int n, double clat, double clon, int radius, int sim_age_s)
+{
+    publish_impl(all, n, clat, clon, radius, FLIGHT_DEMO_OFF, sim_age_s);
+}
+
+// True while the snapshot is still the night picture (simulated, or the artificial traffic after it): no real data since.
+// Only this task writes those fields, so it reads them without the lock.
+static bool night_picture_shown(void) { return s_snap->sim || s_snap->demo_reason == FLIGHT_DEMO_NIGHT; }
+
 // ---------- live API (request + parsing: fetch.c) ----------
-static void live_update(double lat, double lon, int radius, const flight_cfg_t *c)
+static bool live_update(double lat, double lon, int radius, const flight_cfg_t *c)
 {
     aircraft_t *all = heap_caps_calloc(FLIGHTS_MAX_PARSED, sizeof(aircraft_t), MALLOC_CAP_SPIRAM);
-    if (!all) { flights_set_status(false, "Out of memory"); return; }
+    if (!all) { flights_set_status(false, "Out of memory"); return false; }
     int n = flights_fetch(lat, lon, radius, lat, lon, radius, c, all, FLIGHTS_MAX_PARSED);
     if (n >= 0) {
-        flights_publish(all, n, lat, lon, radius, false);
-        flights_set_status(true, "Live: %d aircraft", n);
+        flights_publish(all, n, lat, lon, radius, FLIGHT_DEMO_OFF);
+        flights_set_status(true, "Live: %d aircraft (%s)", n, flights_source_name(flights_source_in_use()));
     }
     heap_caps_free(all);
+    return n >= 0;
+}
+
+// Night mode with "no requests": the radar flies the last real data forward instead (sim.c). Needs a base; without one (booted
+// at night, nothing received yet) the normal fetch runs, but only once a minute so a failing feed is not hammered all night.
+#define NIGHT_RETRY_S 60
+#define DEMO_STEP_S 1           // artificial traffic is moved on this often
+#define OFFLINE_DEMO_AFTER_S 20 // without Wi-Fi this long the radar shows artificial traffic (a reconnect is usually quicker)
+
+typedef struct {  // what one round of the task works with
+    settings_t s;
+    flight_cfg_t c;
+    double lat, lon;
+    int view;        // radius the radar shows, 0 when it is closed
+    bool night_sim;  // night mode with "no requests" is in force now
+} cycle_t;
+
+static int demo_step(const cycle_t *k, uint8_t reason)
+{
+    flights_demo_step(k->lat, k->lon, k->s.radius_nm, k->c.demo_count, reason);
+    return DEMO_STEP_S;
+}
+
+// A night without requests: the last real data flown forward, then artificial traffic until the morning. Needs no network.
+static int night_step(const cycle_t *k)
+{
+    return flights_sim_over() ? demo_step(k, FLIGHT_DEMO_NIGHT) : flights_sim_step(k->s.refresh_s);
+}
+
+// No network: the status says so at first, then the radar gets artificial traffic until Wi-Fi is back.
+static int offline_step(const cycle_t *k, int64_t offline_us)
+{
+    if (offline_us >= OFFLINE_DEMO_AFTER_S * 1000000LL) return demo_step(k, FLIGHT_DEMO_NO_WIFI);
+    flights_set_status(false, "No Wi-Fi");
+    return 2;
+}
+
+// The network is up: the live feed, or the sampling of a view wider than the feeds reach.
+static int online_step(const cycle_t *k)
+{
+    int wait_s = k->s.refresh_s;
+    const bool was_night = night_picture_shown();
+    bool ok;
+    if (k->view > FLIGHTS_FETCH_MAX_NM) {
+        wait_s = flights_wide_cycle(k->lat, k->lon, k->view, &k->c, k->s.refresh_s);
+        ok = !night_picture_shown();  // a wide cycle that published has replaced the night picture
+    } else {
+        ok = live_update(k->lat, k->lon, k->s.radius_nm, &k->c);
+    }
+    // morning: until the first real reply arrives (a failing feed, 429) the night picture keeps the radar moving
+    if (!ok && was_night && flights_sim_has_base()) night_step(k);
+    if (k->night_sim && wait_s < NIGHT_RETRY_S) wait_s = NIGHT_RETRY_S;  // night without a base yet
+    return wait_s;
 }
 
 static void flights_task(void *arg)
 {
     cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
     cJSON_InitHooks(&hooks);
+    int64_t offline_since_us = 0;  // 0 = Wi-Fi was up at the last look
     for (;;) {
         if (s_paused) {  // a firmware update is uploading: no TLS handshakes next to it (they starved core 0's idle task)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PAUSE_CHECK_MS));
             continue;
         }
-        settings_t s;
-        settings_get(&s);
-        flight_cfg_t c;
-        flights_cfg_get(&c);
-        double lat, lon;
+        cycle_t k;
+        settings_get(&k.s);
+        flights_cfg_get(&k.c);
         const char *src;
-        location_get(&lat, &lon, &src);
-        int wait_s = s.refresh_s;
-        const int view = s_view_nm;
-        if (s.flights_demo || view <= FLIGHTS_FETCH_MAX_NM) flights_wide_reset();
-        if (s.flights_demo) {
-            demo_fetch(lat, lon, s.radius_nm);
-            wait_s = 1;
-        } else {
-            wifi_status_t w;
-            wifi_mgr_get_status(&w);
-            if (!w.sta_connected) {
-                flights_set_status(false, "No Wi-Fi");
-                wait_s = 2;
-            } else if (view > FLIGHTS_FETCH_MAX_NM) {
-                wait_s = flights_wide_cycle(lat, lon, view, &c, s.refresh_s);
-            } else {
-                live_update(lat, lon, s.radius_nm, &c);
-            }
-        }
+        location_get(&k.lat, &k.lon, &src);
+        ui_cfg_t u;
+        uicfg_get(&u);
+        if (!u.night_sim) flights_sim_release();
+        k.night_sim = u.night_sim && timesync_is_night_cfg(&u);
+        k.view = s_view_nm;
+        if (k.s.flights_demo || k.view <= FLIGHTS_FETCH_MAX_NM) flights_wide_reset();
+        wifi_status_t w;
+        wifi_mgr_get_status(&w);
+        const int64_t now_us = esp_timer_get_time();
+        if (w.sta_connected) offline_since_us = 0;
+        else if (!offline_since_us) offline_since_us = now_us;
+        int wait_s;
+        if (k.s.flights_demo) wait_s = demo_step(&k, FLIGHT_DEMO_SETTING);
+        else if (k.night_sim && flights_sim_has_base()) wait_s = night_step(&k);  // no request tonight, with or without Wi-Fi
+        else if (!w.sta_connected) wait_s = offline_step(&k, now_us - offline_since_us);
+        else wait_s = online_step(&k);
         ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_s * 1000));
     }
 }

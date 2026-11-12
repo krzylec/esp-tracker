@@ -47,7 +47,20 @@ typedef struct {
     // screensaver content (appended later: older blobs get the defaults = everything shown at the default level)
     uint8_t saver_items;    // RADAR_I_* mask: what the radar draws in the screensaver (flight_cfg_t.radar_items: awake)
     uint8_t saver_detail;   // brightness of the static parts (rings, compass, map, clock) in the screensaver, % (20..200, default 100)
+    // night mode extras (appended later: older blobs get the defaults = nothing hidden, no pixel cleaning)
+    uint8_t night_hide_home;       // 1 = no time / date on the home screen at night
+    uint8_t night_hide_saver_clock;  // 1 = no clock in the screensaver at night (radar label and the clock screensaver)
+    uint8_t night_hide_radar_text;   // 1 = no aircraft labels, compass and ring distances in the screensaver at night
+    uint8_t pclean_on;      // 1 = run the pixel cleaning routine once a day
+    uint8_t pclean_h;       // local hour (0..23) at which it may start, while the screen is idle
+    uint8_t pclean_min;     // duration in minutes (PCLEAN_MIN_MIN..PCLEAN_MIN_MAX)
+    uint8_t night_sim;      // 1 = no aircraft requests at night: the radar simulates from the last data (marked SIM, at most 30 min)
+    uint8_t clock_tap;      // 0 = Clock app opens from its home menu tile, 1 = from a tap on the time (tile hidden)
 } ui_cfg_t;
+#define PCLEAN_MIN_MIN 1
+#define PCLEAN_MIN_MAX 10
+#define PCLEAN_MIN_DEF 3
+#define PCLEAN_H_DEF 3
 
 // Parts of the radar, one list for both looks: ui_cfg_t.saver_items (screensaver) and flight_cfg_t.radar_items (awake).
 // The map items live in flight_cfg_t too (awake: map_layers; screensaver: map_saver, saver_airports, saver_cities).

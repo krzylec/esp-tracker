@@ -192,12 +192,15 @@ static void clock_update(const struct tm *tm, bool ok)
     ui_cfg_t u;
     uicfg_get(&u);
     bool analog = u.clock_style == 1;
-    set_vis(s_wait, !ok);
-    set_vis(s_face, ok && analog);
-    set_vis(s_time, ok && !analog);
-    set_vis(s_sec, ok && !analog && u.show_seconds);
-    set_vis(s_date, ok);
-    set_vis(s_zone, ok);
+    // night mode: the clock screensaver goes fully black (nothing static left to burn in)
+    const bool blank = s_saver && u.night_hide_saver_clock && timesync_is_night_cfg(&u);
+    set_vis(s_wait, !ok && !blank);
+    set_vis(s_face, ok && !blank && analog);
+    set_vis(s_time, ok && !blank && !analog);
+    set_vis(s_sec, ok && !blank && !analog && u.show_seconds);
+    set_vis(s_date, ok && !blank);
+    set_vis(s_zone, ok && !blank);
+    if (blank) return;
     if (!ok) { set_text(s_wait, "Waiting for the time\n(needs Wi-Fi)"); return; }
 
     char b[32];

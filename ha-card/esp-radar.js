@@ -17,7 +17,8 @@ const KT_KMH = 1.852;
 const KT_MPH = 1.15078;
 const EARTH_KM = 6371.0088;
 const ZOOM_NM = [5, 10, 25, 50, 100, 150, 250, 500, 1000, 2500];
-const MAX_PROJECT_S = 30;        // never extrapolate longer than this
+const STALE_MS = 120000;         // without a good poll this long the card says "No data"
+const MAX_PROJECT_S = 30;       // never extrapolate longer than this
 const MIN_PROJECT_KT = 20;       // slower aircraft are not extrapolated
 const MOVING_KT = 30;            // "only moving" threshold
 const MAX_TRAIL = 8;
@@ -27,6 +28,11 @@ const ECHO_BASE = 0.28;          // aircraft opacity right before the beam passe
 const ECHO_TAU_DEG = 150;
 const BLINK_MS = 400;
 const HIT_PX = 18;
+const WIDE_PX = 680;             // card width from which the radar and the info panel sit side by side
+const PHOTO_API = 'https://api.planespotters.net/pub/photos/hex/';
+const PHOTO_EMPTY_MS = 3600000;  // an aircraft without photo is asked again after an hour
+const PHOTO_ERROR_MS = 60000;    // network errors are retried after a minute
+const PHOTO_CACHE_MAX = 150;
 const DOT_ABOVE = 70;            // beyond this many aircraft the farthest ones become dots
 const WEDGE_STEP_DEG = 360 / 256;
 const SIZE_SCALE = { 1: 0.8, 2: 1.0, 3: 1.3 };
@@ -88,6 +94,8 @@ const OPTS = [
   { k: 'unit_dist', t: 'e', d: 'nm', v: ['nm', 'km', 'mi'], l: 'Distance unit' },
   { k: 'max_list', t: 'n', d: 8, min: 0, max: 30, l: 'Rows in list (0 hides it)' },
   { k: 'show_stats', t: 'b', d: true, l: 'Show statistics' },
+  { k: 'photo', t: 'e', d: 'on', v: ['on', 'off'], l: 'Aircraft photo (Planespotters)' },
+  { k: 'layout', t: 'e', d: 'auto', v: ['auto', 'wide', 'stacked'], l: 'Layout (wide = radar left, info right)' },
 ];
 const DEFAULT_ENTITY = 'sensor.esp_radar_flights';
 
@@ -209,7 +217,8 @@ const MAP_STYLES = {
   osm_light: { url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png', max: 19, invert: false, credit: '© OpenStreetMap contributors' },
 };
 const TILE_PX = 256;
-const MAX_TILES = 36;            // lower zoom is used when a view would need more tiles
+const TILE_MESH = 4;             // sub-cells per tile side when warping a far-zoom tile onto the radar
+const MAX_TILES = 36;           // lower zoom is used when a view would need more tiles
 const TILE_CACHE_MAX = 300;
 const M_PER_PX_Z0 = 156543.03;   // metres per pixel at zoom 0 on the equator
 const M_PER_NM = 1852;
@@ -270,6 +279,84 @@ function tileBox(home, range, z) {
   return { x0, x1, y0, y1, count: (x1 - x0 + 1) * (y1 - y0 + 1) };
 }
 
+// ---------------------------------------------------------------- aircraft photos (Planespotters public API, keyed by ICAO hex)
+const photoCache = {};
+const NO_PHOTO = { s: 'none', src: '', credit: '', link: '', until: Infinity };
+
+function getPhoto(hex) {
+  if (!/^[0-9a-f]{6}$/i.test(hex)) return NO_PHOTO;
+  const k = hex.toLowerCase();
+  let e = photoCache[k];
+  if (e && (e.s === 'loading' || e.s === 'ok' || Date.now() < e.until)) return e;
+  if (Object.keys(photoCache).length > PHOTO_CACHE_MAX) Object.keys(photoCache).forEach((x) => { delete photoCache[x]; });
+  e = photoCache[k] = { s: 'loading', src: '', credit: '', link: '', until: 0 };
+  const fail = (ms) => { e.s = 'none'; e.until = Date.now() + ms; };
+  const x = new XMLHttpRequest();
+  x.open('GET', PHOTO_API + k);
+  x.timeout = 8000;
+  x.onload = () => {
+    try {
+      const j = JSON.parse(x.responseText), p = j.photos && j.photos[0];
+      const src = p && p.thumbnail_large && p.thumbnail_large.src;
+      if (typeof src !== 'string' || src.indexOf('https://') !== 0) { fail(PHOTO_EMPTY_MS); return; }
+      e.src = src;
+      e.credit = String(p.photographer || '').slice(0, 40);
+      e.link = typeof p.link === 'string' && p.link.indexOf('https://www.planespotters.net/') === 0 ? p.link : '';
+      e.s = 'ok';
+    } catch (err) { fail(PHOTO_ERROR_MS); }
+  };
+  x.onerror = x.ontimeout = () => fail(PHOTO_ERROR_MS);
+  x.send();
+  return e;
+}
+
+// Draws one affine-mapped triangle of a tile image; three points define the mapping exactly.
+function drawTri(g, img, s, d, dpr) {
+  const det = (s[1][0] - s[0][0]) * (s[2][1] - s[0][1]) - (s[2][0] - s[0][0]) * (s[1][1] - s[0][1]);
+  if (!det) return;
+  const lin = (p0, p1, p2) => [
+    ((p1 - p0) * (s[2][1] - s[0][1]) - (p2 - p0) * (s[1][1] - s[0][1])) / det,
+    ((p2 - p0) * (s[1][0] - s[0][0]) - (p1 - p0) * (s[2][0] - s[0][0])) / det,
+  ];
+  const X = lin(d[0].x, d[1].x, d[2].x), Y = lin(d[0].y, d[1].y, d[2].y);
+  const cx = (d[0].x + d[1].x + d[2].x) / 3, cy = (d[0].y + d[1].y + d[2].y) / 3;
+  g.save();
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.beginPath();
+  d.forEach((p, i) => {
+    // Grow the clip by ~0.5 px so neighbouring triangles overlap instead of leaving hairline seams.
+    const dx = p.x - cx, dy = p.y - cy, l = Math.hypot(dx, dy) || 1, k = (l + 0.5) / l;
+    const px = (cx + dx * k) * dpr, py = (cy + dy * k) * dpr;
+    if (i) g.lineTo(px, py); else g.moveTo(px, py);
+  });
+  g.closePath();
+  g.clip();
+  g.setTransform(dpr * X[0], dpr * Y[0], dpr * X[1], dpr * Y[1], dpr * (d[0].x - X[0] * s[0][0] - X[1] * s[0][1]), dpr * (d[0].y - Y[0] * s[0][0] - Y[1] * s[0][1]));
+  g.drawImage(img, 0, 0, TILE_PX, TILE_PX);
+  g.restore();
+}
+
+// Mercator tiles become curved on the radar, so each tile is a small mesh instead of one parallelogram.
+function drawTileMesh(g, img, tx, ty, z, xy, dpr) {
+  // Tiles of the close zoom levels are nearly straight on the radar: fewer cells there (each cell costs two clipped draws).
+  const N = z >= 10 ? 1 : z >= 8 ? 2 : TILE_MESH, step = TILE_PX / N, pts = [];
+  for (let j = 0; j <= N; j++) {
+    const lat = yToLat(ty + j / N, z);
+    for (let i = 0; i <= N; i++) pts.push(xy(lat, xToLon(tx + i / N, z)));
+  }
+  const P = (i, j) => pts[j * (N + 1) + i];
+  for (let j = 0; j < N; j++) {
+    for (let i = 0; i < N; i++) {
+      const u0 = i * step, v0 = j * step, u1 = u0 + step, v1 = v0 + step;
+      drawTri(g, img, [[u0, v0], [u1, v0], [u0, v1]], [P(i, j), P(i + 1, j), P(i, j + 1)], dpr);
+      drawTri(g, img, [[u1, v0], [u1, v1], [u0, v1]], [P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)], dpr);
+    }
+  }
+}
+
+// Material "flight" glyph used when an aircraft has no photo.
+const PLANE_SVG = '<svg viewBox="0 0 24 24"><path d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>';
+
 // ---------------------------------------------------------------- card
 class EspRadarCard extends HTMLElement {
   constructor() {
@@ -282,7 +369,8 @@ class EspRadarCard extends HTMLElement {
     this._hist = {};
     this._sel = null;
     this._zoom = 2;
-    this._feedOk = true;
+    this._feedBad = true;
+    this._lastGood = 0;
     this._built = false;
     this._static = null;
     this._staticKey = '';
@@ -338,9 +426,14 @@ class EspRadarCard extends HTMLElement {
     const st = h.states[this._cfg.entity];
     if (st === this._lastState) return;
     this._lastState = st;
-    this._feedOk = !!st && st.state !== 'unavailable' && st.state !== 'unknown';
-    this._ac = st && Array.isArray(st.attributes.ac) ? st.attributes.ac : [];
-    this._stamp = Date.now();
+    // adsb.lol names the list "ac", adsb.fi "aircraft"; the rest of the readsb format is identical.
+    const list = st && st.state !== 'unavailable' && st.state !== 'unknown' && (st.attributes.ac || st.attributes.aircraft);
+    this._feedBad = !Array.isArray(list);
+    // A failed poll (rate limit, network) keeps the last aircraft on screen; "No data" appears only after STALE_MS.
+    if (this._feedBad) { if (this._built) this._renderList(); return; }
+    this._lastGood = Date.now();
+    this._ac = list;
+    this._stamp = this._lastGood;
     this._updateHistory();
     if (this._built) this._renderList();
   }
@@ -354,6 +447,8 @@ class EspRadarCard extends HTMLElement {
       this._build();
       this._raf = requestAnimationFrame((t) => this._frame(t));
       this._timer = setInterval(() => this._renderList(), 1000);
+      // Rotating the tablet changes the width; react at once where ResizeObserver exists (the 1 s timer covers the rest).
+      if (window.ResizeObserver) { this._ro = new ResizeObserver(() => this._layout()); this._ro.observe(this); }
     } catch (e) {
       // Wall-panel browsers have no console, so show the reason on the card.
       this.shadowRoot.innerHTML = '<div style="color:#ff4d4d;background:#000;padding:12px;font:12px monospace">ESP Radar error: ' + esc(e && e.message) + '</div>';
@@ -363,7 +458,8 @@ class EspRadarCard extends HTMLElement {
   disconnectedCallback() {
     clearInterval(this._timer);
     cancelAnimationFrame(this._raf);
-    this._timer = this._raf = null;
+    if (this._ro) this._ro.disconnect();
+    this._timer = this._raf = this._ro = null;
   }
 
   // ------------------------------------------------------------ UI
@@ -391,9 +487,30 @@ class EspRadarCard extends HTMLElement {
         .wrap { position: relative; width: 100%; max-width: 560px; margin: 0 auto; }
         .wrap::before { content: ''; display: block; padding-top: 100%; }
         canvas { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: block; border-radius: 50%; }
-        .detail { position: absolute; left: 50%; bottom: 14%; transform: translateX(-50%); width: 62%; min-width: 200px; max-width: 320px; box-sizing: border-box;
-          background: rgba(0,0,0,0.8); border: 1px solid ${COL.border}; border-radius: 14px; padding: 6px; text-align: center; display: none; pointer-events: none; }
-        .detail .l1 { font-size: 16px; color: #fff; } .detail .l2 { font-size: 12px; color: ${COL.text}; } .detail .l3 { font-size: 12px; color: ${COL.muted}; }
+        .side { min-width: 0; max-width: 560px; margin: 10px auto 0; }
+        .wide .body { display: flex; gap: 16px; align-items: flex-start; }
+        .wide .wrap { flex: 0 0 56%; width: 56%; max-width: none; margin: 0; }
+        .wide .wrap { flex-basis: max(280px, min(56%, calc(100vh - 130px))); width: max(280px, min(56%, calc(100vh - 130px))); }
+        .wide .side { flex: 1 1 0; margin: 0; max-width: none; }
+        .mode { font-size: 11px; color: ${COL.muted}; letter-spacing: 1px; margin-bottom: 6px; }
+        .photo { position: relative; width: 100%; background: #05080b; border: 1px solid ${COL.border}; border-radius: 10px; overflow: hidden; }
+        .photo::before { content: ''; display: block; padding-top: 56.25%; }
+        .photo img, .photo .ph { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        .photo img { object-fit: cover; display: none; }
+        .photo .ph { display: flex; align-items: center; justify-content: center; }
+        .photo .ph svg { width: 38%; height: 38%; fill: ${COL.border}; }
+        .credit { font-size: 10px; color: ${COL.muted}; margin-top: 3px; min-height: 12px; }
+        .credit a { color: ${COL.muted}; }
+        .pcall { font-size: 22px; color: #fff; margin: 6px 0 2px; }
+        .pgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin-top: 8px; }
+        .pgrid span { display: block; font-size: 11px; color: ${COL.muted}; }
+        .pgrid b { font-weight: normal; font-size: 17px; color: ${COL.text}; }
+        .wide .pcall { font-size: 32px; }
+        .wide .pgrid b { font-size: 22px; }
+        #ltoggle { display: none; width: 100%; margin-top: 12px; background: #000; color: ${COL.muted}; border: 1px solid ${COL.border}; border-radius: 8px; padding: 6px; font: 12px monospace; cursor: pointer; }
+        .wide #ltoggle { display: block; }
+        .wide #lbox { display: none; }
+        .wide.lopen #lbox { display: block; }
         table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
         th { color: ${COL.muted}; font-weight: normal; text-align: left; padding: 2px 4px; border-bottom: 1px solid #1c2128; }
         td { padding: 4px; border-bottom: 1px solid #1c2128; white-space: nowrap; }
@@ -406,8 +523,18 @@ class EspRadarCard extends HTMLElement {
         <div class="head"><span id="title"></span>
           <span class="zoom"><button id="zo" type="button">-</button><span id="zl"></span><button id="zi" type="button">+</button></span>
           <span><span id="count"></span> <button class="gear" id="gear" type="button" title="Settings">&#9881;</button></span></div>
-        <div class="wrap"><canvas id="cv"></canvas><div class="detail" id="detail"></div></div>
-        <div id="list"></div><div class="stats" id="stats"></div>
+        <div class="body">
+          <div class="wrap"><canvas id="cv"></canvas></div>
+          <div class="side">
+            <div class="mode" id="pmode"></div>
+            <div class="photo" id="pbox"><div class="ph" id="pph">${PLANE_SVG}</div><img id="pimg" alt=""></div>
+            <div class="credit" id="pcred"></div>
+            <div class="pcall" id="pcall"></div>
+            <div class="pgrid" id="pgrid"></div>
+            <button id="ltoggle" type="button"></button>
+            <div id="lbox"><div id="list"></div><div class="stats" id="stats"></div></div>
+          </div>
+        </div>
         <div class="panel" id="panel"></div>
       </ha-card>`;
     const $ = (id) => this.shadowRoot.getElementById(id);
@@ -421,6 +548,9 @@ class EspRadarCard extends HTMLElement {
       if (tr) { this._sel = this._sel === tr.dataset.hex ? null : tr.dataset.hex; this._renderList(); }
     });
     $('gear').addEventListener('click', () => this._openPanel());
+    $('ltoggle').addEventListener('click', () => { this._listOpen = !this._listOpen; this._layout(); this._renderList(); });
+    // A photo that fails to load falls back to the silhouette; remember it so the panel does not retry every frame.
+    $('pimg').addEventListener('error', () => { this._badSrc = $('pimg').getAttribute('src'); this._pSig = ''; });
     this._applyConfigToUi();
   }
 
@@ -671,10 +801,7 @@ class EspRadarCard extends HTMLElement {
       for (let tx = box.x0; tx <= box.x1; tx++) {
         const e = getTile(st, z, tx, ty);
         if (!e.ok) continue;
-        const a = xy(yToLat(ty, z), xToLon(tx, z)), b = xy(yToLat(ty, z), xToLon(tx + 1, z)), d = xy(yToLat(ty + 1, z), xToLon(tx, z));
-        g.setTransform((dpr * (b.x - a.x)) / TILE_PX, (dpr * (b.y - a.y)) / TILE_PX, (dpr * (d.x - a.x)) / TILE_PX, (dpr * (d.y - a.y)) / TILE_PX, dpr * a.x, dpr * a.y);
-        // One pixel of overlap hides the antialiasing seams between neighbouring tiles.
-        g.drawImage(tileSource(e, st.invert), -1, -1, TILE_PX + 2, TILE_PX + 2);
+        drawTileMesh(g, tileSource(e, st.invert), tx, ty, z, xy, dpr);
       }
     }
     this._mapCv = cv;
@@ -801,34 +928,73 @@ class EspRadarCard extends HTMLElement {
     g.font = '12px ui-monospace, monospace';
     const al = this._alertHex && this._fl.filter((f) => f.hex === this._alertHex)[0];
     if (al) { g.fillStyle = COL.alert; g.fillText('ALERT ' + al.call + ' ' + this._fmtDistNm(al.nm), c, c + R * 0.66); }
-    else if (!this._feedOk) { g.fillStyle = COL.warn; g.fillText('No data', c, c + R * 0.66); }
+    else if (this._feedBad && now - this._lastGood > STALE_MS) { g.fillStyle = COL.warn; g.fillText('No data', c, c + R * 0.66); }
     if (cfg.map === 'on') {
       g.fillStyle = COL.muted;
       g.font = '9px ui-monospace, monospace';
       g.fillText(MAP_STYLES[cfg.map_style].credit, c, c + R - 17);
     }
     this.shadowRoot.getElementById('count').textContent = vis.length + ' shown';
-    this._updateDetail();
   }
 
-  _updateDetail() {
-    const el = this.shadowRoot.getElementById('detail');
-    const f = this._sel && this._fl.filter((x) => x.hex === this._sel)[0];
-    if (!f) { el.style.display = 'none'; return; }
+  // Side by side on wide cards, stacked otherwise; the flight table is collapsed in the wide layout.
+  _layout() {
+    const w = this.clientWidth, l = this._cfg.layout;
+    const wide = l === 'wide' || (l === 'auto' && w >= WIDE_PX);
+    const card = this.shadowRoot.querySelector('ha-card');
+    card.classList.toggle('wide', wide);
+    card.classList.toggle('lopen', !!this._listOpen);
+  }
+
+  // Info panel: the selected aircraft (also when it is outside the zoom range), otherwise the nearest one in range.
+  // Called from _renderList (once a second and on every selection); the DOM is touched only when something changed.
+  _updateInfo(vis) {
+    const $ = (id) => this.shadowRoot.getElementById(id), cfg = this._cfg;
+    const sel = this._sel && this._fl.filter((x) => x.hex === this._sel)[0];
+    const f = sel || vis[0];
+    const ph = f && cfg.photo === 'on' ? getPhoto(f.hex) : NO_PHOTO;
+    const sig = f ? [f.hex, !!sel, f.call, this._fmtAlt(f), this._fmtSpd(f), this._fmtDistNm(f.nm), Math.round(f.brg), f.trk === null ? '' : Math.round(f.trk), ph.s, cfg.photo].join('|') : 'none|' + cfg.photo;
+    if (sig === this._pSig) return;
+    this._pSig = sig;
+    const img = $('pimg'), box = $('pbox');
+    box.style.display = cfg.photo === 'on' ? 'block' : 'none';
+    $('pcred').style.display = cfg.photo === 'on' ? 'block' : 'none';
+    const show = ph.s === 'ok' && ph.src !== this._badSrc;
+    if (show && img.getAttribute('src') !== ph.src) img.setAttribute('src', ph.src);
+    img.style.display = show ? 'block' : 'none';
+    $('pph').style.display = show ? 'none' : 'flex';
+    $('pcred').innerHTML = show ? 'Photo: ' + esc(ph.credit) + (ph.link ? ' &middot; <a href="' + esc(ph.link) + '" target="_blank" rel="noopener">Planespotters.net</a>' : ' &middot; Planespotters.net') : '';
+    if (!f) {
+      $('pmode').textContent = 'NO AIRCRAFT IN RANGE';
+      $('pcall').textContent = '--';
+      $('pgrid').innerHTML = '';
+      return;
+    }
     const vs = f.vs === null ? '' : f.vs > 300 ? ' ▲' : f.vs < -300 ? ' ▼' : '';
-    const brg = ('00' + Math.round(f.brg)).slice(-3);
-    el.style.display = 'block';
-    el.innerHTML = '<div class="l1">' + esc(f.call) + '  ' + esc(f.type || '?') + '</div>' +
-      '<div class="l2">' + esc(this._fmtAlt(f)) + vs + '  ' + esc(this._fmtSpd(f)) + (f.trk === null ? '' : '  trk ' + ('00' + Math.round(f.trk)).slice(-3)) + '</div>' +
-      '<div class="l3">' + esc(this._fmtDistNm(f.nm)) + '  brg ' + brg + (f.reg ? '  ' + esc(f.reg) : '') + '</div>';
+    const deg = (v) => ('00' + Math.round(v)).slice(-3) + '°';
+    const cells = [
+      ['Altitude', this._fmtAlt(f) + vs], ['Speed', this._fmtSpd(f)],
+      ['Distance', this._fmtDistNm(f.nm) + ' · ' + deg(f.brg)], ['Track', f.trk === null ? '--' : deg(f.trk)],
+      ['Type', f.type || '--'], ['Registration', f.reg || '--'],
+    ];
+    $('pmode').textContent = sel ? 'SELECTED (tap again to clear)' : 'NEAREST';
+    const call = $('pcall');
+    call.textContent = f.call;
+    call.style.color = this._color(f);
+    $('pgrid').innerHTML = cells.map((c) => '<div><span>' + esc(c[0]) + '</span><b>' + esc(c[1]) + '</b></div>').join('');
   }
 
   // ------------------------------------------------------------ list and statistics
   _renderList() {
     if (!this._built) return;
+    this._layout();
+    // A feed that stayed bad for STALE_MS: the last aircraft are no longer where they would be drawn.
+    if (this._feedBad && this._ac.length && Date.now() - this._lastGood > STALE_MS) { this._ac = []; this._updateHistory(); }
     const range = ZOOM_NM[this._zoom];
     this._compute();
     const vis = this._fl.filter((f) => f.nm <= range);
+    this._updateInfo(vis);
+    this.shadowRoot.getElementById('ltoggle').textContent = 'Flights (' + vis.length + ') ' + (this._listOpen ? '▴' : '▾');
     const el = this.shadowRoot.getElementById('list');
     const cfg = this._cfg;
     if (!cfg.max_list) el.innerHTML = '';

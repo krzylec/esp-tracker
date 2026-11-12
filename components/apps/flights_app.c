@@ -278,6 +278,8 @@ static uint8_t s_sv_items = RADAR_I_ALL;  // ui_cfg_t.saver_items / saver_detail
 static int s_sv_detail = SAVER_DETAIL_DEF;
 
 // what the radar shows right now: the parts selected for the awake look or for the screensaver
+#define STATUS_COL_NOT_LIVE 0x6fa8ff  // status line: the aircraft shown are simulated or artificial
+static bool s_sv_hide_text;  // night mode hides the text of the screensaver radar (ui_cfg_t.night_hide_radar_text)
 static unsigned items_now(void) { return s_in_saver ? s_sv_items : s_cfg.radar_items; }
 static bool shows(unsigned item) { return (items_now() & item) != 0; }
 static bool sweep_on(void) { return shows(RADAR_I_SWEEP); }
@@ -1284,6 +1286,14 @@ static void refresh(lv_timer_t *t)
         if (al) flights_fmt_dist(&s_cfg, al->dist_nm, d, sizeof(d));
         snprintf(b, sizeof(b), LV_SYMBOL_WARNING " %s %s", al ? al->callsign : "?", d);
         sc = 0xffa030;
+    } else if (s_f.sim && !(s_in_saver && s_sv_hide_text)) {
+        // night: nothing is requested, the aircraft are computed from the last real data
+        snprintf(b, sizeof(b), "SIM %u min", (unsigned)(s_f.sim_age_s / 60));
+        sc = STATUS_COL_NOT_LIVE;
+    } else if (s_f.demo_reason > FLIGHT_DEMO_SETTING && !s_in_saver) {
+        // artificial traffic the radar switched to by itself. Not in the screensaver: the fixed text would sit there for hours.
+        snprintf(b, sizeof(b), "%s", s_f.demo_reason == FLIGHT_DEMO_NO_WIFI ? "DEMO - no Wi-Fi" : "DEMO");
+        sc = STATUS_COL_NOT_LIVE;
     } else if (!s_f.ok) {
         snprintf(b, sizeof(b), "No data");  // details are in the statistics overlay (long press)
         sc = 0xffc247;
@@ -1478,10 +1488,13 @@ static void apply_clock_size(int sz)
 }
 
 // screensaver parts may change from the panel while the saver runs: pick them up (once a second, from the clock tick)
-static void saver_cfg_refresh(const ui_cfg_t *u)
+static void saver_cfg_refresh(const ui_cfg_t *u, bool night)
 {
-    const bool items_changed = u->saver_items != s_sv_items;
-    s_sv_items = u->saver_items;
+    uint8_t items = u->saver_items;
+    s_sv_hide_text = night && u->night_hide_radar_text;
+    if (s_sv_hide_text) items &= (uint8_t) ~(RADAR_I_LABELS | RADAR_I_COMPASS);
+    const bool items_changed = items != s_sv_items;
+    s_sv_items = items;
     s_sv_detail = u->saver_detail;
     if (items_changed) apply_frame_rate();
 }
@@ -1492,8 +1505,10 @@ static void saver_clock_tick(lv_timer_t *t)
     if (!s_saver_clock) return;
     ui_cfg_t u;
     uicfg_get(&u);
-    saver_cfg_refresh(&u);
-    if (!s_in_saver || u.saver_clock_size == 0 || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); return; }
+    const bool night = timesync_is_night_cfg(&u);
+    saver_cfg_refresh(&u, night);
+    const bool night_off = night && u.night_hide_saver_clock;
+    if (!s_in_saver || u.saver_clock_size == 0 || night_off || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); return; }
     apply_clock_size(u.saver_clock_size);
     if (s_clock_pct != s_sv_detail) {
         s_clock_pct = s_sv_detail;

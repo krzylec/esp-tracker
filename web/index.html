@@ -90,9 +90,13 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
     <label>Refresh interval: <b id="fv"></b> s</label>
     <input id="refresh" type="range" min="5" max="120" step="5">
     <label>Source</label>
-    <select id="fc_source"><option value="0">adsb.lol</option><option value="1">airplanes.live</option><option value="2">Custom URL (e.g. your own receiver)</option></select>
+    <select id="fc_source"><option value="0">adsb.lol</option><option value="3">adsb.fi</option><option value="1">airplanes.live</option><option value="2">Custom URL (e.g. your own receiver)</option></select>
     <input id="fc_custom_url" placeholder="https://host/path/{lat}/{lon}/{r}  or  http://192.168.1.20/data/aircraft.json" style="margin-top:8px">
-    <label class="chk"><input type="checkbox" id="demo"> Demo data (simulated aircraft, no internet needed)</label>
+    <label class="chk"><input type="checkbox" id="fc_source_strict"> Only this source (otherwise another public feed takes over while it keeps failing)</label>
+    <label class="chk"><input type="checkbox" id="demo"> Demo data (artificial aircraft, no internet needed)</label>
+    <label>Artificial aircraft: <b id="fc_demo_count_v"></b></label>
+    <input id="fc_demo_count" type="range" min="1" max="50" step="1">
+    <p class="mut">Artificial aircraft also appear by themselves when there is no Wi-Fi, and at night with "no requests" once the simulation has ended.</p>
   </details>
 
   <details><summary>Units</summary>
@@ -247,6 +251,17 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
   <div><label>To (hour)</label><select id="ui_night_end_h"></select></div></div>
   <label>Night brightness: <b id="ui_night_bright_v"></b>%</label>
   <input id="ui_night_bright" type="range" min="1" max="100">
+  <label class="chk"><input type="checkbox" id="ui_night_sim"> No aircraft requests at night: the radar simulates from the last data (marked SIM, ends after 30 min)</label>
+  <p class="mut">Hide at night (static elements are what burns in an AMOLED):</p>
+  <label class="chk"><input type="checkbox" id="ui_night_hide_home"> Time, date and title on the home screen</label>
+  <label class="chk"><input type="checkbox" id="ui_night_hide_saver_clock"> Clock in the screensaver (the clock screensaver goes black)</label>
+  <label class="chk"><input type="checkbox" id="ui_night_hide_radar_text"> Aircraft labels, compass and distances in the screensaver</label>
+  </details>
+  <details><summary>Pixel cleaning</summary>
+  <label class="chk"><input type="checkbox" id="ui_pclean_on"> Run once a day while the screen is idle</label>
+  <div class="row"><div><label>Start at (hour)</label><select id="ui_pclean_h"></select></div>
+  <div><label>Duration: <b id="ui_pclean_min_v"></b> min</label><input id="ui_pclean_min" type="range" min="1" max="10"></div></div>
+  <p class="mut">Shows solid red, green, blue and white for a few minutes so all sub-pixels wear evenly. It does not repair existing burn-in. Starts only after a minute without touch and a touch ends it. Needs the time (Wi-Fi).</p>
   </details>
   <details><summary>Clock</summary>
   <p class="mut" id="clocknow"></p>
@@ -255,6 +270,7 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
   <div><label>Style</label><select id="ui_clock_style"><option value="0">Digital</option><option value="1">Analog</option></select></div></div>
   <label class="chk"><input type="checkbox" id="ui_show_seconds"> Show seconds</label>
   <label class="chk"><input type="checkbox" id="ui_home_clock"> Show the time on the home screen</label>
+  <label class="chk"><input type="checkbox" id="ui_clock_tap"> Open Clock by tapping the time (hides the Clock tile)</label>
   </details>
   <details><summary>Sound</summary>
   <label>Speaker volume: <b id="ui_volume_v"></b>%</label>
@@ -314,6 +330,28 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
   <p class="mut">Xiaomi devices appear with long names: rename them (23 characters max).</p>
   <button class="p" id="ha_savefav" style="display:none">Save devices</button>
   </details>
+  <details><summary>Calendar notifications</summary>
+  <div id="cal_status" class="mut" style="margin-bottom:8px">Loading…</div>
+  <label class="chk"><input type="checkbox" id="cal_enabled"> Calendar sync</label>
+  <label>Google Calendar (secret iCal address) <span id="cal_ok0" class="ok" style="display:none">(saved)</span></label>
+  <input id="cal_url0" type="password" autocapitalize="none" autocomplete="new-password" maxlength="383" placeholder="https://calendar.google.com/...">
+  <p class="mut">Google Calendar: Settings, your calendar, Integrate calendar, Secret address in iCal format. Anyone with this link can read the calendar.</p>
+  <label>Outlook (published ICS link) <span id="cal_ok1" class="ok" style="display:none">(saved)</span></label>
+  <input id="cal_url1" type="password" autocapitalize="none" autocomplete="new-password" maxlength="383" placeholder="https://outlook.live.com/...">
+  <p class="mut">Outlook: Settings, Calendar, Shared calendars, Publish a calendar, copy the ICS link. Leave a field empty to keep the saved link.</p>
+  <div class="row"><div><label>Notify minutes before</label><input id="cal_lead" type="number" min="1" max="60"></div>
+  <div><label>Refresh every (minutes)</label><input id="cal_refresh" type="number" min="2" max="60"></div></div>
+  <label class="chk"><input type="checkbox" id="cal_wake"> Wake screen on notification</label>
+  <label class="chk"><input type="checkbox" id="cal_quiet_on"> Quiet hours (no notifications)</label>
+  <div class="row"><div><label>From (hour)</label><select id="cal_quiet_from"></select></div>
+  <div><label>To (hour)</label><select id="cal_quiet_to"></select></div></div>
+  <div class="row"><button class="s" id="cal_save">Save</button><button class="s" id="cal_sync">Sync now</button><button class="s" id="cal_conn">Test connection</button><button class="s" id="cal_test">Send test notification</button></div>
+  <div id="cal_result" class="mut" style="margin-top:8px"></div>
+  <div class="mut" style="margin-top:6px">Upcoming events (next 48 hours)</div>
+  <div id="cal_events" style="margin-top:4px;font-size:13px">Loading…</div>
+  <button class="s" id="cal_wipe" style="margin-top:14px;width:100%;color:var(--bad);border-color:var(--bad)">Disable and delete all data</button>
+  <p class="mut">The links are stored on the board and never shown again. Set a panel password in the System tab. Backups do not contain them.</p>
+  </details>
   <details><summary>Time</summary>
     <p class="mut" id="netime">Loading…</p>
     <p class="mut">The clock is set over the internet (SNTP) after Wi-Fi connects. The time zone and 12/24 hour format are in the Display &amp; Clock tab.</p>
@@ -369,7 +407,7 @@ function show(id){if(OLDTAB[id])id=OLDTAB[id];if(!TABS.some(t=>t[0]===id))id='da
   if(id==='radar'){loadFl();loadFcfg();mapStatus();loadGps()}
   if(id==='disp'){loadRot();loadUi();loadAlarms();loadFcfg()}  // the screensaver map switches are flight config fields
   if(id==='menu')loadMenu();
-  if(id==='net'){loadStatus();loadSaved();loadHa()}
+  if(id==='net'){loadStatus();loadSaved();loadHa();loadCal()}
   if(id==='sys'){loadFw();loadDiag()}}
 TABS.forEach(([k,n])=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>show(k);$('tabs').appendChild(b)});
 
@@ -383,8 +421,8 @@ function itemsFill(box,mask){if(typeof mask!=='number')return;
   if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
   box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
 function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
-const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy'],chk:['night_on','show_seconds','home_clock']};
-for(let h=0;h<24;h++)['ui_night_start_h','ui_night_end_h'].forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)});
+const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','pclean_h'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap']};
+for(let h=0;h<24;h++)['ui_night_start_h','ui_night_end_h','ui_pclean_h'].forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)});
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
 UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);
 async function loadUi(){try{const u=await api('/api/ui');
@@ -442,7 +480,7 @@ async function waitReboot(){
 
 // ---- flights configuration (radar look, filters, units...) ----
 const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','map_style','sweep_style','wx_mode','theme','line_width'],
- rng:['max_aircraft','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright'],chk:['hide_ground','hide_vehicles','only_moving','callsign_only','smooth','map_saver','saver_airports','saver_cities','wx_anim'],
+ rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright'],chk:['source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','smooth','map_saver','saver_airports','saver_cities','wx_anim'],
  txt:['callsigns','custom_url','alt_min_ft','alt_max_ft','map_url']};
 function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=k!=='1'?'block':'none';$('mapdlbox').style.display=t?'block':'none'}
 function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=$('fc_'+k).value})}
@@ -490,6 +528,41 @@ async function haSave(){const b={url:$('ha_url').value.trim(),fav:haFav};const t
 $('ha_save').onclick=async()=>{try{await haSave();toast('Saved')}catch(e){toast('Save failed')}};
 $('ha_test').onclick=async()=>{$('ha_msg').textContent='Testing…';try{await haSave();const r=await api('/api/ha/test',{...J,body:'{}'});
   $('ha_msg').innerHTML='<b class="'+(r.ok?'ok':'bad')+'">'+esc(r.message||(r.ok?'OK':'Failed'))+'</b>';loadHa()}catch(e){$('ha_msg').textContent='Test failed'}};
+// ---- calendar notifications (the iCal addresses are write-only: the board returns url_set and a scheme+host hint) ----
+for(let h=0;h<24;h++)['cal_quiet_from','cal_quiet_to'].forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)});
+function calShow(c){
+  const s=c.status||{};
+  const when=s.last_sync>0?new Date(s.last_sync*1000).toLocaleString():'never';
+  $('cal_status').innerHTML='Last sync: <b>'+esc(when)+'</b> · events: <b>'+esc(s.events||0)+'</b> · sources OK: '+esc(s.sources_ok||0)+(s.sources_err?' · <span class="bad">failed: '+esc(s.sources_err)+'</span>':'')+(s.last_error?'<br><span class="bad">'+esc(s.last_error)+'</span>':'');
+  (c.urls||[]).forEach((u,i)=>{$('cal_ok'+i).style.display=u.url_set?'inline':'none';$('cal_url'+i).placeholder=u.url_set?u.url_hint:$('cal_url'+i).dataset.ph})}
+async function loadCal(){try{const c=await api('/api/cal');
+  [0,1].forEach(i=>{if(!$('cal_url'+i).dataset.ph)$('cal_url'+i).dataset.ph=$('cal_url'+i).placeholder});
+  $('cal_enabled').checked=!!c.enabled;$('cal_wake').checked=!!c.wake_screen;$('cal_quiet_on').checked=!!c.quiet_on;
+  $('cal_lead').value=c.lead_min;$('cal_refresh').value=c.refresh_min;$('cal_quiet_from').value=c.quiet_from;$('cal_quiet_to').value=c.quiet_to
+  calShow(c);calEvents()}catch(e){$('cal_status').textContent='Cannot reach the board'}}
+async function calEvents(){
+  try{const r=await api('/api/cal/events'),ev=r.events||[];
+    $('cal_events').innerHTML=ev.length?ev.map(e=>'<div>'+esc(new Date(e.start*1000).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))+' · '+esc(e.title)+' <span class="mut">('+(e.src===1?'Outlook':'Google')+')</span></div>').join(''):'No events in the next 48 hours'}
+  catch(e){$('cal_events').textContent='Cannot read the event list'}}
+$('cal_conn').onclick=async()=>{const b=$('cal_conn'),m=$('cal_result');
+  try{if(!await calSave())return;b.disabled=true;b.textContent='Testing…';m.className='mut';m.textContent='Downloading the calendar…';
+    const r=await api('/api/cal/test',{...J,body:'{}'});calShow(r);const s=r.status||{};
+    if(r.result==='ok'){m.className='ok';m.textContent='OK: '+(s.events||0)+' upcoming events'}
+    else{m.className='bad';m.textContent=s.last_error||'Test failed'}
+    calEvents()}
+  catch(e){m.className='bad';m.textContent=e.message==='409'?'A test is already running':'Test failed: board not reachable'}
+  finally{b.disabled=false;b.textContent='Test connection'}};
+async function calSave(){
+  const lead=+$('cal_lead').value,ref=+$('cal_refresh').value;
+  if(!(lead>=1&&lead<=60)||!(ref>=2&&ref<=60)){toast('Minutes before: 1-60, refresh: 2-60');return false}
+  const b={enabled:$('cal_enabled').checked,wake_screen:$('cal_wake').checked,lead_min:lead,refresh_min:ref,quiet_on:$('cal_quiet_on').checked,quiet_from:+$('cal_quiet_from').value,quiet_to:+$('cal_quiet_to').value};
+  [0,1].forEach(i=>{const v=$('cal_url'+i).value.trim();if(v)b['url_'+(i+1)]=v});
+  const c=await api('/api/cal',{...J,body:JSON.stringify(b)});[0,1].forEach(i=>$('cal_url'+i).value='');calShow(c);return true}
+$('cal_save').onclick=async()=>{try{if(await calSave())toast('Saved')}catch(e){toast('Save failed')}};
+$('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/cal/sync',{...J,body:'{}'});toast('Sync started');setTimeout(loadCal,4000)}catch(e){toast('Sync failed')}};
+$('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stringify({title:'Test notification',text:'Calendar notifications work.'})});toast('Sent to the board')}catch(e){toast('Failed')}};
+$('cal_wipe').onclick=async()=>{if(!confirm('Disable calendar sync and delete the saved links and all calendar data from the board?'))return;
+  try{await api('/api/cal/wipe',{...J,body:'{}'});toast('Calendar data deleted');loadCal()}catch(e){toast('Delete failed')}};
 const haDomOf=id=>String(id).split('.')[0];
 function haChips(){const cnt={};haList.forEach(l=>{const d=haDomOf(l.id);cnt[d]=(cnt[d]||0)+1});
   const doms=['all'].concat(HA_DOMS.filter(d=>cnt[d]),Object.keys(cnt).filter(d=>!HA_DOMS.includes(d)));

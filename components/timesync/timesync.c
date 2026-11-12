@@ -21,14 +21,18 @@ bool timesync_get(struct tm *out)
     return true;
 }
 
+bool timesync_is_night_cfg(const ui_cfg_t *u)
+{
+    struct tm t;
+    if (!u->night_on || u->night_start_h == u->night_end_h || !timesync_get(&t)) return false;
+    const int h = t.tm_hour;
+    return u->night_start_h < u->night_end_h ? (h >= u->night_start_h && h < u->night_end_h)
+                                             : (h >= u->night_start_h || h < u->night_end_h);
+}
+
 bool timesync_is_night(void)
 {
     ui_cfg_t u;
     uicfg_get(&u);
-    struct tm t;
-    if (!u.night_on || !timesync_get(&t)) return false;
-    int h = t.tm_hour;
-    if (u.night_start_h == u.night_end_h) return false;
-    return u.night_start_h < u.night_end_h ? (h >= u.night_start_h && h < u.night_end_h)
-                                           : (h >= u.night_start_h || h < u.night_end_h);
+    return timesync_is_night_cfg(&u);
 }

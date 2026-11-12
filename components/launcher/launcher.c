@@ -184,6 +184,10 @@ void launcher_open(int index)
     bsp_display_unlock();
 }
 
+void launcher_wake(void) { lv_display_trigger_activity(NULL); }
+
+bool launcher_saver_active(void) { return s_saver; }
+
 // ---------- brightness: setting, night mode, screensaver dimming ----------
 static int target_brightness(void)
 {
@@ -194,6 +198,7 @@ static int target_brightness(void)
     int b = s.brightness;
     if (timesync_is_night() && u.night_bright < b) b = u.night_bright;
     if (s_saver) b = b * u.saver_dim / 100;
+    if (pixel_clean_active()) b = PIXEL_CLEAN_BRIGHT;  // bright enough to exercise the pixels, not full power
     return b < 1 ? 1 : b;
 }
 
@@ -315,7 +320,13 @@ static void exit_saver(void)
 
 static void idle_tick(lv_timer_t *t)
 {
-    apply_brightness();  // follows night mode and settings changes made anywhere
+    const uint32_t idle = lv_display_get_inactive_time(NULL);
+    wifi_status_t w;
+    wifi_mgr_get_status(&w);
+    // pixel cleaning never starts over the Wi-Fi setup screen or an app that keeps the screen awake
+    pixel_clean_tick(idle, w.setup_mode || (s_open >= 0 && s_apps[s_open]->keep_awake));
+    apply_brightness();  // follows night mode, settings changes made anywhere and the start / end of a cleaning run
+    if (pixel_clean_active()) return;  // the overlay owns the screen: no screensaver, no drift, no setup screen meanwhile
     static uint8_t vis_div;
     if (s_open < 0 && !s_saver && ++vis_div >= 8) {  // about every 2 s: tiles of auto-hide apps appear / disappear
         vis_div = 0;
@@ -325,10 +336,7 @@ static void idle_tick(lv_timer_t *t)
             shift_children(s_home, 0, 0);
         }
     }
-    uint32_t idle = lv_display_get_inactive_time(NULL);
     // no network (or setup requested): show the connect screen once per episode, never over the screensaver
-    wifi_status_t w;
-    wifi_mgr_get_status(&w);
     if (!w.setup_mode) {
         s_setup_shown = false;
     } else if (!s_setup_shown && s_setup_app >= 0 && !s_saver && s_open != s_setup_app &&

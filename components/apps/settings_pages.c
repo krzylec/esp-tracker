@@ -7,6 +7,7 @@
 #include "wifi_mgr.h"
 #include "power.h"
 #include "timesync.h"
+#include "calfeed.h"
 #include "maptiles.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
@@ -86,6 +87,45 @@ static void fmt_system(char *b, size_t n)
              heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, url);
 }
 
+static void fmt_calendar(char *b, size_t n)
+{
+    calfeed_status_t st;
+    calfeed_status(&st);
+    if (!st.enabled) snprintf(b, n, "Calendar sync is off");
+    else if (st.last_error[0]) snprintf(b, n, "%u events\n%s", (unsigned)st.events, st.last_error);
+    else if (st.last_sync <= 0) snprintf(b, n, "Waiting for the first sync");
+    else snprintf(b, n, "%u events, %u source(s) OK", (unsigned)st.events, (unsigned)st.sources_ok);
+}
+
+// The former GPS app: status, satellites, position, UTC, frame counters, link and the last NMEA sentence type.
+static void fmt_gps(char *b, size_t n)
+{
+    gps_status_t g;
+    gps_get_status(&g);
+    const char *st;
+    if (g.sim) st = "SIMULATION";
+    else if (!g.module_present) st = "No GPS module";
+    else if (!g.frames_recent) st = "Module found, no data";
+    else if (g.fix == 0) st = "Searching satellites";
+    else st = g.fix == 3 ? "Fix 3D" : "Fix 2D";
+
+    char lines[GPS_RECENT_LINES][GPS_LINE_MAX];
+    int cnt = gps_get_recent(lines, GPS_RECENT_LINES);
+    char nm[16] = "";
+    if (cnt > 0) {
+        strlcpy(nm, lines[cnt - 1], sizeof(nm));
+        char *c = strchr(nm, ',');
+        if (c) *c = 0;  // keep only the sentence type, e.g. $GPGGA
+    }
+    if (g.module_present) {
+        snprintf(b, n, "%s\nSat: %d  HDOP: %.1f\n%.5f  %.5f\nalt %.0f m  UTC %s\nframes ok/bad: %u/%u\n%s%s\n%s", st, g.sats, g.hdop,
+                 g.lat, g.lon, g.alt_m, g.utc, (unsigned)g.frames_ok, (unsigned)g.frames_bad, g.link,
+                 g.frames_recent ? "" : "\nConnect antenna, go outside", nm[0] ? nm : "NMEA: none");
+    } else {
+        snprintf(b, n, "%s\nModule not responding\n%s\nor enable simulation\n%s", st, g.link, nm[0] ? nm : "NMEA: none");
+    }
+}
+
 void set_live_text(char *b, size_t n)
 {
     b[0] = 0;
@@ -95,6 +135,8 @@ void set_live_text(char *b, size_t n)
     case P_MAPDL: fmt_mapdl(b, n); break;
     case P_LOCATION: fmt_location(b, n); break;
     case P_SYSTEM: fmt_system(b, n); break;
+    case P_CALENDAR: fmt_calendar(b, n); break;
+    case P_GPS: fmt_gps(b, n); break;
     default: break;
     }
 }
@@ -110,13 +152,15 @@ lv_obj_t *set_add_live(uint32_t col)
 // ---------- pages ----------
 static void build_main(void)
 {
+    row_text("Info", ">", NAV(P_SYSTEM, 0));
     row_text("Display", ">", NAV(P_DISPLAY, 0));
     row_text("Screensaver", ">", NAV(P_SAVER, 0));
     row_text("Clock & time", ">", NAV(P_CLOCK, 0));
     row_text("Wi-Fi", ">", NAV(P_WIFI, 0));
     row_text("Flights & map", ">", NAV(P_FLIGHTS, 0));
     row_text("Location", ">", NAV(P_LOCATION, 0));
-    row_text("System", ">", NAV(P_SYSTEM, 0));
+    row_text("GPS", ">", NAV(P_GPS, 0));
+    row_text("Calendar", ">", NAV(P_CALENDAR, 0));
 }
 
 static void build_display(void)
@@ -133,6 +177,16 @@ static void build_display(void)
         snprintf(b, sizeof(b), "%02d:00", u.night_end_h);
         row_text("Night ends", b, A_NIGHT_END);
         row_slider("Night brightness", SL_NIGHT_BRIGHT, 1, 100, u.night_bright);
+        row_switch("No requests (SIM)", SW_NIGHT_SIM, u.night_sim);
+        row_switch("Hide home time", SW_NIGHT_HOME, u.night_hide_home);
+        row_switch("Hide saver clock", SW_NIGHT_SAVCLK, u.night_hide_saver_clock);
+        row_switch("Hide saver labels", SW_NIGHT_RTEXT, u.night_hide_radar_text);
+    }
+    row_switch("Pixel cleaning", SW_PCLEAN, u.pclean_on);
+    if (u.pclean_on) {
+        snprintf(b, sizeof(b), "%02d:00", u.pclean_h);
+        row_text("Cleaning starts", b, A_PCLEAN_H);
+        row_slider("Cleaning length", SL_PCLEAN_MIN, PCLEAN_MIN_MIN, PCLEAN_MIN_MAX, u.pclean_min);
     }
     row_text("Rotation", ROT_NAME[s.rotation > 4 ? 0 : s.rotation], A_ROT);
     if (s.rotation == 4) row_info("Auto rotation is calibrated in the web panel (Display tab)", UI_COL_MUTED);
@@ -189,6 +243,13 @@ static void build_clock(void)
     row_text("Clock style", u.clock_style ? "Analog" : "Digital", A_STYLE);
     row_switch("Show seconds", SW_SECONDS, u.show_seconds);
     row_switch("Time on home screen", SW_HOMECLK, u.home_clock);
+    row_switch("Open Clock by tapping the time", SW_CLOCK_TAP, u.clock_tap);
+    if (u.clock_tap) {
+        const bool tappable = u.home_clock && !u.night_hide_home;
+        row_info(tappable ? "The Clock tile is then hidden from the menu."
+                          : "The Clock tile stays while the time is hidden (switch off, or hidden at night).",
+                 UI_COL_MUTED);
+    }
 }
 
 static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
@@ -197,6 +258,8 @@ static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
     row_slider("Radar radius", SL_RADIUS, 5, 250, s->radius_nm);
     row_slider("Update every", SL_REFRESH, 5, 120, s->refresh_s);
     row_slider("Max aircraft", SL_MAXAC, 5, FLIGHTS_MAX, f->max_aircraft);
+    row_text("Data source", flights_source_name(f->source), A_FEED);
+    row_switch("Only this source", SW_FEED_STRICT, f->source_strict);
     row_text("Altitude", ALT_NAME[f->unit_alt > 2 ? 0 : f->unit_alt], A_UNIT_ALT);
     row_text("Speed", SPD_NAME[f->unit_spd > 2 ? 0 : f->unit_spd], A_UNIT_SPD);
     row_text("Distance", DIST_NAME[f->unit_dist > 2 ? 0 : f->unit_dist], A_UNIT_DIST);
@@ -227,6 +290,7 @@ static void build_flights_map(const settings_t *s, const flight_cfg_t *f)
     row_slider("Weather opacity", SL_WXOP, 20, 100, f->wx_opacity < 20 ? 60 : f->wx_opacity);
     row_switch("Animate weather", SW_WXANIM, f->wx_anim);
     row_switch("Demo data", SW_DEMO, s->flights_demo);
+    row_slider("Demo aircraft", SL_DEMOCNT, FLIGHT_DEMO_MIN, FLIGHT_DEMO_MAX, f->demo_count);
 }
 
 static void build_flights(void)
@@ -266,6 +330,15 @@ static void build_location(void)
     row_info("Set the coordinates in the web panel (Location tab)", UI_COL_MUTED);
 }
 
+static void build_gps(void)
+{
+    gps_status_t g;
+    gps_get_status(&g);
+    row_back();
+    set_add_live(UI_COL_TEXT);
+    row_switch("Simulation", SW_GPS_SIM, g.sim);
+}
+
 static void build_system(void)
 {
     wifi_status_t w;
@@ -293,6 +366,27 @@ static void build_confirm(void)
     row_text("Cancel", "", A_BACK);
 }
 
+static void build_calendar(void)
+{
+    cal_cfg_t c;
+    calfeed_get(&c);
+    row_back();
+    set_add_live(UI_COL_TEXT);
+    row_switch("Calendar sync", SW_CAL_ENABLE, c.enabled);
+    row_switch("Wake screen on notification", SW_CAL_WAKE, c.wake_screen);
+    row_slider("Minutes before", SL_CAL_LEAD, 1, 60, c.lead_min);
+    row_slider("Refresh every", SL_CAL_REFRESH, 2, 60, c.refresh_min);
+    row_info("Set the links in the web panel (Network, Calendar notifications).", UI_COL_MUTED);
+    row_text("Delete calendar data", ">", NAV(P_CAL_CONFIRM, 0));
+}
+
+static void build_cal_confirm(void)
+{
+    row_info("Disable calendar sync and delete the saved links and all calendar data?", UI_COL_TEXT);
+    row_text("Delete", "", A_CAL_WIPE);
+    row_text("Cancel", "", A_BACK);
+}
+
 typedef struct {
     const char *title;
     void (*build)(void);
@@ -302,9 +396,10 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_MAIN] = {"Settings", build_main},       [P_DISPLAY] = {"Display", build_display},      [P_CLOCK] = {"Clock", build_clock},
     [P_WIFI] = {"Wi-Fi", set_page_wifi},       [P_SCAN] = {"Networks", set_page_scan},        [P_PASS] = {"Password", set_page_pass},
     [P_NET] = {"Network", set_page_net},       [P_CONNECT] = {"Wi-Fi", set_page_connect},     [P_FLIGHTS] = {"Flights", build_flights},
-    [P_MAPDL] = {"Map", build_mapdl},          [P_LOCATION] = {"Location", build_location},   [P_SYSTEM] = {"System", build_system},
+    [P_MAPDL] = {"Map", build_mapdl},          [P_LOCATION] = {"Location", build_location},   [P_SYSTEM] = {"Info", build_system},
     [P_CONFIRM] = {"Restart", build_confirm},  [P_FIT] = {"Screen fit", build_fit},           [P_MAPLOOK] = {"Map look", build_maplook},
-    [P_SAVER] = {"Screensaver", build_saver},
+    [P_SAVER] = {"Screensaver", build_saver},  [P_CALENDAR] = {"Calendar", build_calendar},   [P_CAL_CONFIRM] = {"Delete", build_cal_confirm},
+    [P_GPS] = {"GPS", build_gps},
 };
 
 void set_build(page_t p)

@@ -5,6 +5,8 @@
 #include <string.h>
 #include "settings_internal.h"
 #include "alarm.h"
+#include "calfeed.h"
+#include "gps.h"
 #include "maptiles.h"
 #include "sound.h"
 #include "esp_system.h"
@@ -83,7 +85,8 @@ static void slider_text(int id, int v, char *b, size_t n)
     switch (id) {
     case SL_SWEEP_S: case SL_REFRESH: snprintf(b, n, "%d s", v); break;
     case SL_RADIUS: snprintf(b, n, "%d nm", v); break;
-    case SL_MAXAC: snprintf(b, n, "%d", v); break;
+    case SL_MAXAC: case SL_DEMOCNT: snprintf(b, n, "%d", v); break;
+    case SL_PCLEAN_MIN: case SL_CAL_LEAD: case SL_CAL_REFRESH: snprintf(b, n, "%d min", v); break;
     case SL_FIT: snprintf(b, n, "%d px", v); break;
     case SL_FITX: case SL_FITY: snprintf(b, n, "%+d px", v - FIT_SHIFT_MID); break;
     default: snprintf(b, n, "%d%%", v); break;
@@ -106,10 +109,19 @@ static void slider_commit(int id, int v)
     else if (id == SL_SAVER_DETAIL) { ui_cfg_t u = set_cu(); u.saver_detail = (uint8_t)(v / 10 * 10); put_u(&u); }
     else if (id == SL_VOLUME) { ui_cfg_t u = set_cu(); u.volume = v; put_u(&u); }
     else if (id == SL_NIGHT_BRIGHT) { ui_cfg_t u = set_cu(); u.night_bright = v; put_u(&u); launcher_refresh_brightness(); }
+    else if (id == SL_PCLEAN_MIN) { ui_cfg_t u = set_cu(); u.pclean_min = v; put_u(&u); }
+    else if (id == SL_CAL_LEAD || id == SL_CAL_REFRESH) {
+        cal_cfg_t c;
+        calfeed_get(&c);
+        if (id == SL_CAL_LEAD) c.lead_min = (uint8_t)v;
+        else c.refresh_min = (uint8_t)v;
+        calfeed_set(&c);  // sanitizes and saves through its deferred worker
+    }
     else if (id == SL_SWEEP_S) { flight_cfg_t f = set_cf(); f.sweep_s = v; put_f(&f); }
     else if (id == SL_RADIUS) { settings_t s = set_cs(); s.radius_nm = v; put_s(&s); }
     else if (id == SL_REFRESH) { settings_t s = set_cs(); s.refresh_s = v; put_s(&s); }
     else if (id == SL_MAXAC) { flight_cfg_t f = set_cf(); f.max_aircraft = v; put_f(&f); }
+    else if (id == SL_DEMOCNT) { flight_cfg_t f = set_cf(); f.demo_count = v; put_f(&f); }
     else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); f.wx_opacity = v; put_f(&f); }
     else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); f.map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
     else if (id == SL_LINEBRIGHT) { flight_cfg_t f = set_cf(); f.line_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
@@ -138,8 +150,18 @@ void set_switch_cb(lv_event_t *e)
     lv_obj_t *sw = lv_event_get_target_obj(e);
     int id = (int)(intptr_t)lv_event_get_user_data(e);
     int on = lv_obj_has_state(sw, LV_STATE_CHECKED) ? 1 : 0;
+    if (id == SW_GPS_SIM) { gps_set_sim(on != 0); return; }
     if (id == SW_DEMO) { settings_t s = set_cs(); s.flights_demo = on; put_s(&s); flights_refresh_now(); return; }
+    if (id == SW_CAL_ENABLE || id == SW_CAL_WAKE) {
+        cal_cfg_t c;
+        calfeed_get(&c);
+        if (id == SW_CAL_ENABLE) c.enabled = (uint8_t)on;
+        else c.wake_screen = (uint8_t)on;
+        calfeed_set(&c);
+        return;
+    }
     if (id == SW_WX) { flight_cfg_t f = set_cf(); f.wx_mode = on; put_f(&f); return; }
+    if (id == SW_FEED_STRICT) { flight_cfg_t f = set_cf(); f.source_strict = on; put_f(&f); return; }
     if (id == SW_WXANIM) { flight_cfg_t f = set_cf(); f.wx_anim = on; put_f(&f); return; }
     if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); return; }
     if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
@@ -170,7 +192,14 @@ void set_switch_cb(lv_event_t *e)
     else if (id == SW_24H) u.clock_24h = on;
     else if (id == SW_SECONDS) u.show_seconds = on;
     else if (id == SW_HOMECLK) u.home_clock = on;
+    else if (id == SW_NIGHT_HOME) u.night_hide_home = on;
+    else if (id == SW_NIGHT_SAVCLK) u.night_hide_saver_clock = on;
+    else if (id == SW_NIGHT_RTEXT) u.night_hide_radar_text = on;
+    else if (id == SW_PCLEAN) u.pclean_on = on;
+    else if (id == SW_NIGHT_SIM) u.night_sim = on;
+    else if (id == SW_CLOCK_TAP) u.clock_tap = on;
     put_u(&u);
+    if (id == SW_CLOCK_TAP) set_rebuild_async();  // shows or hides the hint row
     if (id == SW_NIGHT) launcher_refresh_brightness();
 }
 
@@ -195,6 +224,7 @@ static bool act_device(int id)
     case A_SAVER_CLK: u.saver_clock_size = (u.saver_clock_size + 1) % 4; put_u(&u); return true;
     case A_NIGHT_START: u.night_start_h = (u.night_start_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
     case A_NIGHT_END: u.night_end_h = (u.night_end_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
+    case A_PCLEAN_H: u.pclean_h = (u.pclean_h + 1) % 24; put_u(&u); return true;
     case A_TZ: u.tz = (u.tz + 1) % settings_tz_count(); put_u(&u); return true;
     case A_STYLE: u.clock_style = !u.clock_style; put_u(&u); return true;
     default: return false;
@@ -214,6 +244,9 @@ static bool act_flights(int id)
     flight_cfg_t f = set_cf();
     switch (id) {
     case A_UNIT_ALT: f.unit_alt = (f.unit_alt + 1) % 3; break;
+    case A_FEED:  // the custom feed needs a URL, which only the web panel can enter: skipped without one
+        do f.source = (uint8_t)((f.source + 1) % SRC_COUNT); while (f.source == SRC_CUSTOM && !f.custom_url[0]);
+        break;
     case A_UNIT_SPD: f.unit_spd = (f.unit_spd + 1) % 3; break;
     case A_UNIT_DIST: f.unit_dist = (f.unit_dist + 1) % 3; break;
     case A_SWEEP_STYLE: f.sweep_style = (f.sweep_style + 1) % (SWEEP_LONG + 1); break;
@@ -253,8 +286,9 @@ void set_do_action(int id)
     switch (id) {
     case A_BACK: set_pop(); return;
     case A_MAPDL: { int total = 0; maptiles_prefetch_here(&total); set_push(P_MAPDL); return; }
-    case A_RESTART: settings_flush(); alarm_flush(); esp_restart(); return;
+    case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); return;
     case A_SOUND: sound_play_womp(); return;
+    case A_CAL_WIPE: calfeed_wipe(); set_pop(); return;  // back to the Calendar page, rebuilt with the cleared state
     default: break;
     }
     if (act_device(id) || act_flights(id)) set_rebuild_async();

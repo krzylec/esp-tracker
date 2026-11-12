@@ -16,6 +16,8 @@
 #include "timesync.h"
 #include "ha.h"
 #include "alarm.h"
+#include "calfeed.h"
+#include "notify.h"
 #include "weather.h"
 #include "pcmon.h"
 #include "freertos/FreeRTOS.h"
@@ -405,6 +407,7 @@ static esp_err_t flights_get_h(httpd_req_t *req)
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", f.ok);
     cJSON_AddBoolToObject(o, "demo", f.demo);
+    cJSON_AddNumberToObject(o, "demo_reason", f.demo_reason);  // FLIGHT_DEMO_*: 1 = setting, 2 = no Wi-Fi, 3 = night
     cJSON_AddStringToObject(o, "status", f.status);
     cJSON_AddNumberToObject(o, "age_ms", f.age_ms == UINT32_MAX ? -1 : (double)f.age_ms);
     cJSON_AddNumberToObject(o, "total", f.total);
@@ -412,6 +415,9 @@ static esp_err_t flights_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "lat", f.center_lat);
     cJSON_AddNumberToObject(o, "lon", f.center_lon);
     cJSON_AddBoolToObject(o, "alert", f.alert);
+    cJSON_AddBoolToObject(o, "sim", f.sim);
+    cJSON_AddNumberToObject(o, "sim_age_s", f.sim_age_s);
+    cJSON_AddNumberToObject(o, "requests", flights_request_count());  // aircraft feed requests since boot
     {   // statistics for the Dashboard (also shown on the radar's long-press overlay)
         flight_cfg_t fc;
         flights_cfg_get(&fc);
@@ -420,7 +426,7 @@ static esp_err_t flights_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "shown", f.count);
         cJSON_AddNumberToObject(o, "max_aircraft", fc.max_aircraft);
         cJSON_AddNumberToObject(o, "refresh_s", st.refresh_s);
-        cJSON_AddStringToObject(o, "source", fc.source == SRC_AIRPLANES_LIVE ? "airplanes.live" : fc.source == SRC_CUSTOM ? "custom" : "adsb.lol");
+        cJSON_AddStringToObject(o, "source", flights_source_name(flights_source_in_use()));  // may be the fallback feed
         cJSON_AddNumberToObject(o, "wx_frames", weather_frame_count());
         cJSON_AddNumberToObject(o, "wx_time", weather_frame_count() > 0 ? (double)weather_frame_time(weather_frame_count() - 1) : 0);
         cJSON_AddBoolToObject(o, "wx_on", fc.wx_mode != 0);
@@ -478,6 +484,8 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "sweep_s", c->sweep_s);
     cJSON_AddNumberToObject(o, "alert_nm", c->alert_nm);
     cJSON_AddNumberToObject(o, "source", c->source);
+    cJSON_AddNumberToObject(o, "source_strict", c->source_strict);
+    cJSON_AddNumberToObject(o, "demo_count", c->demo_count);
     cJSON_AddStringToObject(o, "custom_url", c->custom_url);
     cJSON_AddNumberToObject(o, "map_mode", c->map_mode);
     cJSON_AddStringToObject(o, "map_url", c->map_url);
@@ -538,6 +546,8 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "sweep_s", c.sweep_s);
     FNUM(j, "alert_nm", c.alert_nm);
     FNUM(j, "source", c.source);
+    FNUM(j, "source_strict", c.source_strict);
+    FNUM(j, "demo_count", c.demo_count);
     FSTR(j, "custom_url", c.custom_url);
     FNUM(j, "map_mode", c.map_mode);
     FSTR(j, "map_url", c.map_url);
@@ -780,6 +790,14 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "volume", u.volume);
     cJSON_AddNumberToObject(o, "saver_items", u.saver_items);
     cJSON_AddNumberToObject(o, "saver_detail", u.saver_detail);
+    cJSON_AddNumberToObject(o, "night_hide_home", u.night_hide_home);
+    cJSON_AddNumberToObject(o, "night_hide_saver_clock", u.night_hide_saver_clock);
+    cJSON_AddNumberToObject(o, "night_hide_radar_text", u.night_hide_radar_text);
+    cJSON_AddNumberToObject(o, "pclean_on", u.pclean_on);
+    cJSON_AddNumberToObject(o, "pclean_h", u.pclean_h);
+    cJSON_AddNumberToObject(o, "pclean_min", u.pclean_min);
+    cJSON_AddNumberToObject(o, "night_sim", u.night_sim);
+    cJSON_AddNumberToObject(o, "clock_tap", u.clock_tap);
     cJSON *tz = cJSON_AddArrayToObject(o, "tz_names");
     for (int i = 0; i < settings_tz_count(); i++) cJSON_AddItemToArray(tz, cJSON_CreateString(settings_tz_name(i)));
     return o;
@@ -815,6 +833,14 @@ static void ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "volume", u.volume);
     NUMI(j, "saver_items", u.saver_items);
     NUMI(j, "saver_detail", u.saver_detail);
+    NUMI(j, "night_hide_home", u.night_hide_home);
+    NUMI(j, "night_hide_saver_clock", u.night_hide_saver_clock);
+    NUMI(j, "night_hide_radar_text", u.night_hide_radar_text);
+    NUMI(j, "pclean_on", u.pclean_on);
+    NUMI(j, "pclean_h", u.pclean_h);
+    NUMI(j, "pclean_min", u.pclean_min);
+    NUMI(j, "night_sim", u.night_sim);
+    NUMI(j, "clock_tap", u.clock_tap);
     *up = u;
 }
 
@@ -888,7 +914,7 @@ static esp_err_t password_post_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
-static void restart_cb(void *arg) { settings_flush(); alarm_flush(); esp_restart(); }
+static void restart_cb(void *arg) { settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); }
 
 static esp_err_t ota_fail(httpd_req_t *req, esp_ota_handle_t h, char *buf, httpd_err_code_t code, const char *msg)
 {
@@ -1149,6 +1175,157 @@ static esp_err_t alarms_post_h(httpd_req_t *req)
     return send_json(req, alarms_to_json());
 }
 
+// ---------- calendar notifications. The iCal addresses are secrets: they are never returned, only url_set + scheme/host hint. ----------
+static void cal_url_hint(const char *url, char *out, size_t n)
+{
+    out[0] = 0;
+    const char *host = strstr(url, "://");
+    if (!host) return;
+    host += 3;
+    size_t len = strcspn(host, "/?#");
+    snprintf(out, n, "%.*s%.*s/...", (int)(host - url), url, (int)len, host);
+}
+
+static cJSON *cal_to_json(bool with_status)
+{
+    cal_cfg_t c;
+    calfeed_get(&c);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "enabled", c.enabled);
+    cJSON_AddBoolToObject(o, "wake_screen", c.wake_screen);
+    cJSON_AddNumberToObject(o, "lead_min", c.lead_min);
+    cJSON_AddNumberToObject(o, "refresh_min", c.refresh_min);
+    cJSON_AddBoolToObject(o, "quiet_on", c.quiet_on);
+    cJSON_AddNumberToObject(o, "quiet_from", c.quiet_from);
+    cJSON_AddNumberToObject(o, "quiet_to", c.quiet_to);
+    cJSON_AddNumberToObject(o, "sources", CAL_SRC_COUNT);
+    if (with_status) {
+        cJSON *u = cJSON_AddArrayToObject(o, "urls");
+        for (int i = 0; i < CAL_SRC_COUNT; i++) {
+            char hint[96];
+            cal_url_hint(c.url[i], hint, sizeof(hint));
+            cJSON *s = cJSON_CreateObject();
+            cJSON_AddBoolToObject(s, "url_set", c.url[i][0] != 0);
+            cJSON_AddStringToObject(s, "url_hint", hint);
+            cJSON_AddItemToArray(u, s);
+        }
+        calfeed_status_t st;
+        calfeed_status(&st);
+        cJSON *sj = cJSON_AddObjectToObject(o, "status");
+        cJSON_AddBoolToObject(sj, "enabled", st.enabled);
+        cJSON_AddNumberToObject(sj, "sources_ok", st.sources_ok);
+        cJSON_AddNumberToObject(sj, "sources_err", st.sources_err);
+        cJSON_AddNumberToObject(sj, "events", st.events);
+        cJSON_AddNumberToObject(sj, "last_sync", (double)st.last_sync);
+        cJSON_AddStringToObject(sj, "last_error", st.last_error);
+    }
+    return o;
+}
+
+// Absent URL keeps the stored one, a non-empty string replaces it, clear_url_N empties it.
+static void cal_apply_json(cJSON *j)
+{
+    cal_cfg_t c;
+    calfeed_get(&c);
+    cJSON *v;
+    if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "enabled"))) c.enabled = cJSON_IsTrue(v);
+    if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "wake_screen"))) c.wake_screen = cJSON_IsTrue(v);
+    if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "quiet_on"))) c.quiet_on = cJSON_IsTrue(v);
+    NUMI(j, "lead_min", c.lead_min);
+    NUMI(j, "refresh_min", c.refresh_min);
+    NUMI(j, "quiet_from", c.quiet_from);
+    NUMI(j, "quiet_to", c.quiet_to);
+    for (int i = 0; i < CAL_SRC_COUNT; i++) {
+        char k[16];
+        snprintf(k, sizeof(k), "clear_url_%d", i + 1);
+        if (cJSON_IsTrue(cJSON_GetObjectItem(j, k))) c.url[i][0] = 0;
+        snprintf(k, sizeof(k), "url_%d", i + 1);
+        v = cJSON_GetObjectItem(j, k);
+        if (cJSON_IsString(v) && v->valuestring[0] && strlen(v->valuestring) < CAL_URL_MAX) strlcpy(c.url[i], v->valuestring, CAL_URL_MAX);
+    }
+    calfeed_set(&c);  // the component sanitizes (lead 1..60, refresh 2..60, hours 0..23)
+}
+
+static esp_err_t cal_get_h(httpd_req_t *req)
+{
+    AUTH();
+    return send_json(req, cal_to_json(true));
+}
+
+static esp_err_t cal_post_h(httpd_req_t *req)
+{
+    AUTH();
+    cJSON *j = read_json(req);
+    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    cal_apply_json(j);
+    cJSON_Delete(j);
+    return send_json(req, cal_to_json(true));
+}
+
+static esp_err_t cal_sync_post_h(httpd_req_t *req)
+{
+    AUTH();
+    calfeed_sync_now();
+    return send_json(req, cal_to_json(true));
+}
+
+#define CAL_EVENTS_MAX 24
+#define CAL_TEST_TIMEOUT_MS 25000   // two sources at up to 15 s each; this only blocks this server's task, the other server keeps serving
+
+static esp_err_t cal_events_get_h(httpd_req_t *req)
+{
+    AUTH();
+    cal_event_view_t *ev = heap_caps_malloc(CAL_EVENTS_MAX * sizeof(*ev), MALLOC_CAP_SPIRAM);   // not on the 8 KB task stack
+    if (!ev) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
+    const int n = calfeed_events(ev, CAL_EVENTS_MAX);
+    cJSON *o = cJSON_CreateObject();
+    cJSON *a = cJSON_AddArrayToObject(o, "events");
+    for (int i = 0; i < n; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "start", (double)ev[i].start);
+        cJSON_AddStringToObject(e, "title", ev[i].title);   // cJSON escapes the text
+        cJSON_AddNumberToObject(e, "src", ev[i].src);
+        cJSON_AddItemToArray(a, e);
+    }
+    heap_caps_free(ev);
+    return send_json(req, o);
+}
+
+static esp_err_t cal_test_post_h(httpd_req_t *req)
+{
+    AUTH();
+    const esp_err_t r = calfeed_test(CAL_TEST_TIMEOUT_MS);
+    if (r == ESP_ERR_INVALID_STATE) {  // IDF has no HTTPD_409 constant
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "a test is already running");
+    }
+    cJSON *o = cal_to_json(true);
+    cJSON_AddStringToObject(o, "result", r == ESP_OK ? "ok" : "error");
+    return send_json(req, o);
+}
+
+static esp_err_t cal_wipe_post_h(httpd_req_t *req)
+{
+    AUTH();
+    calfeed_wipe();
+    return send_json(req, cal_to_json(true));
+}
+
+static esp_err_t notify_post_h(httpd_req_t *req)
+{
+    AUTH();
+    cJSON *j = read_json(req);
+    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    char title[64] = "Test", text[160] = "";
+    FSTR(j, "title", title);
+    FSTR(j, "text", text);
+    cJSON_Delete(j);
+    notify_push(title, text, true);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    return send_json(req, o);
+}
+
 // ---------- PC monitor ----------
 static esp_err_t pc_get_h(httpd_req_t *req)
 {
@@ -1251,6 +1428,7 @@ static esp_err_t backup_get_h(httpd_req_t *req)
     cJSON_AddItemToObject(o, "flights", fcfg_to_json(&fc));
     cJSON_AddItemToObject(o, "menu", menu_to_json());
     cJSON_AddItemToObject(o, "alarms", alarms_to_json());
+    cJSON_AddItemToObject(o, "calendar", cal_to_json(false));  // settings only: the secret iCal addresses are never exported
     cJSON *hj = ha_to_json();  // url + favorites; the token is never part of it
     cJSON_DeleteItemFromObject(hj, "token_set");
     cJSON_DeleteItemFromObject(hj, "status");
@@ -1311,6 +1489,10 @@ static esp_err_t restore_post_h(httpd_req_t *req)
     if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "alarms"))) {
         alarms_apply_json(part);
         cJSON_AddItemToArray(applied, cJSON_CreateString("alarms"));
+    }
+    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "calendar"))) {
+        cal_apply_json(part);  // no url_N in a backup, so the stored addresses stay
+        cJSON_AddItemToArray(applied, cJSON_CreateString("calendar"));
     }
     if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "ha"))) {
         if (ha_apply_body(part, true)) cJSON_AddItemToArray(applied, cJSON_CreateString("home assistant"));  // keeps the stored token
@@ -1430,6 +1612,13 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/menu", .method = HTTP_POST, .handler = menu_post_h},
     {.uri = "/api/alarms", .method = HTTP_GET, .handler = alarms_get_h},
     {.uri = "/api/alarms", .method = HTTP_POST, .handler = alarms_post_h},
+    {.uri = "/api/cal", .method = HTTP_GET, .handler = cal_get_h},
+    {.uri = "/api/cal", .method = HTTP_POST, .handler = cal_post_h},
+    {.uri = "/api/cal/sync", .method = HTTP_POST, .handler = cal_sync_post_h},
+    {.uri = "/api/cal/events", .method = HTTP_GET, .handler = cal_events_get_h},
+    {.uri = "/api/cal/test", .method = HTTP_POST, .handler = cal_test_post_h},
+    {.uri = "/api/cal/wipe", .method = HTTP_POST, .handler = cal_wipe_post_h},
+    {.uri = "/api/notify", .method = HTTP_POST, .handler = notify_post_h},
     {.uri = "/api/pc", .method = HTTP_GET, .handler = pc_get_h},
     {.uri = "/api/diag", .method = HTTP_GET, .handler = diag_get_h},
     {.uri = "/api/backup", .method = HTTP_GET, .handler = backup_get_h},

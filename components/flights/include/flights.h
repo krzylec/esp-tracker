@@ -25,6 +25,7 @@ typedef struct {
 } flight_off_t;
 
 #define FLIGHT_TRAIL_DEF 5  // default trail length (points)
+#define FLIGHT_BLEND_S 4.0f  // the first real data after a night simulation takes over this smoothly
 
 typedef struct {
     char hex[8];
@@ -43,6 +44,7 @@ typedef struct {
     float brg;           // bearing from the radar center, degrees (0 = north)
     uint8_t flags;       // FLIGHT_F_*
     uint8_t trail_n;     // valid entries in trail
+    float blend_e, blend_n;  // nm; the shown position starts this far off (where the simulation had it) and settles within FLIGHT_BLEND_S
     flight_off_t trail[FLIGHT_TRAIL_MAX];  // previous positions, oldest first
 } aircraft_t;
 
@@ -52,7 +54,7 @@ enum { UNIT_SPD_KT = 0, UNIT_SPD_KMH = 1, UNIT_SPD_MPH = 2 };
 enum { UNIT_DIST_NM = 0, UNIT_DIST_KM = 1, UNIT_DIST_MI = 2 };
 enum { LABEL_NONE = 0, LABEL_CALLSIGN = 1, LABEL_TYPE = 2, LABEL_ALT = 3, LABEL_CALLSIGN_ALT = 4 };
 enum { COLOR_ALT = 0, COLOR_SPEED = 1, COLOR_SINGLE = 2 };
-enum { SRC_ADSBLOL = 0, SRC_AIRPLANES_LIVE = 1, SRC_CUSTOM = 2 };
+enum { SRC_ADSBLOL = 0, SRC_AIRPLANES_LIVE = 1, SRC_CUSTOM = 2, SRC_ADSBFI = 3, SRC_COUNT };  // stored values: append only
 enum { MAP_OFF = 0, MAP_ON_WAKE = 1, MAP_ALWAYS = 2 };
 enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABELRANK_HIGHEST = 3 };
 enum { MAPSTYLE_ESRI_DARK = 0, MAPSTYLE_ESRI_LIGHT = 1, MAPSTYLE_OSM = 2 };  // map_style: where the background tiles come from
@@ -113,7 +115,22 @@ typedef struct {
     uint16_t map_layers;     // VM_L_* mask of the awake map (default all)
     // parts of the awake radar (appended later; older blobs get all of them, the sweep bit from `sweep`)
     uint8_t radar_items;     // RADAR_I_* mask (settings.h); `sweep` above mirrors its sweep bit for older firmware
+    // artificial traffic (appended later; older blobs get the default)
+    uint8_t demo_count;      // number of artificial aircraft, FLIGHT_DEMO_MIN..FLIGHT_DEMO_MAX (default FLIGHT_DEMO_DEF)
+    // feed fallback (appended later; 0 in older blobs = the default: switch)
+    uint8_t source_strict;   // 1 = only `source`; 0 = another public feed takes over while `source` keeps failing
 } flight_cfg_t;
+
+// Why the radar shows artificial traffic (flights_snapshot_t.demo_reason).
+enum {
+    FLIGHT_DEMO_OFF = 0,  // real data
+    FLIGHT_DEMO_SETTING,  // the user switched the demo on
+    FLIGHT_DEMO_NO_WIFI,  // by itself: no network
+    FLIGHT_DEMO_NIGHT,    // by itself: a night without requests, after the simulation from the last real data ran out
+};
+#define FLIGHT_DEMO_MIN 1
+#define FLIGHT_DEMO_MAX 50
+#define FLIGHT_DEMO_DEF 16
 
 typedef struct {
     aircraft_t list[FLIGHTS_MAX];  // sorted by distance, nearest first
@@ -121,18 +138,27 @@ typedef struct {
     int total;                     // aircraft received before filtering / truncation
     double center_lat, center_lon;
     int radius_nm;
-    bool demo;
+    bool demo;                     // artificial traffic (demo_reason says why)
+    uint8_t demo_reason;           // FLIGHT_DEMO_*
     bool ok;                       // last update succeeded
     char status[48];
     uint32_t age_ms;               // time since last successful update, UINT32_MAX if never
     bool alert;                    // an aircraft is inside the alert distance
     char alert_hex[8];
+    bool sim;                      // night simulation: positions are computed from old data, nothing was requested
+    uint16_t sim_age_s;            // seconds of simulated flight since the last real data (sim only)
 } flights_snapshot_t;
 
 /** Loads the configuration and starts the background fetch task (live API or demo data per settings). */
 esp_err_t flights_start(void);
 /** Copies the latest data. The snapshot is large (~17 KB): allocate it in PSRAM, never on a stack or in internal .bss. */
 void flights_get(flights_snapshot_t *out);
+/** Display name of feed SRC_* ("adsb.lol", "custom", ...); "?" when out of range. */
+const char *flights_source_name(int src);
+/** The feed (SRC_*) the last request went to: the configured one, or the one that took over while it fails. */
+int flights_source_in_use(void);
+/** Number of aircraft feed requests started since boot (to see that nothing is requested during the night simulation). */
+uint32_t flights_request_count(void);
 /** Requests an immediate refresh (e.g. after a settings change). */
 void flights_refresh_now(void);
 /** Radius the radar currently shows, 0 when it is closed. Above 250 nm (the reach of the feeds) the whole view is sampled

@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <time.h>
 #include "esp_err.h"
+#include "settings.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,8 @@ esp_err_t timesync_start(void);
 bool timesync_get(struct tm *out);
 /** True when night mode is on and the local time is inside the configured night hours. */
 bool timesync_is_night(void);
+/** The same for a configuration the caller already holds (saves the copy under the settings lock). */
+bool timesync_is_night_cfg(const ui_cfg_t *u);
 
 #ifdef __cplusplus
 }

@@ -177,7 +177,7 @@ int flights_wide_cycle(double clat, double clon, int view_nm, const flight_cfg_t
     pool_expire(now, ttl);
 
     const int m = pool_snapshot(buf, now);
-    flights_publish(buf, m, s_clat, s_clon, view_nm, false);
+    flights_publish(buf, m, s_clat, s_clon, view_nm, FLIGHT_DEMO_OFF);
     heap_caps_free(buf);
     if (n >= 0) flights_set_status(true, "Live: %d aircraft, area %d/%d", m, k + 1, npts);
     ESP_LOGD(TAG, "wide: point %d/%d got %d, pool %d, in view %d", k + 1, npts, n, s_pool_n, m);

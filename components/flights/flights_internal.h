@@ -16,8 +16,34 @@ void flights_rel_pos(double clat, double clon, double lat, double lon, float *di
 void flights_dest_point(double lat, double lon, double brg_deg, double dist_nm, double *out_lat, double *out_lon);
 
 /** Filters, selects (nearest, or spread over the view from 100 nm on) and publishes `n` aircraft (dist/brg relative to the
- *  center) as the new snapshot. Reorders and modifies `all`. */
-void flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, bool demo);
+ *  center) as the new snapshot. Reorders and modifies `all`. `demo_reason`: FLIGHT_DEMO_* (FLIGHT_DEMO_OFF = real data). */
+void flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason);
+
+#define FLIGHTS_MOVE_MIN_KN 20.0f  // slower aircraft are not moved by dead reckoning (taxiing, hovering)
+
+// demo.c
+/** Moves the artificial traffic (`count` aircraft around the center) on to now and publishes it. `reason`: FLIGHT_DEMO_*. */
+void flights_demo_step(double clat, double clon, int radius, int count, uint8_t reason);
+
+#define FLIGHTS_SIM_MAX_S 1800  // a night simulation lasts at most this long after the last real data
+#define FLIGHTS_SIM_STEP_MIN_S 5
+#define FLIGHTS_SIM_STEP_MAX_S 30  // the radar dead-reckons at most this long between two lists (flights_extrapolate)
+
+/** Like flights_publish, for a simulated list: marks the snapshot `sim` (`sim_age_s` seconds after the last real data). */
+void flights_publish_sim(aircraft_t *all, int n, double clat, double clon, int radius, int sim_age_s);
+
+// sim.c
+/** Remembers the last real reply (unfiltered) as the base of a later simulation. */
+void flights_sim_save(const aircraft_t *all, int n, double clat, double clon, int radius);
+/** True when there is a real reply to simulate from (an empty reply counts). */
+bool flights_sim_has_base(void);
+/** True when the base is older than FLIGHTS_SIM_MAX_S: nothing is simulated from it any more. */
+bool flights_sim_over(void);
+/** Forgets the base and frees its memory (the option was switched off). */
+void flights_sim_release(void);
+/** Publishes the base advanced to now (nothing once flights_sim_over()). `step_s` is the wanted pace (the refresh interval, clamped to
+ *  FLIGHTS_SIM_STEP_MIN_S..FLIGHTS_SIM_STEP_MAX_S). Returns the seconds to wait for the next step. */
+int flights_sim_step(int step_s);
 
 /** Fetches the aircraft within `fetch_nm` of the point (plat, plon) from the configured source and parses them into `out` (at most
  *  `max`), with dist/brg relative to the view center (clat, clon); aircraft farther than ~1.5 x `view_nm` are dropped.
