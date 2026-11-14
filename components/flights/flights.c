@@ -86,6 +86,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->line_bright = 100;
     c->line_width = 2;
     c->map_layers = VM_L_ALL;
+    c->saver_map_layers = VM_L_ALL;
     c->radar_items = RADAR_I_ALL & ~RADAR_I_TRAILS;  // trails are off until switched on
     c->saver_airports = 1;
     c->map_style = MAPSTYLE_ESRI_DARK;
@@ -136,7 +137,8 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->line_bright < 20 || c->line_bright > 200) c->line_bright = 100;
     if (c->line_width < 1 || c->line_width > 3) c->line_width = 2;
     c->map_layers &= VM_L_ALL;
-    c->radar_items &= RADAR_I_ALL;
+    c->saver_map_layers &= VM_L_ALL;
+    c->radar_items &=RADAR_I_ALL;
     c->sweep = (c->radar_items & RADAR_I_SWEEP) != 0;  // legacy mirror
     if (c->map_kind > MAPK_VECTOR) c->map_kind = MAPK_STREETS;
     c->map_saver = !!c->map_saver;
@@ -162,8 +164,8 @@ static void cfg_load(void)
     size_t len = 0;
     // blob layout history: v1 ended before map_mode, then map_mode+map_url were appended, then sweep_style, then map_kind+map_saver, then wx_mode+wx_opacity+wx_anim, then saver_airports + saver_cities (blobs of 264 bytes or less keep the pre-filled defaults airports on / cities off), then map_style (blobs shorter than offsetof(map_style)+1 keep the default Esri dark gray: tmp is pre-filled), then theme + line_bright + line_width + map_layers (shorter blobs keep the pre-filled defaults: nvs_get_blob writes only len bytes), then label_rank (stored in the former padding byte: defaults memset to 0, so older blobs read 0 = nearest) (a shorter blob keeps the defaults for them: tmp is pre-filled)
     // then demo_count (in the former tail padding: older blobs read 0, which cfg_sanitize turns into the default) + source_strict
-    // (276-byte blobs keep the pre-filled 0 = feed fallback on)
-    _Static_assert(sizeof(flight_cfg_t) == 278, "flight_cfg_t size changed: append fields only and extend the migration below");
+    // (276-byte blobs keep the pre-filled 0 = feed fallback on), then saver_map_layers (blobs of 278 bytes or less keep the pre-filled all layers)
+    _Static_assert(sizeof(flight_cfg_t) == 280, "flight_cfg_t size changed: append fields only and extend the migration below");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode) && len <= sizeof(tmp)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode
@@ -260,8 +262,9 @@ void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float
 {
     float b = a->brg * (float)M_PI / 180.0f;
     float e = a->dist_nm * sinf(b), n = a->dist_nm * cosf(b);
-    if (age_s > 0 && age_s < FLIGHT_BLEND_S) {  // first real data after a night simulation: settle from where the simulation had it
-        const float w = 1.0f - age_s / FLIGHT_BLEND_S;
+    const float bs = a->blend_s > 0 ? a->blend_s : FLIGHT_BLEND_S;
+    if (age_s > 0 && age_s < bs) {  // a new list: settle from where the aircraft was drawn instead of snapping to the fresh fix
+        const float w = 1.0f - age_s / bs;
         e += a->blend_e * w;
         n += a->blend_n * w;
     }
@@ -479,14 +482,16 @@ static bool select_spread(uint16_t *idx, int n, int keep, int radius, const flig
     return true;
 }
 
-// The first real data after a night simulation starts each aircraft where the simulation had it (plus the time since) and lets the
-// offset die out in flights_extrapolate, so the picture does not jump. Runs before the new list is stored, without the lock: only
-// this task replaces the list, so reading the old (simulated) one here is safe and the search stays out of the readers' way.
-#define BLEND_MAX_NM 10.0f  // farther apart, the simulated and the real aircraft are not one picture: no slide across the radar
+// Each new list starts every aircraft where the previous one had it drawn (plus the time since) and lets the offset die out in
+// flights_extrapolate, so the picture does not jump (slowly after a night simulation, quickly between live lists). Runs before the
+// new list is stored, without the lock: only this task replaces the list, so reading the old one here is safe and the search
+// stays out of the readers' way.
+#define BLEND_MAX_NM 10.0f  // farther apart, the old and the new aircraft are not one picture: no slide across the radar
 
-static void blend_from_sim(aircraft_t *all, const uint16_t *idx, int shown)
+static void blend_from_previous(aircraft_t *all, const uint16_t *idx, int shown, bool demo)
 {
-    if (!s_snap->sim) return;
+    if (demo || s_snap->demo) return;  // the demo flies exactly where its next list puts it
+    const float blend_s = s_snap->sim ? FLIGHT_BLEND_S : FLIGHT_BLEND_LIVE_S;
     const float age = (float)((esp_timer_get_time() - s_last_ok_us) / 1000000.0);
     for (int i = 0; i < shown; i++) {
         aircraft_t *a = &all[idx[i]];
@@ -497,7 +502,7 @@ static void blend_from_sim(aircraft_t *all, const uint16_t *idx, int shown)
             flights_extrapolate(old, age, &pe, &pn);
             const float b = a->brg * (float)M_PI / 180.0f;
             const float de = pe - a->dist_nm * sinf(b), dn = pn - a->dist_nm * cosf(b);
-            if (hypotf(de, dn) <= BLEND_MAX_NM) { a->blend_e = de; a->blend_n = dn; }
+            if (hypotf(de, dn) <= BLEND_MAX_NM) { a->blend_e = de; a->blend_n = dn; a->blend_s = blend_s; }
             break;
         }
     }
@@ -509,7 +514,7 @@ static int apply_filters(aircraft_t *all, int n, const flight_cfg_t *c)
     int m = 0;
     for (int i = 0; i < n; i++) {
         aircraft_t *a = &all[i];
-        a->blend_e = a->blend_n = 0;
+        a->blend_e = a->blend_n = a->blend_s = 0;
         if (c->hide_ground && a->on_ground) continue;
         if (c->hide_vehicles && a->cat[0] == 'C') continue;
         if (c->only_moving && a->gs_kn < 30) continue;
@@ -553,7 +558,7 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     const int shown = keep < FLIGHTS_MAX ? keep : FLIGHTS_MAX;
     for (int i = 0; i < shown; i++) trail_fill(&all[idx[i]], trail_len, clat, clon);  // the trigonometry stays outside the lock
 
-    if (!sim) blend_from_sim(all, idx, shown);
+    if (!sim) blend_from_previous(all, idx, shown, demo);
 
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_snap->count = shown;

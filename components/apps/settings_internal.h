@@ -32,6 +32,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_GPS_SIM, SW_CLOCK_TAP,
     A_CAL_WIPE, SW_CAL_ENABLE, SW_CAL_WAKE, SL_CAL_LEAD, SL_CAL_REFRESH,
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
+    SW_SAVLAYER0, SW_SAVLAYER_LAST = SW_SAVLAYER0 + VM_L_COUNT - 1,  // screensaver map: the same layer list
     SW_SAVER0, SW_SAVER_LAST = SW_SAVER0 + RADAR_I_COUNT - 1,  // screensaver: one switch per RADAR_I_* bit
     SW_RADAR0, SW_RADAR_LAST = SW_RADAR0 + RADAR_I_COUNT - 1,  // awake radar: the same list
 };

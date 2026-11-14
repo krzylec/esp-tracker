@@ -8,6 +8,7 @@
 #include "timesync.h"
 #include <time.h>
 #include "flights.h"
+#include "flights_icons.h"
 #include "settings.h"
 #include "maptiles.h"
 #include "vectormap.h"
@@ -97,8 +98,8 @@ static void to_screen(const aircraft_t *a, int cx, int cy, float scale, bool smo
 {
     float e, n;
     flights_extrapolate(a, smooth ? snap_age_s() : 0, &e, &n);
-    *x = cx + (int)(e * scale);
-    *y = cy - (int)(n * scale);
+    *x = cx + (int)lroundf(e * scale);  // rounding, not truncation: truncation makes the icon stick at the center and hop 2 px across it
+    *y = cy - (int)lroundf(n * scale);
 }
 
 // ---------- drawing primitives ----------
@@ -113,132 +114,6 @@ static void draw_text(lv_layer_t *layer, const char *txt, int x, int y, uint32_t
     d.opa = opa;
     lv_area_t a = {x, y, x + 130, y + 18};
     lv_draw_label(layer, &d, &a);
-}
-
-typedef enum { K_AIRLINER, K_LIGHT, K_HELI, K_VEHICLE, K_UNKNOWN } kind_t;
-
-static kind_t kind_of(const aircraft_t *a)
-{
-    if (a->cat[0] == 'A') {
-        if (a->cat[1] == '7') return K_HELI;
-        if (a->cat[1] == '1' || a->cat[1] == '2') return K_LIGHT;
-        return K_AIRLINER;  // A3..A6
-    }
-    if (a->cat[0] == 'C') return K_VEHICLE;
-    if (a->cat[0] == 'B') return K_LIGHT;  // glider, balloon, ultralight...
-    if (a->type[0]) return K_AIRLINER;
-    return K_UNKNOWN;
-}
-
-// ---------- aircraft sprites ----------
-// Each aircraft silhouette is rasterized once (2x2 supersampled) into a small 8-bit coverage mask per kind / size / heading
-// (10 degree steps) and cached; every frame a mask is just blended into the canvas in the aircraft color.
-#define SPR 40
-#define SPR_C 20
-#define HEADINGS 36
-#define SCALES 6
-static uint8_t *s_spr[5][SCALES][HEADINGS];
-
-// triangles in icon units, nose up: x0,y0,x1,y1,x2,y2
-static const float T_AIRLINER[5][6] = {
-    {0, -11, -1.9f, 7, 1.9f, 7},                       // fuselage
-    {-0.5f, -1, -10.5f, 6, -0.5f, 3.5f},               // wings
-    {0.5f, -1, 10.5f, 6, 0.5f, 3.5f},
-    {-0.5f, 5.5f, -4.8f, 10, -0.5f, 8.2f},             // tail plane
-    {0.5f, 5.5f, 4.8f, 10, 0.5f, 8.2f},
-};
-static const float T_LIGHT[5][6] = {
-    {0, -9, -1.7f, 6.5f, 1.7f, 6.5f},
-    {-0.5f, -3.5f, -9, -1.2f, -0.5f, 0.8f},
-    {0.5f, -3.5f, 9, -1.2f, 0.5f, 0.8f},
-    {-0.5f, 4.5f, -3.8f, 6.8f, -0.5f, 6.5f},
-    {0.5f, 4.5f, 3.8f, 6.8f, 0.5f, 6.5f},
-};
-static const float T_HELI[1][6] = {{-0.8f, 3, 0.8f, 3, 0, 11}};  // tail boom; body and rotor disc are circles
-static const float T_VEHICLE[2][6] = {{-3, -3, 3, -3, 3, 3}, {-3, -3, 3, 3, -3, 3}};
-static const float T_UNKNOWN[1][6] = {{0, -8, -5, 6, 5, 6}};
-
-static bool in_tri(float px, float py, const float *t)
-{
-    float d1 = (px - t[2]) * (t[1] - t[3]) - (t[0] - t[2]) * (py - t[3]);
-    float d2 = (px - t[4]) * (t[3] - t[5]) - (t[2] - t[4]) * (py - t[5]);
-    float d3 = (px - t[0]) * (t[5] - t[1]) - (t[4] - t[0]) * (py - t[1]);
-    bool neg = d1 < 0 || d2 < 0 || d3 < 0, pos = d1 > 0 || d2 > 0 || d3 > 0;
-    return !(neg && pos);
-}
-
-static float scale_of(int idx)
-{
-    static const float base[3] = {0.8f, 1.0f, 1.3f};
-    return base[idx % 3] * (idx >= 3 ? 1.2f : 1.0f);  // idx >= 3: heavy aircraft
-}
-
-static int s_spr_budget;  // new sprites that may still be rasterized in this frame (the others are drawn as dots until ready)
-
-static const uint8_t *sprite_get(kind_t kind, int scale_idx, int hb)
-{
-    uint8_t **slot = &s_spr[kind][scale_idx][hb];
-    if (*slot) return *slot;
-    if (s_spr_budget <= 0) return NULL;
-    s_spr_budget--;
-    uint8_t *m = heap_caps_calloc(SPR * SPR, 1, MALLOC_CAP_SPIRAM);
-    if (!m) return NULL;
-    const float k = scale_of(scale_idx);
-    const float h = hb * (2.0f * (float)M_PI / HEADINGS);
-    const float c = cosf(h), sn = sinf(h);
-    const float (*tris)[6];
-    int nt;
-    switch (kind) {
-    case K_AIRLINER: tris = T_AIRLINER; nt = 5; break;
-    case K_LIGHT: tris = T_LIGHT; nt = 5; break;
-    case K_HELI: tris = T_HELI; nt = 1; break;
-    case K_VEHICLE: tris = T_VEHICLE; nt = 2; break;
-    default: tris = T_UNKNOWN; nt = 1;
-    }
-    // bounding box of the silhouette in sprite pixels: rotate the triangle vertices forward (the loop below uses the inverse)
-    float bx0 = SPR, by0 = SPR, bx1 = 0, by1 = 0;
-    for (int t = 0; t < nt; t++)
-        for (int v = 0; v < 3; v++) {
-            float ix = tris[t][2 * v], iy = tris[t][2 * v + 1];
-            float fx = SPR_C + k * (ix * c - iy * sn), fy = SPR_C + k * (ix * sn + iy * c);
-            if (fx < bx0) bx0 = fx;
-            if (fx > bx1) bx1 = fx;
-            if (fy < by0) by0 = fy;
-            if (fy > by1) by1 = fy;
-        }
-    if (kind == K_HELI) {  // body and rotor disc are circles of radius up to 9.8 icon units
-        if (SPR_C - 10.0f * k < bx0) bx0 = SPR_C - 10.0f * k;
-        if (SPR_C + 10.0f * k > bx1) bx1 = SPR_C + 10.0f * k;
-        if (SPR_C - 10.0f * k < by0) by0 = SPR_C - 10.0f * k;
-        if (SPR_C + 10.0f * k > by1) by1 = SPR_C + 10.0f * k;
-    }
-    int xa = (int)floorf(bx0) - 1, xb = (int)ceilf(bx1) + 1, ya = (int)floorf(by0) - 1, yb = (int)ceilf(by1) + 1;
-    if (xa < 0) xa = 0;
-    if (ya < 0) ya = 0;
-    if (xb > SPR - 1) xb = SPR - 1;
-    if (yb > SPR - 1) yb = SPR - 1;
-    for (int y = ya; y <= yb; y++) {
-        for (int x = xa; x <= xb; x++) {
-            int acc = 0;
-            for (int j = 0; j < 4; j++) {
-                float u = (x + ((j & 1) + 0.5f) * 0.5f - SPR_C) / k;
-                float v = (y + ((j >> 1) + 0.5f) * 0.5f - SPR_C) / k;
-                float px = u * c + v * sn, py = -u * sn + v * c;  // inverse rotation into icon space
-                int val = 0;
-                for (int t = 0; t < nt; t++)
-                    if (in_tri(px, py, tris[t])) { val = 255; break; }
-                if (kind == K_HELI && val < 255) {
-                    float r = hypotf(px, py);
-                    if (r <= 4.0f) val = 255;
-                    else if (fabsf(r - 9.0f) < 0.8f) val = 120;  // rotor disc
-                }
-                acc += val;
-            }
-            m[y * SPR + x] = (uint8_t)(acc / 4);
-        }
-    }
-    *slot = m;
-    return m;
 }
 
 // ---------- radar rendering ----------
@@ -523,7 +398,7 @@ static void draw_static_layer(bool reuse_map)
     lv_layer_t layer_s;
     int mv = map_view();
     const vm_theme_t *th = vm_theme_get(s_cfg.theme);
-    vectormap_set_style(s_cfg.theme, s_cfg.map_layers, s_cfg.line_bright, s_cfg.line_width, s_sv_detail);
+    vectormap_set_style(s_cfg.theme, s_in_saver ? s_cfg.saver_map_layers : s_cfg.map_layers, s_cfg.line_bright, s_cfg.line_width, s_sv_detail);
     const bool have_pos = s_f.center_lat != 0 || s_f.center_lon != 0;
     const bool wx = wx_wanted();
     const int r = view_nm();
@@ -660,6 +535,14 @@ static void restore_rect(const rect_t *r)
         memcpy(px + y * CANVAS_SIZE + r->x1, bg + y * CANVAS_SIZE + r->x1, (r->x2 - r->x1 + 1) * 2);
 }
 
+// Bottom band of the glass (screen rows). Narrow partial flushes that reach the bottom edge glitched on the panel (picture jumping
+// around the "S" mark at rotation 270), while repainting the whole object every frame never did. The area alignment is not the cause:
+// the BSP rounder gives even start / odd end in LVGL coordinates and the window offsets are even, so the parity on the panel is the
+// same. The cause inside the panel / QSPI path is not identified, so rectangles that reach the band are widened to full screen
+// width: LVGL then flushes them as 8-row full-width strips, the very transfers of a whole-object repaint. At most 466 x 50 px
+// per frame instead of 466 x 466. The start is a multiple of 8, the strip height of a full-width flush, so the strips line up.
+#define BOTTOM_BAND_Y 416
+
 static void invalidate_rect(const rect_t *r)
 {
     if (r->x2 < r->x1 || r->y2 < r->y1) return;
@@ -669,6 +552,11 @@ static void invalidate_rect(const rect_t *r)
     int tx = lv_obj_get_style_translate_x(s_radar, 0), ty = lv_obj_get_style_translate_y(s_radar, 0);
     lv_area_t a = {ar.x1 + r->x1 + (tx < 0 ? tx : 0), ar.y1 + r->y1 + (ty < 0 ? ty : 0),
                    ar.x1 + r->x2 + (tx > 0 ? tx : 0), ar.y1 + r->y2 + (ty > 0 ? ty : 0)};
+    if (a.y2 >= BOTTOM_BAND_Y) {  // screen coordinates: the glitch follows the glass, not the (shifted) canvas
+        a.x1 = 0;
+        a.x2 = lv_display_get_horizontal_resolution(lv_obj_get_display(s_radar)) - 1;
+        if (a.y1 > BOTTOM_BAND_Y) a.y1 = BOTTOM_BAND_Y;  // identical bands are dropped by LVGL as already invalid
+    }
     lv_obj_invalidate_area(s_radar, &a);
 }
 
@@ -676,6 +564,7 @@ static void invalidate_rect(const rect_t *r)
 // Few rectangles: invalidated exactly. Many: they are merged through the 32 px tile bitmap into at most INV_MAX rectangles,
 // and if even that is too many, one bounding box is used.
 #define INV_MAX 20
+#define PERF_SECTORS 8  // sweep sectors of the PERF log (45 degrees each)
 static void invalidate_dirty(const rect_t *prev, int pn, const rect_t *cur, int cn)
 {
     rect_t wr[64];  // runs of changed wedge tiles (horizontally merged)
@@ -797,12 +686,11 @@ static void render_radar(void)
 {
     if (!s_cbuf || !s_radar || !s_bg || !s_pix || !s_dyn) return;
     int64_t t_start = esp_timer_get_time();
-    s_spr_budget = 2;
     int radius = view_nm();
     uint32_t now0 = lv_tick_get();
     uint64_t key = (uint64_t)s_cfg.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
     key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && radius > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
-    key = key * 1000003u + (uint64_t)(s_cfg.theme | (s_cfg.line_bright << 8) | (s_cfg.line_width << 16)) + ((uint64_t)s_cfg.map_layers << 24);  // look of map + radar face
+    key = key * 1000003u + (uint64_t)(s_cfg.theme | (s_cfg.line_bright << 8) | (s_cfg.line_width << 16)) + ((uint64_t)(s_in_saver ? s_cfg.saver_map_layers : s_cfg.map_layers) << 24);  // look of map + radar face
     key = key * 1000003u + items_now() + (s_in_saver ? 0x100u + ((uint64_t)s_sv_detail << 9) : 0);  // radar parts (+ saver level)
     int mv = map_view();
     if (mv) {  // the map depends on its kind and the view center (the raster basemap also on which tiles have arrived, see below)
@@ -879,7 +767,7 @@ static void render_radar(void)
     int cur_n = 0;
     // every aircraft gets its icon at every zoom; only when more than ICON_MAX are shown do the farthest ones (the list is sorted
     // by distance) fall back to plain dots, unless they carry a label / are selected / are in an alert state
-    enum { ICON_MAX = 70 };
+    enum { ICON_MAX = 70, ICON_NEW_PER_FRAME = 4 };  // new sprite masks rasterized per frame
     const bool lod = s_f.count > ICON_MAX;
     update_label_set();
 
@@ -891,6 +779,12 @@ static void render_radar(void)
         uint16_t *cbuf = (uint16_t *)s_cbuf;
         // wide views (500 nm and more) use the smallest sprite so that many icons stay readable
         const int ssz = radius >= 500 ? 1 : (s_cfg.icon_size >= 1 && s_cfg.icon_size <= 3 ? s_cfg.icon_size : 2);
+        // few aircraft in view (close zoom) get larger icons; the count uses the distance from the center, not the extrapolated position
+        int in_view = 0;
+        if (show_ac)
+            for (int i = 0; i < s_f.count; i++)
+                if (s_f.list[i].dist_nm <= radius) in_view++;
+        fi_frame_begin(ICON_NEW_PER_FRAME, ssz - 1, fi_boost_for_count(in_view));
         for (int i = s_f.count - 1; i >= 0; i--) {
             const aircraft_t *a = &s_f.list[i];
             s_vis[i] = false;
@@ -898,7 +792,7 @@ static void render_radar(void)
             float ee, nn;
             flights_extrapolate(a, s_cfg.smooth ? snap_age_s() : 0, &ee, &nn);
             if (hypotf(ee, nn) > radius * 1.04f) continue;
-            int x = cx + (int)(ee * scale), y = cy - (int)(nn * scale);
+            int x = cx + (int)lroundf(ee * scale), y = cy - (int)lroundf(nn * scale);
             s_ax[i] = (int16_t)x;
             s_ay[i] = (int16_t)y;
             s_vis[i] = true;
@@ -916,10 +810,10 @@ static void render_radar(void)
                 add_dyn(cur, &cur_n, x - 2, y - 2, x + 2, y + 2);
                 continue;
             }
-            int hb = ((int)(a->track / (360.0f / HEADINGS) + 0.5f)) % HEADINGS;
-            if (hb < 0) hb += HEADINGS;
-            int scale_idx = (ssz - 1) + ((a->cat[0] == 'A' && a->cat[1] == '5') ? 3 : 0);
-            const uint8_t *m = sprite_get(kind_of(a), scale_idx, hb);
+            int hb = ((int)(a->track / (360.0f / FI_HEADINGS) + 0.5f)) % FI_HEADINGS;
+            if (hb < 0) hb += FI_HEADINGS;
+            const bool heavy = a->cat[0] == 'A' && a->cat[1] == '5';
+            const uint8_t *m = fi_sprite_get(fi_kind_of(a), heavy, hb);
             if (!m) {  // sprite not ready yet (or no memory): a dot for now
                 draw_dot(cbuf, x, y, aircraft_color(a), opa);
                 add_dyn(cur, &cur_n, x - 2, y - 2, x + 2, y + 2);
@@ -927,13 +821,13 @@ static void render_radar(void)
             }
             uint32_t rgb = aircraft_color(a);
             uint16_t col = (uint16_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x001F));
-            int x0 = x - SPR_C, y0 = y - SPR_C;
-            for (int sy = 0; sy < SPR; sy++) {
+            int x0 = x - FI_SPR_C, y0 = y - FI_SPR_C;
+            for (int sy = 0; sy < FI_SPR; sy++) {
                 int py = y0 + sy;
                 if (py < 0 || py >= CANVAS_SIZE) continue;
                 uint16_t *row = cbuf + py * CANVAS_SIZE;
-                const uint8_t *mr = m + sy * SPR;
-                for (int sx = 0; sx < SPR; sx++) {
+                const uint8_t *mr = m + sy * FI_SPR;
+                for (int sx = 0; sx < FI_SPR; sx++) {
                     uint32_t mv = mr[sx];
                     if (!mv) continue;
                     int px = x0 + sx;
@@ -942,7 +836,7 @@ static void render_radar(void)
                     if (al) row[px] = blend565(row[px], col, al);
                 }
             }
-            add_dyn(cur, &cur_n, x - SPR_C, y - SPR_C, x + SPR_C, y + SPR_C);
+            add_dyn(cur, &cur_n, x - FI_SPR_C, y - FI_SPR_C, x + FI_SPR_C, y + FI_SPR_C);
         }
     }
 
@@ -1043,14 +937,33 @@ static void render_radar(void)
 
     static int64_t acc_us, last_log;
     static int frames;
+    // per 45-degree sweep sector (0 = north, 4 = south): frame count and render time, to see whether one direction is slower
+    static int sec_n[PERF_SECTORS], sec_max[PERF_SECTORS];
+    static int64_t sec_us[PERF_SECTORS];
+    static int full_frames, worst_us, worst_deg, cur_max;
     int64_t took = esp_timer_get_time() - t_start;
     s_render_ema_us = s_render_ema_us ? (s_render_ema_us * 7 + (int)took) / 8 : (int)took;
     s_fps_frames++;
     acc_us += took;
     frames++;
+    const int sec = (int)(sweep_deg / (360.0f / PERF_SECTORS)) % PERF_SECTORS;
+    sec_n[sec]++;
+    sec_us[sec] += took;
+    if (took > sec_max[sec]) sec_max[sec] = (int)took;
+    if (s_full || moved) full_frames++;
+    if (cur_n > cur_max) cur_max = cur_n;
+    if (took > worst_us) { worst_us = (int)took; worst_deg = (int)sweep_deg; }
     if (esp_timer_get_time() - last_log > 5000000) {
-        ESP_LOGI("radar", "PERF: %d frames in 5 s, avg render %d us (%d aircraft)", frames, (int)(acc_us / frames), s_f.count);
+        ESP_LOGI("radar", "PERF: %d frames in 5 s, avg render %d us (%d aircraft), worst %d us at %d deg, full %d, dyn rects max %d",
+                 frames, (int)(acc_us / frames), s_f.count, worst_us, worst_deg, full_frames, cur_max);
+        char b[PERF_SECTORS * 16];
+        int len = 0;
+        for (int i = 0; i < PERF_SECTORS && len < (int)sizeof(b); i++)
+            len += snprintf(b + len, sizeof(b) - len, " %d:%d/%d", i * 360 / PERF_SECTORS, sec_n[i] ? (int)(sec_us[i] / sec_n[i]) : 0, sec_max[i]);
+        ESP_LOGI("radar", "PERF sectors (deg:avg/max us):%s", b);
         acc_us = 0; frames = 0; last_log = esp_timer_get_time();
+        memset(sec_n, 0, sizeof(sec_n)); memset(sec_max, 0, sizeof(sec_max)); memset(sec_us, 0, sizeof(sec_us));
+        full_frames = worst_us = worst_deg = cur_max = 0;
     }
 }
 

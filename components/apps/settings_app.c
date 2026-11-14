@@ -163,7 +163,7 @@ void set_switch_cb(lv_event_t *e)
     if (id == SW_WX) { flight_cfg_t f = set_cf(); f.wx_mode = on; put_f(&f); return; }
     if (id == SW_FEED_STRICT) { flight_cfg_t f = set_cf(); f.source_strict = on; put_f(&f); return; }
     if (id == SW_WXANIM) { flight_cfg_t f = set_cf(); f.wx_anim = on; put_f(&f); return; }
-    if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); return; }
+    if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the layer rows
     if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
     if (id == SW_SAVCITY) { flight_cfg_t f = set_cf(); f.saver_cities = on; put_f(&f); return; }
     if (id >= SW_RADAR0 && id <= SW_RADAR_LAST) {
@@ -178,6 +178,13 @@ void set_switch_cb(lv_event_t *e)
         const uint8_t bit = (uint8_t)(1u << (id - SW_SAVER0));
         u.saver_items = on ? (u.saver_items | bit) : (u.saver_items & ~bit);
         put_u(&u);
+        return;
+    }
+    if (id >= SW_SAVLAYER0 && id <= SW_SAVLAYER_LAST) {
+        flight_cfg_t f = set_cf();
+        const uint16_t bit = (uint16_t)(1u << (id - SW_SAVLAYER0));
+        f.saver_map_layers = on ? (f.saver_map_layers | bit) : (f.saver_map_layers & ~bit);
+        put_f(&f);
         return;
     }
     if (id >= SW_LAYER0 && id <= SW_LAYER_LAST) {

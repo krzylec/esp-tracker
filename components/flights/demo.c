@@ -46,6 +46,9 @@ static const demo_kind_t KINDS[] = {
     {"N", "C172", "N", "A1", 2500, 105, 0, 0, ""},
     {"FIN", "A333", "OH-L", "A5", 39000, 470, 0, 0, ""},
     {"HEMS", "EC35", "SP-H", "A7", 1800, 110, 0, 0, ""},
+    {"EJA", "C56X", "OK-", "A2", 41000, 430, 0, 0, ""},
+    {"PLF", "F16", "", "A6", 18000, 480, 0, 0, ""},
+    {"SZD", "GLID", "SP-", "B1", 5500, 60, 0, 0, ""},
     {"TWR", "", "", "C2", 0, 5, 0, 0, ""},
 };
 #define NKINDS ((int)(sizeof(KINDS) / sizeof(KINDS[0])))
@@ -130,10 +133,12 @@ static void fill(aircraft_t *p, const demo_ac_t *d, const demo_kind_t *k, double
     p->dist_nm = hypotf(d->x, d->y);
     const float brg = atan2f(d->x, d->y) * 180.0f / (float)M_PI;
     p->brg = brg < 0 ? brg + 360.0f : brg;
-    if (!special) return;
-    p->vs_fpm = k->vs_fpm;
-    p->flags = k->flags;
-    strlcpy(p->squawk, k->squawk, sizeof(p->squawk));
+    if (special) {
+        p->vs_fpm = k->vs_fpm;
+        p->flags = k->flags;
+        strlcpy(p->squawk, k->squawk, sizeof(p->squawk));
+    }
+    p->category = flights_classify(p->cat, p->type, p->flags);
 }
 
 static bool buffers_ready(void)

@@ -627,18 +627,21 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
     }
 
     // local patch: per rotation, the MADCTL value and the window offset that puts LVGL's 466 x 466 picture on the visible panel.
-    // The visible area starts at RAM column 6 (CASET 0x0006..0x01D7). With MV (90 / 270) LVGL's y runs along the panel columns,
-    // so the offset moves to y; a mirrored axis counts from the far end of the 480-line RAM: 480 - 466 - 6 = 8. A wrong offset
-    // shifts the picture and leaves a strip of never-written (stale) pixels at one edge. 0 is the stock value; 270 was checked
-    // on the board; 90 / 180 follow the same rule but are not verified yet (POST /api/gap tries values live).
+    // The visible area is RAM columns 6..471 and rows 0..465 of the 480 x 480 RAM. With MV (90 / 270) LVGL's y runs along the
+    // panel columns and x along the rows, so the offsets swap axes. A mirrored axis counts from the far end of the RAM, so its
+    // offset is 480 - 466 - offset: columns 6 -> 8, rows 0 -> 14. MX mirrors the column axis without MV and the row axis with MV;
+    // MY the opposite. A wrong offset shifts the picture and leaves a strip of never-written (stale) pixels at one edge
+    // (at 180 degrees the bottom one). 0 and 270 were checked on the board: the mirrored column offset measured 10 at 270, not the 8 the
+    // rule predicts, so the rule is off by 2 and the 90 / 180 values are unverified (POST /api/gap tries values live).
+    enum { COL_OFF = 6, COL_OFF_MIRRORED = 10 /* measured */, ROW_OFF = 0, ROW_OFF_MIRRORED = 480 - 466 - ROW_OFF };
     static const struct {
         uint8_t madctl;
         int8_t gap_x, gap_y;
     } ROT[] = {
-        [BSP_DISPLAY_ROTATE_0] = {0x00, 6, 0},
-        [BSP_DISPLAY_ROTATE_90] = {0x60, 0, 6},    // MV | MX
-        [BSP_DISPLAY_ROTATE_180] = {0xC0, 6, 0},   // MY | MX (stock offset)
-        [BSP_DISPLAY_ROTATE_270] = {0xA0, 0, 8},   // MV | MY: the column axis is mirrored
+        [BSP_DISPLAY_ROTATE_0] = {0x00, COL_OFF, ROW_OFF},
+        [BSP_DISPLAY_ROTATE_90] = {0x60, ROW_OFF_MIRRORED, COL_OFF},                 // MV | MX: rows mirrored
+        [BSP_DISPLAY_ROTATE_180] = {0xC0, COL_OFF_MIRRORED, ROW_OFF_MIRRORED},       // MY | MX: both mirrored
+        [BSP_DISPLAY_ROTATE_270] = {0xA0, ROW_OFF, COL_OFF_MIRRORED},                // MV | MY: columns mirrored
     };
     if ((unsigned)rotation >= sizeof(ROT) / sizeof(ROT[0])) {
         ESP_LOGE(TAG, "Invalid rotation value: %d", rotation);

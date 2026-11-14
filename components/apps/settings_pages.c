@@ -218,6 +218,8 @@ static void build_saver(void)
     row_heading("On the radar");
     row_items(u.saver_items, SW_SAVER0);
     row_switch("Map lines", SW_MAPSAVER, f.map_saver);
+    if (f.map_saver)
+        for (int i = 0; i < VM_L_COUNT; i++) row_switch(vm_layer_name(i), SW_SAVLAYER0 + i, (f.saver_map_layers >> i) & 1);
     row_switch("Airports", SW_SAVAPT, f.saver_airports);
     row_switch("Cities", SW_SAVCITY, f.saver_cities);
 }

@@ -1,7 +1,8 @@
 // Wi-Fi setup screen. The launcher opens it by itself when the board has no usable network (or setup was requested).
-//   1. scan the QR code: the phone joins the board's WPA2 setup network (the QR carries the random password)
-//   2. the phone opens the panel (captive portal, or the second QR code) and picks the real Wi-Fi
-//   3. the board connects, shows where to find the panel, and returns to the menu by itself
+//   1. join: QR code with the WPA2 setup network and its random password
+//   2. page: once a phone has joined (AP station count > 0) the QR switches to the setup page and a bar pulses;
+//      a failed connection (wrong password) lands here again
+//   3. connecting -> connected: shows where to find the panel, then returns to the menu by itself
 #include <stdio.h>
 #include <string.h>
 #include "apps_internal.h"
@@ -9,11 +10,16 @@
 
 #define QR_SIZE 190
 #define AUTO_HOME_TICKS 40  // 500 ms ticks after connecting (20 s)
+#define PULSE_MS 1400
+#define PULSE_MIN_OPA 70
+
+typedef enum { PH_JOIN_AP, PH_OPEN_PAGE, PH_CONNECTING, PH_DONE } phase_t;
 
 static lv_timer_t *s_timer;
-static lv_obj_t *s_title, *s_qr, *s_hint, *s_creds, *s_foot;
+static lv_obj_t *s_title, *s_qr, *s_hint, *s_creds, *s_foot, *s_pulse;
 static char s_qr_data[128];
 static int s_ok_ticks;
+static bool s_pulsing;
 
 static void set_qr(const char *data)
 {
@@ -28,41 +34,79 @@ static void set_text(lv_obj_t *l, const char *t)
     if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
 }
 
+static void pulse_exec(void *obj, int32_t v) { lv_obj_set_style_bg_opa(obj, (lv_opa_t)v, 0); }
+
+// One slow opacity animation of a small bar: nothing else is redrawn.
+static void set_pulse(bool on)
+{
+    if (on == s_pulsing) return;
+    s_pulsing = on;
+    if (on) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_pulse);
+        lv_anim_set_exec_cb(&a, pulse_exec);
+        lv_anim_set_values(&a, PULSE_MIN_OPA, LV_OPA_COVER);
+        lv_anim_set_duration(&a, PULSE_MS);
+        lv_anim_set_reverse_duration(&a, PULSE_MS);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    } else {
+        lv_anim_delete(s_pulse, pulse_exec);
+        lv_obj_set_style_bg_opa(s_pulse, LV_OPA_TRANSP, 0);
+    }
+}
+
+static phase_t phase_of(const wifi_status_t *w)
+{
+    if (w->sta_connected) return PH_DONE;
+    if (w->target[0] && !w->failed) return PH_CONNECTING;  // a failed attempt falls back to the page step
+    return w->ap_clients > 0 ? PH_OPEN_PAGE : PH_JOIN_AP;
+}
+
 static void refresh(lv_timer_t *t)
 {
     wifi_status_t w;
     wifi_mgr_get_status(&w);
-    char pw[16] = "", qr[128], hint[160], creds[96] = "", foot[96] = "";
-    wifi_mgr_ap_password(pw);
+    phase_t ph = phase_of(&w);
+    char pw[16] = "", qr[128] = "", hint[160] = "", creds[96] = "", foot[96] = "";
+    const char *title = "";
 
-    if (w.sta_connected) {
+    s_ok_ticks = (ph == PH_DONE) ? s_ok_ticks + 1 : 0;
+    switch (ph) {
+    case PH_JOIN_AP:
+        wifi_mgr_ap_password(pw);
+        title = "Step 1: join the setup Wi-Fi";
+        snprintf(qr, sizeof(qr), "WIFI:T:WPA;S:%s;P:%s;;", WIFI_MGR_AP_SSID, pw);
+        snprintf(hint, sizeof(hint), "Scan with your phone camera\nto connect to %s", WIFI_MGR_AP_SSID);
+        snprintf(creds, sizeof(creds), "Network  %s\nPassword  %s", WIFI_MGR_AP_SSID, pw);
+        snprintf(foot, sizeof(foot), "Swipe up twice to skip");
+        break;
+    case PH_OPEN_PAGE:
+        title = "Step 2: open the setup page";
+        snprintf(qr, sizeof(qr), "http://192.168.4.1/?setup=1");
+        if (w.failed && w.target[0])
+            snprintf(hint, sizeof(hint), "Could not join %s\nWrong password or out of range.\nScan again and retry", w.target);
+        else
+            snprintf(hint, sizeof(hint), "Scan to open the page, then\npick your Wi-Fi and its password");
+        snprintf(foot, sizeof(foot), "http://192.168.4.1  or  tracker.local");
+        break;
+    case PH_CONNECTING:
+        title = "Connecting...";
+        snprintf(qr, sizeof(qr), "http://192.168.4.1/?setup=1");
+        snprintf(hint, sizeof(hint), "Joining %s...", w.target);
+        break;
+    case PH_DONE:
+        title = "Connected";
         snprintf(qr, sizeof(qr), "http://%s", w.ip);
         snprintf(hint, sizeof(hint), "Connected to %s\nPut your phone on that Wi-Fi,\nthen scan to open the panel", w.ssid);
         snprintf(foot, sizeof(foot), "http://%s  or  tracker.local", w.ip);
-        set_text(s_title, "Connected");
-        if (++s_ok_ticks > AUTO_HOME_TICKS) launcher_home();
-    } else {
-        s_ok_ticks = 0;
-        set_text(s_title, "Wi-Fi setup");
-        if (w.ap_clients > 0) snprintf(qr, sizeof(qr), "http://192.168.4.1/?setup=1");
-        else snprintf(qr, sizeof(qr), "WIFI:T:WPA;S:%s;P:%s;;", WIFI_MGR_AP_SSID, pw);
-
-        if (w.failed && w.target[0]) {
-            snprintf(hint, sizeof(hint), "Could not join %s\nWrong password or out of range.\nTry again in the setup page", w.target);
-        } else if (w.target[0]) {
-            snprintf(hint, sizeof(hint), "Connecting to %s...", w.target);
-        } else if (w.ap_clients > 0) {
-            snprintf(hint, sizeof(hint), "2. Phone joined. The setup page opens\nby itself, or scan this code");
-        } else {
-            snprintf(hint, sizeof(hint), "1. Scan to join the setup network\nwith your phone camera");
-        }
-        if (w.ap_clients == 0) {
-            snprintf(creds, sizeof(creds), "Network  %s\nPassword  %s", WIFI_MGR_AP_SSID, pw);
-            snprintf(foot, sizeof(foot), "Swipe up twice to skip");
-        } else {
-            snprintf(foot, sizeof(foot), "Pick your Wi-Fi on the phone");
-        }
+        if (s_ok_ticks > AUTO_HOME_TICKS) launcher_home();
+        break;
     }
+    set_pulse(ph == PH_OPEN_PAGE);
+    set_text(s_title, title);
     set_qr(qr);
     set_text(s_hint, hint);
     set_text(s_creds, creds);
@@ -85,7 +129,15 @@ static void setup_create(lv_obj_t *scr)
 {
     s_qr_data[0] = 0;
     s_ok_ticks = 0;
-    s_title = mk_label(scr, &lv_font_montserrat_20, 0xffffff, -208, 300);
+    s_pulsing = false;
+    s_title = mk_label(scr, &lv_font_montserrat_20, 0xffffff, -208, 340);
+    s_pulse = lv_obj_create(scr);  // accent bar under the title, pulsed during step 2
+    lv_obj_remove_style_all(s_pulse);
+    lv_obj_set_size(s_pulse, 120, 5);
+    lv_obj_set_style_radius(s_pulse, 3, 0);
+    lv_obj_set_style_bg_color(s_pulse, lv_color_hex(0x3ddc84), 0);
+    lv_obj_set_style_bg_opa(s_pulse, LV_OPA_TRANSP, 0);
+    lv_obj_align(s_pulse, LV_ALIGN_CENTER, 0, -186);
     s_qr = app_make_qr(scr, QR_SIZE);
     lv_obj_align(s_qr, LV_ALIGN_CENTER, 0, -92);
     s_hint = mk_label(scr, &lv_font_montserrat_14, 0xe8eaed, 28, 330);
@@ -98,6 +150,9 @@ static void setup_create(lv_obj_t *scr)
 static void setup_destroy(void)
 {
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
+    if (s_pulse) lv_anim_delete(s_pulse, pulse_exec);
+    s_pulse = NULL;
+    s_pulsing = false;
 }
 
 const app_t APP_SETUP = {.name = "Wi-Fi", .icon = LV_SYMBOL_WIFI, .color = 0x0a7cff, .create = setup_create,

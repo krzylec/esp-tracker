@@ -15,6 +15,7 @@
 static const char *TAG = "flights";
 
 #define MAX_BODY (768 * 1024)
+#define SEEN_POS_MAX_S 30.0  // an older fix is stale, not worth carrying forward
 #define BODY_CHUNK (64 * 1024)  // first buffer when the server sends no length (chunked)
 
 static void copy_str(char *dst, size_t n, const cJSON *item)
@@ -58,6 +59,11 @@ static bool parse_aircraft(const cJSON *it, aircraft_t *p)
     if (cJSON_IsNumber(db) && ((int)db->valuedouble & 1)) p->flags |= FLIGHT_F_MILITARY;
     if (is_emergency_squawk(p->squawk)) p->flags |= FLIGHT_F_EMERGENCY;
     if (!p->callsign[0]) strlcpy(p->callsign, p->hex, sizeof(p->callsign));
+    p->category = flights_classify(p->cat, p->type, p->flags);
+    // the fix is seen_pos seconds old when the feed answers: bring it to now, so the radar extrapolates from the true fix time
+    const cJSON *seen = cJSON_GetObjectItem(it, "seen_pos");
+    if (cJSON_IsNumber(seen) && seen->valuedouble > 0 && seen->valuedouble <= SEEN_POS_MAX_S && !p->on_ground && p->gs_kn > FLIGHTS_MOVE_MIN_KN)
+        flights_dest_point(p->lat, p->lon, p->track, p->gs_kn * seen->valuedouble / 3600.0, &p->lat, &p->lon);
     return true;
 }
 

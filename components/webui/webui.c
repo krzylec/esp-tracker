@@ -503,6 +503,7 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "line_bright", c->line_bright);
     cJSON_AddNumberToObject(o, "line_width", c->line_width);
     cJSON_AddNumberToObject(o, "map_layers", c->map_layers);
+    cJSON_AddNumberToObject(o, "saver_map_layers", c->saver_map_layers);
     cJSON *names = cJSON_AddArrayToObject(o, "themes");  // read-only: the panel builds its theme list from this
     for (int i = 0; i < vm_theme_count(); i++) cJSON_AddItemToArray(names, cJSON_CreateString(vm_theme_get(i)->name));
     cJSON *items = cJSON_AddArrayToObject(o, "radar_item_names");  // read-only: RADAR_I_* bit order, for radar_items and saver_items
@@ -565,6 +566,7 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "line_bright", c.line_bright);
     FNUM(j, "line_width", c.line_width);
     FNUM(j, "map_layers", c.map_layers);
+    FNUM(j, "saver_map_layers", c.saver_map_layers);
     if (c.theme >= vm_theme_count()) c.theme = cp->theme;  // unknown theme: keep the current one
     *cp = c;
 }

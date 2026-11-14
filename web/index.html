@@ -41,11 +41,10 @@ h3.t{margin:22px 0 4px}h3.t:first-child{margin-top:0}
 /* radar-scope look */
 header{padding:14px 16px;font:700 20px var(--fnt);text-transform:uppercase;letter-spacing:.12em;color:var(--rd);text-shadow:var(--gl);display:flex;align-items:center;gap:10px;border-bottom:2px solid var(--bd);background:repeating-linear-gradient(0deg,#0000 0 2px,#0000002e 2px 3px),radial-gradient(circle at 31px 50%,transparent 14px,var(--rg) 15px,transparent 16px,transparent 30px,var(--rg) 31px,transparent 32px)}
 header svg{width:30px;height:30px;flex:none;image-rendering:pixelated}
-header::after{content:"█";margin-left:-4px;animation:bl 1s steps(1) infinite}
 #live{margin-right:10px}#undobar{display:none;gap:8px;padding:8px 16px 0;max-width:640px;margin:0 auto}#undobar button{flex:1}#live.bad{color:var(--bad)}header small{margin-left:auto;font-size:11px;font-weight:400;color:var(--mut);letter-spacing:.08em}
 header .sw{transform-origin:16px 16px;animation:sw 12s linear infinite}
-@keyframes sw{to{transform:rotate(360deg)}}@keyframes bl{50%{opacity:0}}
-@media(prefers-reduced-motion:reduce){header .sw,header::after{animation:none}}
+@keyframes sw{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){header .sw{animation:none}}
 input,select,button,section,nav button,.bar,.days label{border-radius:0!important}
 section{border:2px solid var(--bd);position:relative;padding-top:26px}
 section::before{content:"[ " var(--tg,"") " ]";position:absolute;top:-1px;left:10px;padding:0 6px;transform:translateY(-50%);background:var(--bg);color:var(--rd);font:700 12px var(--fnt);letter-spacing:.14em}
@@ -233,6 +232,7 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
   <div id="ui_saver_items"></div>
   <h4 style="margin:12px 0 2px">Map in the screensaver</h4>
   <label class="chk"><input type="checkbox" id="fc_map_saver"> Map lines</label>
+  <div id="fc_saver_layers"></div>
   <label class="chk"><input type="checkbox" id="fc_saver_airports"> Airports</label>
   <label class="chk"><input type="checkbox" id="fc_saver_cities"> Cities</label>
   </details>
@@ -491,8 +491,9 @@ async function loadFcfg(){
     if(c.themes)$('fc_theme').innerHTML=c.themes.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('');
     if(c.radar_item_names)RADAR_ITEMS=c.radar_item_names;
     itemsFill($('fc_radar_items'),c.radar_items);
-    if(c.layers)$('fc_layers').innerHTML=c.layers.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${n}</label>`).join('');
-    document.querySelectorAll('#fc_layers input').forEach(x=>x.checked=!!((c.map_layers>>x.dataset.bit)&1));
+    [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
+      if(c.layers)$(id).innerHTML=c.layers.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${n}</label>`).join('');
+      document.querySelectorAll('#'+id+' input').forEach(x=>x.checked=!!((c[k]>>x.dataset.bit)&1))});
     FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{$('fc_'+k).value=c[k]});
     FCF.chk.forEach(k=>{$('fc_'+k).checked=!!c[k]});
     fcUpd();mapKindUi();fcLoaded=true}catch(e){}}
@@ -503,8 +504,9 @@ async function saveFc(){
   FCF.sel.concat(FCF.rng).forEach(k=>{const v=$('fc_'+k).value;if(v!=='')b[k]=+v});  // a select with no matching option keeps the device value
   FCF.chk.forEach(k=>b[k]=$('fc_'+k).checked?1:0);
   const rm=itemsMask($('fc_radar_items'));if(rm!==null)b.radar_items=rm;
-  const lx=document.querySelectorAll('#fc_layers input');  // no switches loaded: leave the device layers alone
-  if(lx.length){b.map_layers=0;lx.forEach(x=>{if(x.checked)b.map_layers|=1<<x.dataset.bit})}
+  [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
+    const lx=document.querySelectorAll('#'+id+' input');  // no switches loaded: leave the device layers alone
+    if(lx.length){b[k]=0;lx.forEach(x=>{if(x.checked)b[k]|=1<<x.dataset.bit})}});
   b.callsigns=$('fc_callsigns').value;b.custom_url=$('fc_custom_url').value.trim();b.map_url=$('fc_map_url').value.trim();
   b.alt_min_ft=+$('fc_alt_min_ft').value||0;b.alt_max_ft=+$('fc_alt_max_ft').value||0;
   await api('/api/flights/config',{...J,body:JSON.stringify(b)})}
@@ -651,7 +653,7 @@ const isAlarm=el=>!!el.closest('#alarms')||/^(al_|wz)/.test(el.id);
 // one request per change, to the endpoint that owns the field: ui_* -> /api/ui, fc_* -> /api/flights/config, the rest -> /api/settings
 function owner(el,part){
   if(/^ui_/.test(el.id)||el.closest('#ui_saver_items'))return ['ui',saveUi];
-  if(/^fc_/.test(el.id)||el.closest('#fc_layers')||el.closest('#fc_radar_items'))return ['fc',saveFc];
+  if(/^fc_/.test(el.id)||el.closest('#fc_layers')||el.closest('#fc_saver_layers')||el.closest('#fc_radar_items'))return ['fc',saveFc];
   return ['set_'+part,()=>save(part,1,1)]}
 liveBind($('t-radar'),el=>el.id==='gpssim'?null:owner(el,'radar'));
 liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'?null:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));

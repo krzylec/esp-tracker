@@ -16,6 +16,9 @@ extern "C" {
 #define FLIGHT_F_MILITARY 0x02   // military flag from the ADS-B database
 #define FLIGHT_F_EMERGENCY 0x04  // squawk 7500 / 7600 / 7700
 
+// aircraft_t.category: which silhouette the radar draws (derived from the emitter category, the type code and the military flag)
+enum { AC_CAT_UNKNOWN = 0, AC_CAT_AIRLINER, AC_CAT_LIGHT, AC_CAT_HELI, AC_CAT_JET, AC_CAT_MIL, AC_CAT_GLIDER, AC_CAT_VEHICLE, AC_CAT_COUNT };
+
 typedef struct {
     float lat, lon;
 } flight_pos_t;
@@ -26,6 +29,7 @@ typedef struct {
 
 #define FLIGHT_TRAIL_DEF 5  // default trail length (points)
 #define FLIGHT_BLEND_S 4.0f  // the first real data after a night simulation takes over this smoothly
+#define FLIGHT_BLEND_LIVE_S 1.5f  // every later list: the small correction toward the fresh fix fades out this fast
 
 typedef struct {
     char hex[8];
@@ -46,6 +50,8 @@ typedef struct {
     uint8_t trail_n;     // valid entries in trail
     float blend_e, blend_n;  // nm; the shown position starts this far off (where the simulation had it) and settles within FLIGHT_BLEND_S
     flight_off_t trail[FLIGHT_TRAIL_MAX];  // previous positions, oldest first
+    uint8_t category;    // AC_CAT_*
+    float blend_s;       // seconds the blend offset takes to die out (0 = FLIGHT_BLEND_S)
 } aircraft_t;
 
 // ---------- configuration (stored in NVS as one blob, edited from the web panel) ----------
@@ -119,6 +125,8 @@ typedef struct {
     uint8_t demo_count;      // number of artificial aircraft, FLIGHT_DEMO_MIN..FLIGHT_DEMO_MAX (default FLIGHT_DEMO_DEF)
     // feed fallback (appended later; 0 in older blobs = the default: switch)
     uint8_t source_strict;   // 1 = only `source`; 0 = another public feed takes over while `source` keeps failing
+    // layers of the screensaver map (appended later; older blobs keep the pre-filled default: all layers)
+    uint16_t saver_map_layers;  // VM_L_* mask used while the screensaver runs (default all)
 } flight_cfg_t;
 
 // Why the radar shows artificial traffic (flights_snapshot_t.demo_reason).
@@ -171,6 +179,9 @@ void flights_cfg_get(flight_cfg_t *out);
 /** Validates, saves and applies a configuration (also triggers a refresh). */
 esp_err_t flights_cfg_set(const flight_cfg_t *in);
 void flights_cfg_defaults(flight_cfg_t *out);
+
+/** AC_CAT_* from the ADS-B emitter category (e.g. "A3"), the ICAO type code and the aircraft flags (FLIGHT_F_*). */
+uint8_t flights_classify(const char *cat, const char *type, uint8_t flags);
 
 /** East / north offset (nautical miles) from the radar center, advanced by `age_s` seconds of flight. */
 void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float *north_nm);
