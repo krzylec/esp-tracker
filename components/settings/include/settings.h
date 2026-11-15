@@ -56,7 +56,11 @@ typedef struct {
     uint8_t pclean_min;     // duration in minutes (PCLEAN_MIN_MIN..PCLEAN_MIN_MAX)
     uint8_t night_sim;      // 1 = no aircraft requests at night: the radar simulates from the last data (marked SIM, at most 30 min)
     uint8_t clock_tap;      // 0 = Clock app opens from its home menu tile, 1 = from a tap on the time (tile hidden)
+    // clock position (appended later: older blobs get 0 = top, where the clocks were before)
+    uint8_t clock_pos;      // Clock app and clock screensaver: 0 = top, 1 = center, 2 = bottom (digital face; the analog dial is fixed)
+    uint8_t radar_clock_pos;  // clock on the screensaver radar: 0 = top, 1 = center (just above the own-position mark), 2 = bottom
 } ui_cfg_t;
+#define CLOCK_POS_COUNT 3
 #define PCLEAN_MIN_MIN 1
 #define PCLEAN_MIN_MAX 10
 #define PCLEAN_MIN_DEF 3

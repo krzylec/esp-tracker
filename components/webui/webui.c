@@ -504,6 +504,16 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "line_width", c->line_width);
     cJSON_AddNumberToObject(o, "map_layers", c->map_layers);
     cJSON_AddNumberToObject(o, "saver_map_layers", c->saver_map_layers);
+    cJSON_AddNumberToObject(o, "radar_detail", c->radar_detail);
+    cJSON_AddNumberToObject(o, "saver_rings", c->saver_rings);
+    cJSON_AddNumberToObject(o, "saver_labels", c->saver_labels);
+    cJSON_AddNumberToObject(o, "saver_icon_size", c->saver_icon_size);
+    cJSON_AddNumberToObject(o, "saver_trails", c->saver_trails);
+    cJSON_AddNumberToObject(o, "saver_sweep_style", c->saver_sweep_style);
+    cJSON_AddNumberToObject(o, "saver_sweep_s", c->saver_sweep_s);
+    cJSON_AddNumberToObject(o, "saver_theme", c->saver_theme);
+    cJSON_AddNumberToObject(o, "saver_line_bright", c->saver_line_bright);
+    cJSON_AddNumberToObject(o, "saver_line_width", c->saver_line_width);
     cJSON *names = cJSON_AddArrayToObject(o, "themes");  // read-only: the panel builds its theme list from this
     for (int i = 0; i < vm_theme_count(); i++) cJSON_AddItemToArray(names, cJSON_CreateString(vm_theme_get(i)->name));
     cJSON *items = cJSON_AddArrayToObject(o, "radar_item_names");  // read-only: RADAR_I_* bit order, for radar_items and saver_items
@@ -567,7 +577,18 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "line_width", c.line_width);
     FNUM(j, "map_layers", c.map_layers);
     FNUM(j, "saver_map_layers", c.saver_map_layers);
+    FNUM(j, "radar_detail", c.radar_detail);
+    FNUM(j, "saver_rings", c.saver_rings);
+    FNUM(j, "saver_labels", c.saver_labels);
+    FNUM(j, "saver_icon_size", c.saver_icon_size);
+    FNUM(j, "saver_trails", c.saver_trails);
+    FNUM(j, "saver_sweep_style", c.saver_sweep_style);
+    FNUM(j, "saver_sweep_s", c.saver_sweep_s);
+    FNUM(j, "saver_theme", c.saver_theme);
+    FNUM(j, "saver_line_bright", c.saver_line_bright);
+    FNUM(j, "saver_line_width", c.saver_line_width);
     if (c.theme >= vm_theme_count()) c.theme = cp->theme;  // unknown theme: keep the current one
+    if (c.saver_theme >= vm_theme_count()) c.saver_theme = cp->saver_theme;
     *cp = c;
 }
 
@@ -800,6 +821,8 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "pclean_min", u.pclean_min);
     cJSON_AddNumberToObject(o, "night_sim", u.night_sim);
     cJSON_AddNumberToObject(o, "clock_tap", u.clock_tap);
+    cJSON_AddNumberToObject(o, "clock_pos", u.clock_pos);
+    cJSON_AddNumberToObject(o, "radar_clock_pos", u.radar_clock_pos);
     cJSON *tz = cJSON_AddArrayToObject(o, "tz_names");
     for (int i = 0; i < settings_tz_count(); i++) cJSON_AddItemToArray(tz, cJSON_CreateString(settings_tz_name(i)));
     return o;
@@ -843,6 +866,8 @@ static void ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "pclean_min", u.pclean_min);
     NUMI(j, "night_sim", u.night_sim);
     NUMI(j, "clock_tap", u.clock_tap);
+    NUMI(j, "clock_pos", u.clock_pos);
+    NUMI(j, "radar_clock_pos", u.radar_clock_pos);
     *up = u;
 }
 

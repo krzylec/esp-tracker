@@ -43,6 +43,7 @@ static SemaphoreHandle_t s_mx;        // protects everything below except task-l
 static cal_cfg_t s_cfg;
 static cal_event_t (*s_ev)[CAL_MAX_EVENTS];   // [CAL_SRC_COUNT], PSRAM
 static int s_ev_n[CAL_SRC_COUNT];
+static int64_t s_cov_to[CAL_SRC_COUNT];   // per source: the cache is complete before this time, 0 = not synced
 static cal_event_t *s_stage;          // parser output before it replaces a source, PSRAM, task only
 static uint32_t s_ring[NOTIFIED_RING];
 static int s_ring_n, s_ring_pos;
@@ -142,8 +143,9 @@ esp_err_t calfeed_set(const cal_cfg_t *in)
     cal_cfg_t tmp = *in;
     sanitize(&tmp);
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    for (int i = 0; i < CAL_SRC_COUNT; i++)
-        if (!tmp.enabled || strcmp(tmp.url[i], s_cfg.url[i]) != 0) s_ev_n[i] = 0;
+    for (int i = 0; i < CAL_SRC_COUNT; i++) {
+        if (!tmp.enabled || strcmp(tmp.url[i], s_cfg.url[i]) != 0) { s_ev_n[i] = 0; s_cov_to[i] = 0; }
+    }
     if (!tmp.enabled) { s_st.sources_ok = s_st.sources_err = 0; s_st.last_error[0] = 0; }
     s_cfg = tmp;
     s_gen++;
@@ -189,6 +191,7 @@ void calfeed_wipe(void)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     defaults(&s_cfg);
     memset(s_ev_n, 0, sizeof(s_ev_n));
+    memset(s_cov_to, 0, sizeof(s_cov_to));
     memset(s_ring, 0, sizeof(s_ring));
     s_ring_n = s_ring_pos = 0;
     memset(&s_st, 0, sizeof(s_st));
@@ -230,7 +233,7 @@ static bool window_now(ics_window_t *w)
     w->now = time(NULL);
     w->horizon = w->now + CAL_HORIZON_S;
     w->local_off_sec = cal_local_offset(&lt, w->now);
-    w->start = local_midnight(w->now, w->local_off_sec);
+    w->start = local_midnight(w->now, w->local_off_sec) - (int64_t)CAL_PAST_DAYS * CAL_SEC_PER_DAY;
     return true;
 }
 
@@ -300,6 +303,8 @@ static bool sync_all(const cal_cfg_t *cfg, uint32_t gen)
         if (gen == s_gen) {
             memcpy(s_ev[i], s_stage, (size_t)n * sizeof(cal_event_t));
             s_ev_n[i] = n;
+            // a full cache lost the later events: it is only complete up to the last one it kept
+            s_cov_to[i] = (n == CAL_MAX_EVENTS) ? s_stage[n - 1].start : win.horizon;
         }
         xSemaphoreGive(s_mx);
         ok++;
@@ -308,30 +313,82 @@ static bool sync_all(const cal_cfg_t *cfg, uint32_t gen)
     return err == 0;
 }
 
+_Static_assert(CAL_MAX_EVENTS * CAL_SRC_COUNT <= CAL_CACHE_EVENTS, "calfeed.h must promise room for the whole cache");
+
+// An event overlaps [from, to) when it starts before `to` and has not ended before `from`; one without a length counts at its start.
+static bool wanted(const cal_event_t *e, int64_t from, int64_t to, bool with_all_day)
+{
+    if (e->all_day && !with_all_day) return false;
+    return e->start < to && (e->end > from || e->start >= from);
+}
+
+static void fill_view(cal_event_view_t *o, const cal_event_t *e, int src)
+{
+    memset(o, 0, sizeof(*o));
+    o->start = e->start;
+    o->end = e->end;
+    o->all_day = e->all_day;
+    o->src = (uint8_t)src;
+    strlcpy(o->title, e->title, sizeof(o->title));
+    strlcpy(o->location, e->location, sizeof(o->location));
+    strlcpy(o->description, e->description, sizeof(o->description));
+}
+
+// Merges the sorted sources into `out`, keeping the events that overlap [from, to).
+static int collect(int64_t from, int64_t to, bool with_all_day, cal_event_view_t *out, int max)
+{
+    int idx[CAL_SRC_COUNT] = {0}, n = 0;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    while (n < max) {
+        int best = -1;
+        for (int i = 0; i < CAL_SRC_COUNT; i++) {
+            while (idx[i] < s_ev_n[i] && s_ev[i][idx[i]].start < to && !wanted(&s_ev[i][idx[i]], from, to, with_all_day)) idx[i]++;
+            if (idx[i] < s_ev_n[i] && s_ev[i][idx[i]].start < to &&
+                (best < 0 || s_ev[i][idx[i]].start < s_ev[best][idx[best]].start))
+                best = i;
+        }
+        if (best < 0) break;
+        fill_view(&out[n++], &s_ev[best][idx[best]++], best);
+    }
+    xSemaphoreGive(s_mx);
+    return n;
+}
+
 int calfeed_events(cal_event_view_t *out, int max)
 {
     if (!s_mx || !out || max <= 0) return 0;
     struct tm lt;
     if (!timesync_get(&lt)) return 0;
     const int64_t now = time(NULL);
-    const int64_t floor_s = local_midnight(now, cal_local_offset(&lt, now));
-    int idx[CAL_SRC_COUNT] = {0}, n = 0;
-    xSemaphoreTake(s_mx, portMAX_DELAY);
-    while (n < max) {   // every source is sorted by start: merge them
-        int best = -1;
-        for (int i = 0; i < CAL_SRC_COUNT; i++) {
-            while (idx[i] < s_ev_n[i] && s_ev[i][idx[i]].start < floor_s) idx[i]++;
-            if (idx[i] < s_ev_n[i] && (best < 0 || s_ev[i][idx[i]].start < s_ev[best][idx[best]].start)) best = i;
-        }
-        if (best < 0) break;
-        const cal_event_t *e = &s_ev[best][idx[best]++];
-        out[n].start = e->start;
-        strlcpy(out[n].title, e->title, sizeof(out[n].title));
-        out[n].src = (uint8_t)best;
-        n++;
+    return collect(local_midnight(now, cal_local_offset(&lt, now)), now + CAL_LEGACY_SPAN_S, false, out, max);
+}
+
+int calfeed_events_range(int64_t from, int64_t to, cal_event_view_t *out, int max)
+{
+    if (!s_mx || !out || max <= 0 || to <= from) return 0;
+    const int n = collect(from, to, true, out, max);
+    for (int i = 0; i < n; i++) {   // the device fonts are ASCII only
+        calfeed_fold_ascii(out[i].title);
+        calfeed_fold_ascii(out[i].location);
+        calfeed_fold_ascii(out[i].description);
     }
-    xSemaphoreGive(s_mx);
     return n;
+}
+
+bool calfeed_coverage(int64_t *from, int64_t *to)
+{
+    struct tm lt;
+    if (!s_mx || !from || !to || !timesync_get(&lt)) return false;
+    const int64_t now = time(NULL);
+    int64_t cov = 0;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (int i = 0; i < CAL_SRC_COUNT; i++)   // the shortest of the synced sources limits what is known for sure
+        if (s_cov_to[i] > 0 && (cov == 0 || s_cov_to[i] < cov)) cov = s_cov_to[i];
+    xSemaphoreGive(s_mx);
+    if (cov == 0) return false;
+    *from = local_midnight(now, cal_local_offset(&lt, now)) - (int64_t)CAL_PAST_DAYS * CAL_SEC_PER_DAY;
+    *to = cov;
+    return true;
 }
 
 esp_err_t calfeed_test(uint32_t timeout_ms)
@@ -378,13 +435,14 @@ static void ring_add(uint32_t id)
     if (s_ring_n < NOTIFIED_RING) s_ring_n++;
 }
 
-// Events earlier today stay cached for the Calendar app; older ones go.
+// Past events stay cached for the Calendar app (month view) for CAL_PAST_DAYS; older ones go.
 static void prune_past(int64_t day_start)
 {
+    const int64_t keep_from = day_start - (int64_t)CAL_PAST_DAYS * CAL_SEC_PER_DAY;
     for (int i = 0; i < CAL_SRC_COUNT; i++) {
         int k = 0;
         for (int j = 0; j < s_ev_n[i]; j++)
-            if (s_ev[i][j].start >= day_start) s_ev[i][k++] = s_ev[i][j];
+            if (s_ev[i][j].end >= keep_from) s_ev[i][k++] = s_ev[i][j];
         s_ev_n[i] = k;
     }
 }
@@ -403,6 +461,7 @@ static void check_notifications(const cal_cfg_t *cfg)
     for (int i = 0; i < CAL_SRC_COUNT && !quiet; i++) {
         for (int j = 0; j < s_ev_n[i] && nd < MAX_PER_TICK; j++) {
             const cal_event_t *e = &s_ev[i][j];
+            if (e->all_day) continue;   // a whole-day entry has no start time to announce
             // Only events inside [start - lead, start + grace]: earlier events of today are cached but never announced.
             if (now < e->start - cfg->lead_min * 60 || now > e->start + CAL_PAST_GRACE_S || ring_has(e->id)) continue;
             due[nd++] = *e;

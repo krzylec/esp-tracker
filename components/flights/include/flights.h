@@ -87,7 +87,7 @@ typedef struct {
     uint8_t icon_size;       // 1 small, 2 medium, 3 large
     uint8_t color_mode;      // COLOR_*
     uint8_t trails;          // trail length in points, 1..FLIGHT_TRAIL_MAX; shown or not: RADAR_I_TRAILS in radar_items / saver_items
-    uint8_t smooth;          // 1 = move aircraft smoothly between updates (dead reckoning)
+    uint8_t smooth;          // FLIGHT_SMOOTH_*: 0 off, 1 dead reckoning between updates (older blobs / backups stored 0 or 1), 2..3 smoother
     // sweep animation
     uint8_t sweep;           // legacy mirror of radar_items & RADAR_I_SWEEP (kept for older firmware and backups)
     uint8_t sweep_s;         // seconds per revolution, 25..60 (default 30)
@@ -127,7 +127,34 @@ typedef struct {
     uint8_t source_strict;   // 1 = only `source`; 0 = another public feed takes over while `source` keeps failing
     // layers of the screensaver map (appended later; older blobs keep the pre-filled default: all layers)
     uint16_t saver_map_layers;  // VM_L_* mask used while the screensaver runs (default all)
-} flight_cfg_t;
+    // The screensaver gets its own copy of every look value of the awake radar, and the awake radar its own face brightness
+    // (appended later; blobs of 280 bytes or less: the saver_* values are copied from the awake ones, radar_detail = 100).
+    uint8_t radar_detail;    // brightness of the rings, compass and own mark of the awake radar, 20..200 % (default 100); the saver's: ui_cfg_t.saver_detail
+    uint8_t saver_rings;     // 1..4
+    uint8_t saver_labels;    // LABEL_*
+    uint8_t saver_icon_size; // 1 small, 2 medium, 3 large
+    uint8_t saver_trails;    // trail length in points, 1..FLIGHT_TRAIL_MAX
+    uint8_t saver_sweep_style;  // SWEEP_*
+    uint8_t saver_sweep_s;   // seconds per revolution, 25..60
+    uint8_t saver_theme;     // color theme index
+    uint8_t saver_line_bright;  // 20..200 %
+    uint8_t saver_line_width;   // 1..3
+} flight_cfg_t;  // 290 bytes: the ten bytes above end on the 2-byte alignment of the struct, so there is no padding
+
+/** The look values of one side (awake radar or screensaver): pointers into a flight_cfg_t, so one table of rows / one drawing
+ *  path serves both. */
+typedef struct {
+    uint8_t *rings, *labels, *icon_size, *trails, *sweep_style, *sweep_s, *theme, *line_bright, *line_width;
+    uint16_t *map_layers;
+} radar_look_t;
+
+static inline radar_look_t flights_look(flight_cfg_t *c, bool saver)
+{
+    return saver ? (radar_look_t){&c->saver_rings, &c->saver_labels, &c->saver_icon_size, &c->saver_trails, &c->saver_sweep_style,
+                                  &c->saver_sweep_s, &c->saver_theme, &c->saver_line_bright, &c->saver_line_width, &c->saver_map_layers}
+                 : (radar_look_t){&c->rings, &c->labels, &c->icon_size, &c->trails, &c->sweep_style, &c->sweep_s, &c->theme,
+                                  &c->line_bright, &c->line_width, &c->map_layers};
+}
 
 // Why the radar shows artificial traffic (flights_snapshot_t.demo_reason).
 enum {
@@ -185,6 +212,28 @@ uint8_t flights_classify(const char *cat, const char *type, uint8_t flags);
 
 /** East / north offset (nautical miles) from the radar center, advanced by `age_s` seconds of flight. */
 void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float *north_nm);
+/** Same, with the blend correction settling the way smoothing level `level` (flight_cfg_t.smooth) wants. */
+void flights_extrapolate_lvl(const aircraft_t *a, float age_s, uint8_t level, float *east_nm, float *north_nm);
+
+/** flight_cfg_t.smooth: how smoothly the radar animates aircraft (applies to the awake radar and the screensaver). */
+enum { FLIGHT_SMOOTH_OFF = 0, FLIGHT_SMOOTH_NORMAL = 1, FLIGHT_SMOOTH_HIGH = 2, FLIGHT_SMOOTH_MAX = 3, FLIGHT_SMOOTH_COUNT };
+
+/** What one smoothing level does; the one table of these numbers is in flights.c. */
+typedef struct {
+    float blend_s;         // a new list: the correction toward the fresh fix dies out in this many seconds
+    bool ease_blend;       // true = ease-out (fast first, then slowly), false = linear
+    float heading_tau_s;   // time constant of the drawn heading following the track; 0 = the heading snaps to the data
+    bool fine_heading;     // true = 72 icon headings (5 degrees), false = 36 (10 degrees)
+    bool subpixel;         // true = icons are positioned with 1/16 pixel accuracy
+    float fade_s;          // an aircraft appears / disappears over this many seconds; 0 = at once
+    uint16_t frame_ms;     // frame period while aircraft move (0 = the usual period of the mode)
+} flight_smooth_t;
+
+/** Parameters of a level; any value above FLIGHT_SMOOTH_MAX is treated as FLIGHT_SMOOTH_MAX. Never NULL. */
+const flight_smooth_t *flights_smooth_params(uint8_t level);
+
+/** True when dead reckoning moves this aircraft (airborne and faster than a taxiing speed). */
+bool flights_aircraft_moves(const aircraft_t *a);
 
 // text helpers honoring the configured units
 void flights_fmt_alt(const flight_cfg_t *c, const aircraft_t *a, char *out, size_t n);

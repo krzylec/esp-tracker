@@ -17,7 +17,11 @@
 #define MASK_SOLID 255
 #define MASK_ROTOR 120
 
-static uint8_t *s_spr[K_KINDS][2][HEADINGS];  // [kind][heavy][heading]; only for the current size and boost step
+// Pointer table [kind][heavy][heading] in PSRAM (4.6 KB: not worth internal RAM); the masks are filled lazily for the current size
+// and boost step. FI_MASKS_MAX bounds the cache at about 1.96 MB: only the fine (5 degree) headings can come near it.
+#define FI_MASKS_MAX 850
+static uint8_t *(*s_spr)[2][HEADINGS];
+static int s_mask_n;
 static int s_size_idx = -1;
 static int s_boost_step = -1;
 static int s_spr_budget;
@@ -93,17 +97,20 @@ float fi_boost_for_count(int visible)
 
 static void cache_flush(void)
 {
+    if (!s_spr) return;
     for (int k = 0; k < K_KINDS; k++)
         for (int h = 0; h < 2; h++)
             for (int i = 0; i < HEADINGS; i++) {
                 heap_caps_free(s_spr[k][h][i]);
                 s_spr[k][h][i] = NULL;
             }
+    s_mask_n = 0;
 }
 
 void fi_frame_begin(int budget, int size_idx, float boost)
 {
     s_spr_budget = budget;
+    if (!s_spr) s_spr = heap_caps_calloc(K_KINDS, sizeof(*s_spr), MALLOC_CAP_SPIRAM);  // NULL: icons stay dots
     if (size_idx < 0 || size_idx >= FI_SIZES) size_idx = 1;
     const float want = (boost - 1.0f) * BOOST_STEPS / (FI_BOOST_MAX - 1.0f);
     int step = s_boost_step;
@@ -135,13 +142,14 @@ static bool in_tri(float px, float py, const float *t)
 
 const uint8_t *fi_sprite_get(fi_kind_t kind, bool heavy, int hb)
 {
-    if (kind >= K_KINDS || hb < 0 || hb >= HEADINGS || s_size_idx < 0) return NULL;
+    if (kind >= K_KINDS || hb < 0 || hb >= HEADINGS || s_size_idx < 0 || !s_spr) return NULL;
     uint8_t **slot = &s_spr[kind][heavy ? 1 : 0][hb];
     if (*slot) return *slot;
-    if (s_spr_budget <= 0) return NULL;
+    if (s_spr_budget <= 0 || s_mask_n >= FI_MASKS_MAX) return NULL;
     s_spr_budget--;
     uint8_t *m = heap_caps_calloc(SPR * SPR, 1, MALLOC_CAP_SPIRAM);
     if (!m) return NULL;
+    s_mask_n++;
     const shape_t *sh = &SHAPES[kind];
     const float (*tris)[6] = sh->tri;
     const int nt = sh->n;

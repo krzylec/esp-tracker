@@ -14,7 +14,7 @@
 
 // v3 added saver_s inside the former tail padding: the blob size must stay the same so v2 settings migrate
 _Static_assert(sizeof(settings_t) == 136, "settings_t size changed: add a real migration");
-_Static_assert(sizeof(ui_cfg_t) == 27, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
+_Static_assert(sizeof(ui_cfg_t) == 29, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
 #define NS "tracker"
 #define KEY "cfg"
 
@@ -172,7 +172,7 @@ static void ui_defaults(ui_cfg_t *u)
                     .saver_items = RADAR_I_ALL & ~RADAR_I_TRAILS, .saver_detail = SAVER_DETAIL_DEF,
                     .night_hide_home = 0, .night_hide_saver_clock = 0, .night_hide_radar_text = 0,
                     .pclean_on = 0, .pclean_h = PCLEAN_H_DEF, .pclean_min = PCLEAN_MIN_DEF,
-                    .night_sim = 0, .clock_tap = 0};
+                    .night_sim = 0, .clock_tap = 0, .clock_pos = 0, .radar_clock_pos = 0};
 }
 
 void uicfg_defaults(ui_cfg_t *out) { ui_defaults(out); }
@@ -221,6 +221,8 @@ static void ui_sanitize(ui_cfg_t *u)
     if (u->pclean_min < PCLEAN_MIN_MIN || u->pclean_min > PCLEAN_MIN_MAX) u->pclean_min = PCLEAN_MIN_DEF;
     u->night_sim = !!u->night_sim;
     u->clock_tap = !!u->clock_tap;
+    if (u->clock_pos >= CLOCK_POS_COUNT) u->clock_pos = 0;
+    if (u->radar_clock_pos >= CLOCK_POS_COUNT) u->radar_clock_pos = 0;
 }
 
 static void ui_apply_tz(const ui_cfg_t *u)
@@ -325,9 +327,10 @@ esp_err_t settings_init(void)
         // blob growth: older blobs (12 bytes, up to show_seconds) keep their values, the appended fields get defaults
         const size_t L0 = offsetof(ui_cfg_t, saver_clock_size), L1 = offsetof(ui_cfg_t, fit_inset), L2 = offsetof(ui_cfg_t, fit_dx),
                      L3 = offsetof(ui_cfg_t, saver_items), L4 = offsetof(ui_cfg_t, night_hide_home),
-                     L5 = offsetof(ui_cfg_t, night_sim), L6 = offsetof(ui_cfg_t, clock_tap);
+                     L5 = offsetof(ui_cfg_t, night_sim), L6 = offsetof(ui_cfg_t, clock_tap),
+                     L7 = offsetof(ui_cfg_t, clock_pos);
         if (nvs_get_blob(h, UI_KEY, &u, &len) == ESP_OK &&
-            (len == sizeof(u) || len == L0 || len == L1 || len == L2 || len == L3 || len == L4 || len == L5 || len == L6)) {
+            (len == sizeof(u) || len == L0 || len == L1 || len == L2 || len == L3 || len == L4 || len == L5 || len == L6 || len == L7)) {
             if (len == L0) { u.saver_clock_size = s_ui.saver_clock_size; u.volume = s_ui.volume; }  // fields appended later get defaults
             if (len <= L1) u.fit_inset = s_ui.fit_inset;
             if (len <= L2) { u.fit_dx = 0; u.fit_dy = 0; }
@@ -339,6 +342,7 @@ esp_err_t settings_init(void)
             }
             if (len <= L5) u.night_sim = s_ui.night_sim;
             if (len <= L6) u.clock_tap = s_ui.clock_tap;
+            if (len <= L7) { u.clock_pos = s_ui.clock_pos; u.radar_clock_pos = s_ui.radar_clock_pos; }
             ui_sanitize(&u);
             s_ui = u;
         }

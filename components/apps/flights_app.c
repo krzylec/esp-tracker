@@ -94,10 +94,10 @@ static float snap_age_s(void)
 }
 
 // pixel position of an aircraft, optionally advanced along its track
-static void to_screen(const aircraft_t *a, int cx, int cy, float scale, bool smooth, int *x, int *y)
+static void to_screen(const aircraft_t *a, int cx, int cy, float scale, uint8_t smooth, int *x, int *y)
 {
     float e, n;
-    flights_extrapolate(a, smooth ? snap_age_s() : 0, &e, &n);
+    flights_extrapolate_lvl(a, smooth ? snap_age_s() : 0, smooth, &e, &n);
     *x = cx + (int)lroundf(e * scale);  // rounding, not truncation: truncation makes the icon stick at the center and hop 2 px across it
     *y = cy - (int)lroundf(n * scale);
 }
@@ -158,7 +158,9 @@ static bool s_sv_hide_text;  // night mode hides the text of the screensaver rad
 static unsigned items_now(void) { return s_in_saver ? s_sv_items : s_cfg.radar_items; }
 static bool shows(unsigned item) { return (items_now() & item) != 0; }
 static bool sweep_on(void) { return shows(RADAR_I_SWEEP); }
-static int face_pct(void) { return s_in_saver ? s_sv_detail : 100; }  // brightness of the static radar face
+static int face_pct(void) { return s_in_saver ? s_sv_detail : s_cfg.radar_detail; }  // brightness of the static radar face
+// look values (rings, theme, labels, ...) of the side that is on screen: the awake radar's or the screensaver's own
+static radar_look_t look(void) { return flights_look(&s_cfg, s_in_saver); }
 static bool s_map_complete = true;     // all tiles of the last map paint were available
 static uint32_t s_map_try_ms;
 // weather overlay (RainViewer): painted over the map, under the rings. With the loop on, the map layer (basemap + vectors) is cached in
@@ -182,6 +184,33 @@ static int s_prev_n;
 static int s_prev_head = -1;           // sweep head bucket of the previous frame (-1: no wedge drawn)
 static bool s_full;                    // next frame must redraw the whole canvas
 
+// Animation state of the higher smoothing levels (flight_smooth_t.heading_tau_s / fade_s), one entry per aircraft, matched by ICAO
+// hex because the list is re-sorted at every update. PSRAM, allocated once per radar instance: NULL just means no extra smoothing.
+#define FADE_MAX 8  // aircraft fading out at the same time; more simply vanish
+typedef struct {
+    uint32_t key;               // hash of the ICAO hex
+    uint32_t t_ms, born_ms;     // last heading step; first seen
+    float hdg;                  // drawn heading, degrees
+    float e, n;                 // last drawn position, nm from the center
+    uint16_t col;               // RGB565 of the last drawn icon
+    uint8_t kind;               // fi_kind_t
+    bool heavy, vis, used, seen;  // vis: drawn as an icon in the previous frame
+} ac_anim_t;
+typedef struct {
+    float e, n, hdg;
+    uint32_t start_ms;
+    uint16_t col;
+    uint8_t kind;
+    bool heavy;
+} ac_fade_t;
+typedef struct {
+    ac_anim_t st[FLIGHTS_MAX];
+    ac_fade_t fade[FADE_MAX];
+    int16_t slot[FLIGHTS_MAX];  // list index -> st index of this frame (-1: none)
+    int hw, n_fade;             // st entries in use are below hw
+} anim_t;
+static anim_t *s_anim;
+
 static void tables_free(void);
 static void tables_free_pre(void) { tables_free(); }  // a previous instance may still be fading out
 
@@ -192,6 +221,7 @@ static bool tables_init(void)
     s_bg = heap_caps_aligned_alloc(64, W * W * 2, MALLOC_CAP_SPIRAM);
     s_dyn = heap_caps_calloc(2 * MAX_DYN, sizeof(rect_t), MALLOC_CAP_SPIRAM);
     if (!s_bg || !s_dyn) { heap_caps_free(s_bg); heap_caps_free(s_dyn); s_bg = NULL; s_dyn = NULL; return false; }
+    s_anim = heap_caps_calloc(1, sizeof(*s_anim), MALLOC_CAP_SPIRAM);  // optional: without it the radar only skips the extra smoothing
     if (s_pix && s_tab_r == R_PX) {  // the (expensive: atan2 over ~140k pixels) geometry tables are still valid: reuse them
         s_static_key = ~0ULL;
         s_static_radius = -1;
@@ -256,6 +286,7 @@ static void tables_free(void)
 {
     if (s_bg) { heap_caps_free(s_bg); s_bg = NULL; }
     if (s_dyn) { heap_caps_free(s_dyn); s_dyn = NULL; }
+    if (s_anim) { heap_caps_free(s_anim); s_anim = NULL; }
     if (s_bgmap) { heap_caps_free(s_bgmap); s_bgmap = NULL; }
     s_bgmap_valid = false;
     s_wx_key = ~0ULL;
@@ -284,6 +315,65 @@ static void draw_dot(uint16_t *cbuf, int x, int y, uint32_t rgb, uint32_t opa)
             int px = x + dx;
             if (px < 0 || px >= CANVAS_SIZE) continue;
             cbuf[py * CANVAS_SIZE + px] = blend565(cbuf[py * CANVAS_SIZE + px], col, al);
+        }
+    }
+}
+
+// Sprite mask nearest to a heading: the plain look uses every second mask (10 degrees), the fine one all of them (5 degrees).
+static int heading_step(float deg, bool fine)
+{
+    const int steps = fine ? FI_HEADINGS : FI_HEADINGS / 2;
+    int hb = (int)(deg / (360.0f / steps) + 0.5f) % steps;
+    if (hb < 0) hb += steps;
+    return fine ? hb : hb * 2;
+}
+
+static int frac16(float v)  // fractional part in 1/16 pixel, 0..15
+{
+    const int f = (int)((v - floorf(v)) * 16.0f);
+    return f > 15 ? 15 : f;
+}
+
+// Mask blended with its center on pixel (x, y). opa 0..255.
+static void blit_mask(uint16_t *cbuf, const uint8_t *m, int x, int y, uint16_t col, uint32_t opa)
+{
+    const int x0 = x - FI_SPR_C, y0 = y - FI_SPR_C;
+    for (int sy = 0; sy < FI_SPR; sy++) {
+        const int py = y0 + sy;
+        if (py < 0 || py >= CANVAS_SIZE) continue;
+        uint16_t *row = cbuf + py * CANVAS_SIZE;
+        const uint8_t *mr = m + sy * FI_SPR;
+        for (int sx = 0; sx < FI_SPR; sx++) {
+            const uint32_t mv = mr[sx];
+            if (!mv) continue;
+            const int px = x0 + sx;
+            if (px < 0 || px >= CANVAS_SIZE) continue;
+            const uint32_t al = (mv * opa + 1023) >> 11;  // 0..32
+            if (al) row[px] = blend565(row[px], col, al);
+        }
+    }
+}
+
+// Same, with the icon moved right / down by fx / 16 and fy / 16 of a pixel (bilinear shift of the mask: the drift of a slow aircraft
+// is no longer a one pixel hop every few seconds). Writes at most pixels x - FI_SPR_C .. x + FI_SPR_C - 1, inside the rectangle
+// blit_mask would dirty; the outermost mask row / column is empty by construction (the rasterizer keeps a margin).
+static void blit_mask_sub(uint16_t *cbuf, const uint8_t *m, int x, int y, int fx, int fy, uint16_t col, uint32_t opa)
+{
+    const int x0 = x - FI_SPR_C, y0 = y - FI_SPR_C;
+    for (int sy = 1; sy < FI_SPR; sy++) {
+        const int py = y0 + sy;
+        if (py < 0 || py >= CANVAS_SIZE) continue;
+        uint16_t *row = cbuf + py * CANVAS_SIZE;
+        const uint8_t *ra = m + sy * FI_SPR, *rb = ra - FI_SPR;
+        for (int sx = 1; sx < FI_SPR; sx++) {
+            const uint32_t top = (uint32_t)(ra[sx] * (16 - fx) + ra[sx - 1] * fx);
+            const uint32_t bot = (uint32_t)(rb[sx] * (16 - fx) + rb[sx - 1] * fx);
+            const uint32_t cov = (top * (uint32_t)(16 - fy) + bot * (uint32_t)fy) >> 8;  // 0..255
+            if (!cov) continue;
+            const int px = x0 + sx;
+            if (px < 0 || px >= CANVAS_SIZE) continue;
+            const uint32_t al = (cov * opa + 1023) >> 11;
+            if (al) row[px] = blend565(row[px], col, al);
         }
     }
 }
@@ -333,7 +423,7 @@ static void wedge_update(int head, int len)
     uint16_t *px = (uint16_t *)s_cbuf;
     const uint16_t *bg = (const uint16_t *)s_bg;
     memset(s_wtiles, 0, sizeof(s_wtiles));
-    const int style = s_cfg.sweep_style;
+    const int style = *look().sweep_style;
     if (style != s_wstyle) wedge_table(style);
     const bool dual = style == SWEEP_DUAL && head >= 0;
     if (len > s_wlen) len = s_wlen;
@@ -355,7 +445,7 @@ static void wedge_update(int head, int len)
         }
     }
     if (head >= 0) {
-        const vm_theme_t *th = vm_theme_get(s_cfg.theme);
+        const vm_theme_t *th = vm_theme_get(*look().theme);
         const uint16_t wedge = vm_col565(th->wedge, 85), beam = vm_col565(th->beam, 100);
         for (int j = 0; j < nh; j++)
             for (int d = 0; d < len; d++) {
@@ -397,8 +487,9 @@ static void draw_static_layer(bool reuse_map)
 {
     lv_layer_t layer_s;
     int mv = map_view();
-    const vm_theme_t *th = vm_theme_get(s_cfg.theme);
-    vectormap_set_style(s_cfg.theme, s_in_saver ? s_cfg.saver_map_layers : s_cfg.map_layers, s_cfg.line_bright, s_cfg.line_width, s_sv_detail);
+    const radar_look_t lk = look();
+    const vm_theme_t *th = vm_theme_get(*lk.theme);
+    vectormap_set_style(*lk.theme, *lk.map_layers, *lk.line_bright, *lk.line_width, s_sv_detail);
     const bool have_pos = s_f.center_lat != 0 || s_f.center_lon != 0;
     const bool wx = wx_wanted();
     const int r = view_nm();
@@ -462,10 +553,11 @@ static void draw_static_layer(bool reuse_map)
     arc.width = 1;
     const int fp = face_pct();
     const uint32_t ring_text = dim_rgb(th->ring_text, fp);
+    const int rings = *lk.rings;
     if (shows(RADAR_I_RINGS)) {
         arc.color = lv_color_hex(dim_rgb(th->ring, fp));
-        for (int i = 1; i <= s_cfg.rings; i++) {
-            arc.radius = R_PX * i / s_cfg.rings;
+        for (int i = 1; i <= rings; i++) {
+            arc.radius = R_PX * i / rings;
             lv_draw_arc(layer, &arc);
         }
         lv_draw_line_dsc_t ln;
@@ -498,12 +590,13 @@ static void draw_static_layer(bool reuse_map)
         }
     }
     char tmp[40];
-    for (int i = 1; shows(RADAR_I_COMPASS) && i <= s_cfg.rings; i++) {  // distance labels along the vertical axis
-        float nm = (float)radius * i / s_cfg.rings;
+    // distance labels along the vertical axis: they name the rings, so without rings there is nothing to label
+    for (int i = 1; shows(RADAR_I_COMPASS) && shows(RADAR_I_RINGS) && i <= rings; i++) {
+        float nm = (float)radius * i / rings;
         float v = s_cfg.unit_dist == UNIT_DIST_KM ? nm * 1.852f : s_cfg.unit_dist == UNIT_DIST_MI ? nm * 1.15078f : nm;
-        if (i == s_cfg.rings) snprintf(tmp, sizeof(tmp), "%.0f %s", v, flights_unit_dist(&s_cfg));
+        if (i == rings) snprintf(tmp, sizeof(tmp), "%.0f %s", v, flights_unit_dist(&s_cfg));
         else snprintf(tmp, sizeof(tmp), "%.0f", v);
-        int ly = (i == s_cfg.rings) ? cy - R_PX + 24 : cy - R_PX * i / s_cfg.rings + 4;  // outer label one row below the N mark
+        int ly = (i == rings) ? cy - R_PX + 24 : cy - R_PX * i / rings + 4;  // outer label one row below the N mark
         draw_text(layer, tmp, cx + 7, ly, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
     }
     // (the weather source/time caption lives in the statistics overlay: long press on the radar)
@@ -525,6 +618,88 @@ static void add_dyn(rect_t *list, int *n, int x1, int y1, int x2, int y2)
     if (x2 < x1 || y2 < y1) return;
     list[*n] = (rect_t){(int16_t)x1, (int16_t)y1, (int16_t)x2, (int16_t)y2};
     (*n)++;
+}
+
+static uint32_t hex_key(const char *hex)  // FNV-1a
+{
+    uint32_t h = 2166136261u;
+    for (; *hex; hex++) h = (h ^ (uint8_t)*hex) * 16777619u;
+    return h;
+}
+
+static void anim_reset(void)
+{
+    if (s_anim && (s_anim->hw || s_anim->n_fade)) memset(s_anim, 0, sizeof(*s_anim));
+}
+
+// Once per frame, before drawing: matches the list with the animation state. The drawn heading of every aircraft follows its track
+// along the shortest arc, new ones get a birth time (fade-in), and one that left the list becomes a fade-out entry (it is drawn
+// again in this very frame, so there is no gap). anim->slot[i] tells the state entry of list item i, -1 when the table is full.
+static void anim_begin(uint32_t now, const flight_smooth_t *sp)
+{
+    anim_t *an = s_anim;
+    for (int j = 0; j < an->hw; j++) an->st[j].seen = false;
+    for (int i = 0; i < s_f.count; i++) {
+        const aircraft_t *a = &s_f.list[i];
+        const uint32_t key = hex_key(a->hex);
+        int j = (i < an->hw && an->st[i].used && an->st[i].key == key) ? i : -1;  // the order rarely changes: try the same slot first
+        for (int k = 0; j < 0 && k < an->hw; k++)
+            if (an->st[k].used && an->st[k].key == key) j = k;
+        an->slot[i] = (int16_t)j;
+        if (j < 0) continue;
+        ac_anim_t *st = &an->st[j];
+        st->seen = true;
+        float tgt = fmodf(a->track, 360.0f);
+        if (tgt < 0) tgt += 360.0f;
+        float dt = (float)(now - st->t_ms) / 1000.0f;
+        if (dt > 1.0f) dt = 1.0f;  // after a pause the heading catches up at once
+        float d = fmodf(tgt - st->hdg + 540.0f, 360.0f) - 180.0f;  // shortest arc, -180..180
+        st->hdg += d * (1.0f - expf(-dt / sp->heading_tau_s));
+        if (st->hdg < 0) st->hdg += 360.0f;
+        if (st->hdg >= 360.0f) st->hdg -= 360.0f;
+        st->t_ms = now;
+    }
+    for (int j = 0; j < an->hw; j++) {  // left the list
+        ac_anim_t *st = &an->st[j];
+        if (!st->used || st->seen) continue;
+        if (st->vis && sp->fade_s > 0 && an->n_fade < FADE_MAX)
+            an->fade[an->n_fade++] = (ac_fade_t){.e = st->e, .n = st->n, .hdg = st->hdg, .start_ms = now, .col = st->col, .kind = st->kind, .heavy = st->heavy};
+        st->used = false;
+    }
+    int fj = 0;
+    for (int i = 0; i < s_f.count; i++) {  // new ones take a free entry
+        if (an->slot[i] >= 0) continue;
+        while (fj < FLIGHTS_MAX && an->st[fj].used) fj++;
+        if (fj >= FLIGHTS_MAX) break;
+        float tgt = fmodf(s_f.list[i].track, 360.0f);
+        if (tgt < 0) tgt += 360.0f;
+        an->st[fj] = (ac_anim_t){.key = hex_key(s_f.list[i].hex), .t_ms = now, .born_ms = now, .hdg = tgt, .used = true, .seen = true};
+        if (fj >= an->hw) an->hw = fj + 1;
+        an->slot[i] = (int16_t)fj;
+    }
+}
+
+// Aircraft that left the list: their icons fade out where they were last drawn (half a second of flight is under a pixel).
+static void draw_fades(uint16_t *cbuf, uint32_t now, const flight_smooth_t *sp, int cx, int cy, float scale, int radius, rect_t *cur,
+                       int *cur_n)
+{
+    anim_t *an = s_anim;
+    const uint32_t fade_ms = (uint32_t)(sp->fade_s * 1000.0f);
+    for (int k = an->n_fade - 1; k >= 0; k--) {
+        const ac_fade_t *f = &an->fade[k];
+        const uint32_t age = now - f->start_ms;
+        if (age >= fade_ms) {
+            an->fade[k] = an->fade[--an->n_fade];
+            continue;
+        }
+        if (hypotf(f->e, f->n) > radius * 1.04f) continue;
+        const uint8_t *m = fi_sprite_get((fi_kind_t)f->kind, f->heavy, heading_step(f->hdg, true));
+        if (!m) continue;
+        const float xf = cx + f->e * scale, yf = cy - f->n * scale;
+        const int xs = (int)floorf(xf), ys = (int)floorf(yf);
+        blit_mask_sub(cbuf, m, xs, ys, frac16(xf), frac16(yf), f->col, 255u * (fade_ms - age) / fade_ms);
+        add_dyn(cur, cur_n, xs - FI_SPR_C, ys - FI_SPR_C, xs + FI_SPR_C, ys + FI_SPR_C);
+    }
 }
 
 static void restore_rect(const rect_t *r)
@@ -688,10 +863,11 @@ static void render_radar(void)
     int64_t t_start = esp_timer_get_time();
     int radius = view_nm();
     uint32_t now0 = lv_tick_get();
-    uint64_t key = (uint64_t)s_cfg.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
+    const radar_look_t lk = look();
+    uint64_t key = (uint64_t)*lk.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
     key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && radius > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
-    key = key * 1000003u + (uint64_t)(s_cfg.theme | (s_cfg.line_bright << 8) | (s_cfg.line_width << 16)) + ((uint64_t)(s_in_saver ? s_cfg.saver_map_layers : s_cfg.map_layers) << 24);  // look of map + radar face
-    key = key * 1000003u + items_now() + (s_in_saver ? 0x100u + ((uint64_t)s_sv_detail << 9) : 0);  // radar parts (+ saver level)
+    key = key * 1000003u + (uint64_t)(*lk.theme | (*lk.line_bright << 8) | (*lk.line_width << 16)) + ((uint64_t)*lk.map_layers << 24);  // look of map + radar face
+    key = key * 1000003u + items_now() + (s_in_saver ? 0x100u : 0) + ((uint64_t)face_pct() << 9);  // radar parts + brightness of the face
     int mv = map_view();
     if (mv) {  // the map depends on its kind and the view center (the raster basemap also on which tiles have arrived, see below)
         key = key * 1000003u + 1 + mv + ((uint64_t)s_cfg.map_bright << 16);  // brightness change rebuilds the layer
@@ -754,8 +930,8 @@ static void render_radar(void)
     uint32_t now = lv_tick_get();
     float sweep_deg = 0;
     if (sweep_on()) {
-        sweep_deg = fmodf((float)now / (s_cfg.sweep_s * 1000.0f) * 360.0f, 360.0f);
-        wedge_update((int)(sweep_deg * (256.0f / 360.0f)) & 255, s_cfg.sweep_style == SWEEP_BEAM ? 3 : WEDGE_N);
+        sweep_deg = fmodf((float)now / (*lk.sweep_s * 1000.0f) * 360.0f, 360.0f);
+        wedge_update((int)(sweep_deg * (256.0f / 360.0f)) & 255, *lk.sweep_style == SWEEP_BEAM ? 3 : WEDGE_N);
     } else if (s_prev_head >= 0) {
         wedge_update(-1, 0);  // sweep was switched off: remove the old wedge
     }
@@ -778,20 +954,32 @@ static void render_radar(void)
     {
         uint16_t *cbuf = (uint16_t *)s_cbuf;
         // wide views (500 nm and more) use the smallest sprite so that many icons stay readable
-        const int ssz = radius >= 500 ? 1 : (s_cfg.icon_size >= 1 && s_cfg.icon_size <= 3 ? s_cfg.icon_size : 2);
+        const int ssz = radius >= 500 ? 1 : (*lk.icon_size >= 1 && *lk.icon_size <= 3 ? *lk.icon_size : 2);
         // few aircraft in view (close zoom) get larger icons; the count uses the distance from the center, not the extrapolated position
         int in_view = 0;
         if (show_ac)
             for (int i = 0; i < s_f.count; i++)
                 if (s_f.list[i].dist_nm <= radius) in_view++;
         fi_frame_begin(ICON_NEW_PER_FRAME, ssz - 1, fi_boost_for_count(in_view));
+        const flight_smooth_t *sp = flights_smooth_params(s_cfg.smooth);
+        const bool anim = s_anim && show_ac && sp->heading_tau_s > 0;  // drawn heading, fades
+        if (anim) {
+            anim_begin(now, sp);
+            draw_fades(cbuf, now, sp, cx, cy, scale, radius, cur, &cur_n);
+        } else {
+            anim_reset();
+        }
+        const uint32_t fade_in_ms = (uint32_t)(sp->fade_s * 1000.0f);
         for (int i = s_f.count - 1; i >= 0; i--) {
             const aircraft_t *a = &s_f.list[i];
             s_vis[i] = false;
+            ac_anim_t *as = anim && s_anim->slot[i] >= 0 ? &s_anim->st[s_anim->slot[i]] : NULL;
+            if (as) as->vis = false;
             if (!show_ac) continue;
             float ee, nn;
-            flights_extrapolate(a, s_cfg.smooth ? snap_age_s() : 0, &ee, &nn);
+            flights_extrapolate_lvl(a, s_cfg.smooth ? snap_age_s() : 0, s_cfg.smooth, &ee, &nn);
             if (hypotf(ee, nn) > radius * 1.04f) continue;
+            const float xf = (float)cx + ee * scale, yf = (float)cy - nn * scale;
             int x = cx + (int)lroundf(ee * scale), y = cy - (int)lroundf(nn * scale);
             s_ax[i] = (int16_t)x;
             s_ay[i] = (int16_t)y;
@@ -801,7 +989,7 @@ static void render_radar(void)
                 float brg = atan2f(ee, nn) * 180.0f / (float)M_PI;
                 if (brg < 0) brg += 360;
                 float delta = fmodf(sweep_deg - brg + 360.0f, 360.0f);  // degrees since the sweep passed
-                if (s_cfg.sweep_style == SWEEP_DUAL) delta = fmodf(delta, 180.0f);  // two beams: the nearer one counts
+                if (*lk.sweep_style == SWEEP_DUAL) delta = fmodf(delta, 180.0f);  // two beams: the nearer one counts
                 opa = (uint32_t)(255.0f * (0.28f + 0.72f * expf(-delta / 150.0f)));
             }
             if (lod && i >= ICON_MAX && !s_lab[i] && !(s_sel[0] && !strcmp(a->hex, s_sel)) &&
@@ -810,10 +998,14 @@ static void render_radar(void)
                 add_dyn(cur, &cur_n, x - 2, y - 2, x + 2, y + 2);
                 continue;
             }
-            int hb = ((int)(a->track / (360.0f / FI_HEADINGS) + 0.5f)) % FI_HEADINGS;
-            if (hb < 0) hb += FI_HEADINGS;
+            if (as && fade_in_ms) {  // new aircraft: fade in
+                const uint32_t born = now - as->born_ms;
+                if (born < fade_in_ms) opa = opa * born / fade_in_ms;
+            }
+            const int hb = heading_step(as ? as->hdg : a->track, sp->fine_heading);
             const bool heavy = a->cat[0] == 'A' && a->cat[1] == '5';
-            const uint8_t *m = fi_sprite_get(fi_kind_of(a), heavy, hb);
+            const fi_kind_t kind = fi_kind_of(a);
+            const uint8_t *m = fi_sprite_get(kind, heavy, hb);
             if (!m) {  // sprite not ready yet (or no memory): a dot for now
                 draw_dot(cbuf, x, y, aircraft_color(a), opa);
                 add_dyn(cur, &cur_n, x - 2, y - 2, x + 2, y + 2);
@@ -821,22 +1013,15 @@ static void render_radar(void)
             }
             uint32_t rgb = aircraft_color(a);
             uint16_t col = (uint16_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x001F));
-            int x0 = x - FI_SPR_C, y0 = y - FI_SPR_C;
-            for (int sy = 0; sy < FI_SPR; sy++) {
-                int py = y0 + sy;
-                if (py < 0 || py >= CANVAS_SIZE) continue;
-                uint16_t *row = cbuf + py * CANVAS_SIZE;
-                const uint8_t *mr = m + sy * FI_SPR;
-                for (int sx = 0; sx < FI_SPR; sx++) {
-                    uint32_t mv = mr[sx];
-                    if (!mv) continue;
-                    int px = x0 + sx;
-                    if (px < 0 || px >= CANVAS_SIZE) continue;
-                    uint32_t al = (mv * opa + 1023) >> 11;  // 0..32
-                    if (al) row[px] = blend565(row[px], col, al);
-                }
+            if (as) { as->vis = true; as->e = ee; as->n = nn; as->col = col; as->kind = (uint8_t)kind; as->heavy = heavy; }
+            if (sp->subpixel) {  // the icon sits on the exact position: the rectangle follows the floor, the mask the fraction
+                const int xs = (int)floorf(xf), ys = (int)floorf(yf);
+                blit_mask_sub(cbuf, m, xs, ys, frac16(xf), frac16(yf), col, opa);
+                add_dyn(cur, &cur_n, xs - FI_SPR_C, ys - FI_SPR_C, xs + FI_SPR_C, ys + FI_SPR_C);
+            } else {
+                blit_mask(cbuf, m, x, y, col, opa);
+                add_dyn(cur, &cur_n, x - FI_SPR_C, y - FI_SPR_C, x + FI_SPR_C, y + FI_SPR_C);
             }
-            add_dyn(cur, &cur_n, x - FI_SPR_C, y - FI_SPR_C, x + FI_SPR_C, y + FI_SPR_C);
         }
     }
 
@@ -860,11 +1045,14 @@ static void render_radar(void)
             int px = 0, py = 0, cur_x, cur_y;
             int bx1 = 32767, by1 = 32767, bx2 = -1, by2 = -1;
             to_screen(a, cx, cy, scale, s_cfg.smooth, &cur_x, &cur_y);
-            for (int k = 0; k <= a->trail_n; k++) {
+            // the feed keeps the longer of the two lengths; this look draws only its own number of the newest points
+            const int tn = a->trail_n < *lk.trails ? a->trail_n : *lk.trails;
+            const int t0 = a->trail_n - tn;
+            for (int k = 0; k <= tn; k++) {
                 int x, y;
-                if (k < a->trail_n) {
-                    x = cx + (int)(a->trail[k].east * scale);
-                    y = cy - (int)(a->trail[k].north * scale);
+                if (k < tn) {
+                    x = cx + (int)(a->trail[t0 + k].east * scale);
+                    y = cy - (int)(a->trail[t0 + k].north * scale);
                 } else {
                     x = cur_x; y = cur_y;
                 }
@@ -874,7 +1062,7 @@ static void render_radar(void)
                 if (y > by2) by2 = y;
                 if (k > 0) {
                     tl.p1.x = px; tl.p1.y = py; tl.p2.x = x; tl.p2.y = y;
-                    tl.opa = (lv_opa_t)(TRAIL_OPA_MIN + (TRAIL_OPA_MAX - TRAIL_OPA_MIN) * k / (a->trail_n + 1));  // older = fainter
+                    tl.opa = (lv_opa_t)(TRAIL_OPA_MIN + (TRAIL_OPA_MAX - TRAIL_OPA_MIN) * k / (tn + 1));  // older = fainter
                     lv_draw_line(layer, &tl);
                 }
                 px = x; py = y;
@@ -900,10 +1088,10 @@ static void render_radar(void)
             if (!((a->flags & FLIGHT_F_EMERGENCY) && !blink)) lv_draw_arc(layer, &arc);
         }
         // labels
-        if (s_cfg.labels != LABEL_NONE && (s_lab[i] || sel) && shows(RADAR_I_LABELS)) {
+        if (*lk.labels != LABEL_NONE && (s_lab[i] || sel) && shows(RADAR_I_LABELS)) {
             char alt[16], t[32];
             flights_fmt_alt(&s_cfg, a, alt, sizeof(alt));
-            switch (s_cfg.labels) {
+            switch (*lk.labels) {
             case LABEL_TYPE: snprintf(t, sizeof(t), "%s", a->type[0] ? a->type : a->callsign); break;
             case LABEL_ALT: snprintf(t, sizeof(t), "%s", alt); break;
             case LABEL_CALLSIGN_ALT: snprintf(t, sizeof(t), "%s %s", a->callsign, alt); break;
@@ -1039,6 +1227,13 @@ static void apply_frame_rate(void)
     else if (sweep_on()) ms = FRAME_MS;
     else if (s_cfg.smooth || s_f.alert || shows(RADAR_I_TRAILS)) ms = 400;
     else ms = 1000;
+    // the smoother levels redraw faster, but only while something moves (a corrected position, a turn, a fade are all in motion too)
+    const flight_smooth_t *sp = flights_smooth_params(s_cfg.smooth);
+    if (sp->frame_ms && sp->frame_ms < ms && shows(RADAR_I_AIRCRAFT)) {
+        bool moving = s_anim && s_anim->n_fade > 0;
+        for (int i = 0; i < s_f.count && !moving; i++) moving = flights_aircraft_moves(&s_f.list[i]);
+        if (moving) ms = sp->frame_ms;
+    }
     s_base_ms = s_cur_ms = ms;
     lv_timer_set_period(s_frame, ms);
 }
@@ -1378,26 +1573,35 @@ static void zoom_show(void)
 
 static void zoom_touched(lv_event_t *e) { zoom_show(); }  // dragging keeps the slider visible
 
-// screensaver clock: small dim time at the top of the radar (moves with the burn-in drift because it is a child of the screen)
+// screensaver clock: small dim time at the top, center or bottom of the radar (moves with the burn-in drift because it is a child of the screen)
 static lv_obj_t *s_saver_clock;
 static lv_timer_t *s_clock_timer;
 
 static int s_clock_sz = -1;  // size applied to the label (ui_cfg_t.saver_clock_size)
+static int s_clock_pos = -1; // position applied to the label (ui_cfg_t.radar_clock_pos)
 static int s_clock_pct = -1; // brightness applied to the label (ui_cfg_t.saver_detail)
 #define SAVER_CLOCK_RGB 0x9aa3ad
+#define SAVER_CLOCK_TOP_DY (-150)         // label center above the screen center; the bottom position mirrors it
+#define SAVER_CLOCK_TOP_DY_LARGE (-135)   // large size (taller label)
+#define SAVER_CLOCK_OWN_CLEAR 22          // center position: free pixels between the label and the own-position mark / ring cross
 
-static void apply_clock_size(int sz)
+static void apply_clock_size(int sz, int pos)
 {
-    if (sz == s_clock_sz || !s_saver_clock) return;
-    s_clock_sz = sz;
+    if ((sz == s_clock_sz && pos == s_clock_pos) || !s_saver_clock) return;
     const bool big = sz >= 2;
-    lv_obj_set_style_text_font(s_saver_clock, big ? &lv_font_montserrat_48 : &lv_font_montserrat_28, 0);
-    lv_obj_set_width(s_saver_clock, 230);
-    lv_obj_set_style_text_align(s_saver_clock, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_transform_scale(s_saver_clock, sz == 3 ? 384 : 256, 0);  // 3 = large: the 48 px font at 150%
-    lv_obj_set_style_transform_pivot_x(s_saver_clock, 115, 0);
-    lv_obj_set_style_transform_pivot_y(s_saver_clock, big ? 28 : 16, 0);
-    lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0, sz == 3 ? -135 : -150);
+    const int half_h = (big ? 28 : 16) * (sz == 3 ? 384 : 256) / 256;  // label half height after scaling (= pivot y * scale)
+    s_clock_pos = pos;
+    if (sz != s_clock_sz) {
+        s_clock_sz = sz;
+        lv_obj_set_style_text_font(s_saver_clock, big ? &lv_font_montserrat_48 : &lv_font_montserrat_28, 0);
+        lv_obj_set_width(s_saver_clock, 230);
+        lv_obj_set_style_text_align(s_saver_clock, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_transform_scale(s_saver_clock, sz == 3 ? 384 : 256, 0);  // 3 = large: the 48 px font at 150%
+        lv_obj_set_style_transform_pivot_x(s_saver_clock, 115, 0);
+        lv_obj_set_style_transform_pivot_y(s_saver_clock, big ? 28 : 16, 0);
+    }
+    lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0,
+                 ui_clock_dy(pos, sz == 3 ? SAVER_CLOCK_TOP_DY_LARGE : SAVER_CLOCK_TOP_DY, -(half_h + SAVER_CLOCK_OWN_CLEAR)));
 }
 
 // screensaver parts may change from the panel while the saver runs: pick them up (once a second, from the clock tick)
@@ -1422,7 +1626,7 @@ static void saver_clock_tick(lv_timer_t *t)
     saver_cfg_refresh(&u, night);
     const bool night_off = night && u.night_hide_saver_clock;
     if (!s_in_saver || u.saver_clock_size == 0 || night_off || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); return; }
-    apply_clock_size(u.saver_clock_size);
+    apply_clock_size(u.saver_clock_size, u.radar_clock_pos);
     if (s_clock_pct != s_sv_detail) {
         s_clock_pct = s_sv_detail;
         lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(dim_rgb(SAVER_CLOCK_RGB, s_clock_pct)), 0);
@@ -1583,9 +1787,10 @@ static void flights_create(lv_obj_t *scr)
 
     s_saver_clock = lv_label_create(scr);
     s_clock_sz = -1;
+    s_clock_pos = -1;
     lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(SAVER_CLOCK_RGB), 0);
     lv_label_set_text(s_saver_clock, "");
-    apply_clock_size(1);
+    apply_clock_size(1, UI_CLOCK_TOP);
     lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
     s_clock_timer = lv_timer_create(saver_clock_tick, 1000, NULL);
     lv_timer_pause(s_clock_timer);  // resumed by flights_on_saver(true)

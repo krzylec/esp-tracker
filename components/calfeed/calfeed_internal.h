@@ -7,17 +7,27 @@
 #include "esp_err.h"
 
 #define CAL_MAX_DOWNLOAD (256 * 1024)  // larger feeds are truncated (the earliest part is kept)
-#define CAL_MAX_EVENTS 64              // cached occurrences per source
+#define CAL_MAX_EVENTS 160             // cached occurrences per source (the earliest ones are kept when a feed has more)
 #define CAL_EVENT_TITLE 56
-#define CAL_HORIZON_S (48 * 3600)      // only occurrences starting within this time are kept
+#define CAL_EVENT_LOC 40
+#define CAL_EVENT_DESC 64
+#define CAL_PAST_DAYS 31               // occurrences are kept from this many days before today (month view of the Calendar app)
+#define CAL_HORIZON_DAYS 92            // only occurrences starting within this many days from now are kept
+#define CAL_HORIZON_S (CAL_HORIZON_DAYS * 86400)
+#define CAL_LEGACY_SPAN_S (48 * 3600)  // calfeed_events() keeps its original 48 h look-ahead
+#define CAL_MAX_DURATION_S (366 * 86400)
 #define CAL_PAST_GRACE_S 120           // an event that started up to this long ago may still be announced
 
 #define CAL_SEC_PER_DAY 86400
 
 typedef struct {
-    int64_t start;                     // unix seconds (UTC)
+    int64_t start;                     // unix seconds (UTC); all-day: local midnight of the first day
+    int64_t end;                       // unix seconds, == start when the feed gave no end; all-day: local midnight after the last day
     uint32_t id;                       // identifies one occurrence for the "already notified" ring
+    uint8_t all_day;
     char title[CAL_EVENT_TITLE];
+    char location[CAL_EVENT_LOC];
+    char description[CAL_EVENT_DESC];
 } cal_event_t;
 
 // ---------- ics_time.c ----------
@@ -44,7 +54,7 @@ int32_t cal_local_offset(const struct tm *local, int64_t now);  // device zone o
 // ---------- ics.c ----------
 typedef struct {
     int64_t now;                       // unix seconds
-    int64_t start;                     // window start: local midnight of today
+    int64_t start;                     // window start: local midnight of today minus CAL_PAST_DAYS
     int64_t horizon;                   // now + CAL_HORIZON_S
     int32_t local_off_sec;             // device zone, used for floating times and unknown TZIDs
 } ics_window_t;

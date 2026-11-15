@@ -19,6 +19,15 @@
 #define ORANGE 0xff9f43
 #define CARD 0x14181f
 
+// clock page layout: label centers relative to the screen center (digital face at the CENTER position)
+#define TIME_DY (-18)
+#define SEC_DY 36
+#define DATE_DY 52
+#define ZONE_DY 100
+#define DATE_DY_ANALOG 70
+// TOP / BOTTOM move the digital block this far up / down; with the large saver size the block still ends above the exit strip
+#define CLOCK_BLOCK_SHIFT 75
+
 enum { PG_CLOCK, PG_WORLD, PG_STOP, PG_TIMER, PG_ALARM, PG_N };
 
 // button / row ids
@@ -212,8 +221,12 @@ static void clock_update(const struct tm *tm, bool ok)
         lv_line_set_points(s_hand_m, s_pts_m, 2);
         lv_line_set_points(s_hand_s, s_pts_s, 2);
         set_vis(s_hand_s, u.show_seconds);
-        lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 70);
+        lv_obj_align(s_date, LV_ALIGN_CENTER, 0, DATE_DY_ANALOG);  // the dial fills the screen: the position setting does not apply
+        lv_obj_align(s_zone, LV_ALIGN_CENTER, 0, ZONE_DY);
     } else {
+        const int dy = ui_clock_dy(u.clock_pos, -CLOCK_BLOCK_SHIFT, 0);  // the whole digital block moves together
+        lv_obj_align(s_time, LV_ALIGN_CENTER, 0, TIME_DY + dy);
+        lv_obj_align(s_zone, LV_ALIGN_CENTER, 0, ZONE_DY + dy);
         if (u.clock_24h) strftime(b, sizeof(b), "%H:%M", tm);
         else { strftime(b, sizeof(b), "%I:%M", tm); if (b[0] == '0') memmove(b, b + 1, strlen(b)); }
         set_text(s_time, b);
@@ -228,8 +241,8 @@ static void clock_update(const struct tm *tm, bool ok)
         }
         if (u.show_seconds) { snprintf(b, sizeof(b), "%02d", tm->tm_sec); set_text(s_sec, b); }
         int grow = (sc - 256) * 48 / 256;  // keep the date and seconds below the enlarged time
-        lv_obj_align(s_date, LV_ALIGN_CENTER, 0, 52 + grow);
-        lv_obj_align(s_sec, LV_ALIGN_CENTER, 0, 36 + grow);
+        lv_obj_align(s_date, LV_ALIGN_CENTER, 0, DATE_DY + grow + dy);
+        lv_obj_align(s_sec, LV_ALIGN_CENTER, 0, SEC_DY + grow + dy);
     }
     strftime(b, sizeof(b), "%A, %d %B", tm);
     set_text(s_date, b);
@@ -265,10 +278,10 @@ static void build_clock(lv_obj_t *p)
     s_hand_h = mk_line(s_face, s_pts_h, 8, 0xffffff);
     s_hand_m = mk_line(s_face, s_pts_m, 5, 0xe8eaed);
     s_hand_s = mk_line(s_face, s_pts_s, 2, 0xff6b6b);
-    s_time = mk_label(p, &lv_font_montserrat_48, 0xffffff, 0, -18);
-    s_sec = mk_label(p, &lv_font_montserrat_28, ACCENT, 0, 36);
-    s_date = mk_label(p, &lv_font_montserrat_20, MUTED, 0, 52);
-    s_zone = mk_label(p, &lv_font_montserrat_14, 0x6b7280, 0, 100);
+    s_time = mk_label(p, &lv_font_montserrat_48, 0xffffff, 0, TIME_DY);
+    s_sec = mk_label(p, &lv_font_montserrat_28, ACCENT, 0, SEC_DY);
+    s_date = mk_label(p, &lv_font_montserrat_20, MUTED, 0, DATE_DY);
+    s_zone = mk_label(p, &lv_font_montserrat_14, 0x6b7280, 0, ZONE_DY);
     s_wait = mk_label(p, &lv_font_montserrat_20, MUTED, 0, 0);
 }
 

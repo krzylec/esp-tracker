@@ -19,6 +19,7 @@
 #define QR_SIZE 140
 
 static const char *CLK_SIZE[] = {"Off", "Small", "Medium", "Large"};
+static const char *const CLOCK_POS[CLOCK_POS_COUNT] = {"Top", "Center", "Bottom"};
 static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)"};
 static const char *ROT_NAME[] = {"0 deg", "90 deg", "180 deg", "270 deg", "Auto"};
 static const char *ALT_NAME[] = {"feet", "FL / ft", "meters"};
@@ -28,6 +29,7 @@ static const char *LABEL_NAME[] = {"None", "Callsign", "Type", "Altitude", "Call
 static const char *LABELRANK_NAME[] = {"Nearest", "Lowest", "Fastest", "Highest"};
 static const char *MAP_NAME[] = {"Off", "After wake", "Always"};
 static const char *SWEEP_NAME[] = {"Smooth trail", "Beam only", "Dual beam", "Long tail"};
+static const char *SMOOTH_NAME[FLIGHT_SMOOTH_COUNT] = {"Off", "Normal", "High", "Max"};
 
 static void saver_name(int s, char *b, size_t n)
 {
@@ -155,6 +157,7 @@ static void build_main(void)
     row_text("Info", ">", NAV(P_SYSTEM, 0));
     row_text("Display", ">", NAV(P_DISPLAY, 0));
     row_text("Screensaver", ">", NAV(P_SAVER, 0));
+    row_text("Radar look", ">", NAV(P_RADAR, LOOK_AWAKE));
     row_text("Clock & time", ">", NAV(P_CLOCK, 0));
     row_text("Wi-Fi", ">", NAV(P_WIFI, 0));
     row_text("Flights & map", ">", NAV(P_FLIGHTS, 0));
@@ -194,34 +197,60 @@ static void build_display(void)
     row_text("Screen fit", ">", NAV(P_FIT, 0));
 }
 
-// the radar parts (RADAR_I_*): the same switch list on the radar page and the screensaver page
-static void row_items(unsigned mask, int first_id)
-{
-    for (int i = 0; i < RADAR_I_COUNT; i++) row_switch(radar_item_name(i), first_id + i, (mask >> i) & 1);
-}
-
-// Everything the screensaver does in one place: when it starts, what it shows and how bright. Backlight dims the whole panel;
-// "Rings, map and clock" only the static parts, which are the ones that burn into an AMOLED.
+// When the screensaver starts, what it shows and how bright. Backlight dims the whole panel; what the radar draws in it
+// is edited on the Radar look page (the "Screensaver" side).
 static void build_saver(void)
 {
     char b[40];
     settings_t s = set_cs();
     ui_cfg_t u = set_cu();
-    flight_cfg_t f = set_cf();
     row_back();
     saver_name(s.saver_s, b, sizeof(b));
     row_text("Starts after", b, A_SAVER_T);
     row_text("Shows", SAVER_MODE[u.saver_mode], A_SAVER_MODE);
     row_slider("Backlight", SL_SAVER_DIM, 5, 100, u.saver_dim);
-    row_slider("Rings, map and clock", SL_SAVER_DETAIL, SAVER_DETAIL_MIN, SAVER_DETAIL_MAX, u.saver_detail);
     row_text("Clock", CLK_SIZE[u.saver_clock_size], A_SAVER_CLK);
-    row_heading("On the radar");
-    row_items(u.saver_items, SW_SAVER0);
-    row_switch("Map lines", SW_MAPSAVER, f.map_saver);
-    if (f.map_saver)
-        for (int i = 0; i < VM_L_COUNT; i++) row_switch(vm_layer_name(i), SW_SAVLAYER0 + i, (f.saver_map_layers >> i) & 1);
-    row_switch("Airports", SW_SAVAPT, f.saver_airports);
-    row_switch("Cities", SW_SAVCITY, f.saver_cities);
+    row_text("Radar look", ">", NAV(P_RADAR, LOOK_SAVER));
+}
+
+// the radar parts (RADAR_I_*) of the look being edited
+static void row_items(unsigned mask)
+{
+    for (int i = 0; i < RADAR_I_COUNT; i++) row_switch(radar_item_name(i), SW_ITEM0 + i, (mask >> i) & 1);
+}
+
+// The one place for the look of the radar. The "Editing" row flips between the awake radar and the screensaver radar; both
+// sides list exactly the same rows, with their own values. Only the label rank (which aircraft get a label) is one setting.
+static void build_radar(void)
+{
+    char b[24];
+    const bool saver_look = g_set.ctx == LOOK_SAVER;
+    flight_cfg_t f = set_cf();
+    ui_cfg_t u = set_cu();
+    const radar_look_t lk = flights_look(&f, saver_look);
+    const unsigned items = saver_look ? u.saver_items : f.radar_items;
+    row_back();
+    row_text("Editing", saver_look ? "Screensaver" : "Awake", A_RADAR_MODE);
+    row_heading("Shown");
+    row_items(items);
+    row_heading("Look");
+    if (items & RADAR_I_RINGS) {
+        snprintf(b, sizeof(b), "%d", *lk.rings);
+        row_text("Range rings", b, A_RINGS);
+    }
+    row_text("Labels", LABEL_NAME[*lk.labels > 4 ? 0 : *lk.labels], A_LABELS);
+    row_text("Label rank", LABELRANK_NAME[f.label_rank > 3 ? 0 : f.label_rank], A_LABELRANK);
+    row_text("Smooth motion", SMOOTH_NAME[f.smooth < FLIGHT_SMOOTH_COUNT ? f.smooth : FLIGHT_SMOOTH_NORMAL], A_SMOOTH);  // one setting for both looks
+    snprintf(b, sizeof(b), "%d", *lk.icon_size);
+    row_text("Icon size", b, A_ICON_SIZE);
+    snprintf(b, sizeof(b), "%d points", *lk.trails);
+    row_text("Trail length", b, A_TRAILS);
+    row_slider("Sweep turn time", SL_SWEEP_S, 25, 60, *lk.sweep_s);
+    row_text("Sweep style", SWEEP_NAME[*lk.sweep_style > SWEEP_LONG ? 0 : *lk.sweep_style], A_SWEEP_STYLE);
+    row_text("Radar theme", vm_theme_get(*lk.theme)->name, A_THEME);
+    row_slider(saver_look ? "Rings, map and clock" : "Rings and compass", SL_DETAIL, SAVER_DETAIL_MIN, SAVER_DETAIL_MAX,
+               saver_look ? u.saver_detail : f.radar_detail);
+    row_text("Map lines and layers", ">", NAV(P_MAPLOOK, g_set.ctx));
 }
 
 static void build_fit(void)
@@ -243,6 +272,8 @@ static void build_clock(void)
     row_text("Time zone", settings_tz_name(u.tz), A_TZ);
     row_switch("24-hour clock", SW_24H, u.clock_24h);
     row_text("Clock style", u.clock_style ? "Analog" : "Digital", A_STYLE);
+    row_text("Clock position", CLOCK_POS[u.clock_pos % CLOCK_POS_COUNT], A_CLOCK_POS);
+    row_text("Radar clock position", CLOCK_POS[u.radar_clock_pos % CLOCK_POS_COUNT], A_RADAR_CLOCK_POS);
     row_switch("Show seconds", SW_SECONDS, u.show_seconds);
     row_switch("Time on home screen", SW_HOMECLK, u.home_clock);
     row_switch("Open Clock by tapping the time", SW_CLOCK_TAP, u.clock_tap);
@@ -256,7 +287,6 @@ static void build_clock(void)
 
 static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
 {
-    char b[24];
     row_slider("Radar radius", SL_RADIUS, 5, 250, s->radius_nm);
     row_slider("Update every", SL_REFRESH, 5, 120, s->refresh_s);
     row_slider("Max aircraft", SL_MAXAC, 5, FLIGHTS_MAX, f->max_aircraft);
@@ -265,22 +295,11 @@ static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
     row_text("Altitude", ALT_NAME[f->unit_alt > 2 ? 0 : f->unit_alt], A_UNIT_ALT);
     row_text("Speed", SPD_NAME[f->unit_spd > 2 ? 0 : f->unit_spd], A_UNIT_SPD);
     row_text("Distance", DIST_NAME[f->unit_dist > 2 ? 0 : f->unit_dist], A_UNIT_DIST);
-    row_text("Labels", LABEL_NAME[f->labels > 4 ? 0 : f->labels], A_LABELS);
-    row_text("Label rank", LABELRANK_NAME[f->label_rank > 3 ? 0 : f->label_rank], A_LABELRANK);
-    snprintf(b, sizeof(b), "%d", f->rings);
-    row_text("Range rings", b, A_RINGS);
-    snprintf(b, sizeof(b), "%d points", f->trails);
-    row_text("Trail length", b, A_TRAILS);
-    row_slider("Sweep turn time", SL_SWEEP_S, 25, 60, f->sweep_s);
-    row_text("Sweep style", SWEEP_NAME[f->sweep_style > SWEEP_LONG ? 0 : f->sweep_style], A_SWEEP_STYLE);
-    row_heading("On the radar");
-    row_items(f->radar_items, SW_RADAR0);
 }
 
 static void build_flights_map(const settings_t *s, const flight_cfg_t *f)
 {
-    row_text("Radar theme", vm_theme_get(f->theme)->name, A_THEME);
-    row_text("Map lines and layers", ">", NAV(P_MAPLOOK, 0));
+    row_text("Radar look", ">", NAV(P_RADAR, LOOK_AWAKE));
     row_text("Map background", MAP_NAME[f->map_mode > 2 ? 0 : f->map_mode], A_MAPMODE);
     row_text("Map type", f->map_kind == MAPK_TILES ? "Background only" : f->map_kind == MAPK_VECTOR ? "Vector only" : "Vector + background", A_MAPKIND);
     if (f->map_kind != MAPK_VECTOR) {
@@ -304,16 +323,27 @@ static void build_flights(void)
     build_flights_map(&s, &f);
 }
 
+// Lines and layers of the vector map for the look in g_set.ctx. The screensaver map also has its own on/off for lines,
+// airports and cities (it is drawn dim, only the items asked for).
 static void build_maplook(void)
 {
     flight_cfg_t f = set_cf();
+    const bool saver_look = g_set.ctx == LOOK_SAVER;
     char b[16];
     row_back();
-    row_text("Radar theme", vm_theme_get(f.theme)->name, A_THEME);
-    row_slider("Line brightness", SL_LINEBRIGHT, 20, 200, f.line_bright < 20 ? 100 : f.line_bright);
-    snprintf(b, sizeof(b), "%d", f.line_width < 1 || f.line_width > 3 ? 2 : f.line_width);
+    row_info(saver_look ? "Map of the screensaver" : "Map of the awake radar", UI_COL_MUTED);
+    const radar_look_t lk = flights_look(&f, saver_look);
+    row_slider("Line brightness", SL_LINEBRIGHT, 20, 200, *lk.line_bright < 20 ? 100 : *lk.line_bright);
+    snprintf(b, sizeof(b), "%d", *lk.line_width < 1 || *lk.line_width > 3 ? 2 : *lk.line_width);
     row_text("Line width", b, A_LINEWIDTH);
-    for (int i = 0; i < VM_L_COUNT; i++) row_switch(vm_layer_name(i), SW_LAYER0 + i, (f.map_layers >> i) & 1);
+    if (saver_look) {
+        row_switch("Map lines", SW_MAPSAVER, f.map_saver);
+        row_switch("Airports", SW_SAVAPT, f.saver_airports);
+        row_switch("Cities", SW_SAVCITY, f.saver_cities);
+    }
+    if (!saver_look || f.map_saver) {
+        for (int i = 0; i < VM_L_COUNT; i++) row_switch(vm_layer_name(i), SW_LAYER0 + i, (*lk.map_layers >> i) & 1);
+    }
 }
 
 static void build_mapdl(void)
@@ -401,7 +431,7 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_MAPDL] = {"Map", build_mapdl},          [P_LOCATION] = {"Location", build_location},   [P_SYSTEM] = {"Info", build_system},
     [P_CONFIRM] = {"Restart", build_confirm},  [P_FIT] = {"Screen fit", build_fit},           [P_MAPLOOK] = {"Map look", build_maplook},
     [P_SAVER] = {"Screensaver", build_saver},  [P_CALENDAR] = {"Calendar", build_calendar},   [P_CAL_CONFIRM] = {"Delete", build_cal_confirm},
-    [P_GPS] = {"GPS", build_gps},
+    [P_GPS] = {"GPS", build_gps},              [P_RADAR] = {"Radar look", build_radar},
 };
 
 void set_build(page_t p)

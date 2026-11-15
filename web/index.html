@@ -2,76 +2,116 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0a08">
 <title>ESP Tracker</title>
 <style>
-:root{color-scheme:dark;--bg:#000;--card:#020604;--fg:#a8f5c8;--mut:#4fa876;--acc:#1f9e55;--oa:#000;--bd:#0d3b22;--ok:#39ff88;--bad:#ff5a4a;--amb:#ffb000;--rd:#39ff88;--rg:#39ff8822;--px:#0d3b22;--fnt:ui-monospace,'Cascadia Mono',Consolas,'Courier New',monospace;--gl:0 0 4px #39ff8888}
-:root[data-theme=light]{color-scheme:light;--bg:#f4f5f7;--card:#fff;--fg:#14171a;--mut:#667;--acc:#0a7cff;--oa:#fff;--bd:#dde1e6;--ok:#1a9d54;--bad:#d33;--amb:#b36b00;--rd:#1a9d54;--rg:#1a9d5426;--px:#b9c0c9;--fnt:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;--gl:none}
+/* Avionics instrument look: warm near-black, amber accent, phosphor-green values and OK states.
+   Accent text (title, tabs, section headings) is drawn from an embedded 5x7 bitmap font (script at the end), so it is crisp on every device
+   with no downloaded font. Body text stays system sans for readability. */
+:root{color-scheme:dark;--bg:#0b0a08;--card:#13110d;--card2:#1c1914;--fg:#ece6da;--mut:#a09784;--acc:#ffb02e;--oa:#1a1100;--bd:#2c2820;--bd2:#4a4334;--ok:#4cff8f;--bad:#ff6b5e;--amb:#ffb02e;--warn:#ff8a3d;
+--glow:#ffb02e66;--scan:#0000003d;--ring:#ffb02e26;--sweep:#ffb02e33;
+--px:ui-monospace,'Cascadia Mono','SF Mono',Menlo,Consolas,'Liberation Mono',monospace;--sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;
+--ck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.5' fill='none' stroke='%231a1100' stroke-width='2.4'/%3E%3C/svg%3E");
+--chv:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23a09784' stroke-width='1.8'/%3E%3C/svg%3E")}
+:root[data-theme=light]{color-scheme:light;--bg:#f1eee8;--card:#fffdf9;--card2:#f5f1ea;--fg:#1c1812;--mut:#6a6254;--acc:#9a5a00;--oa:#fff;--bd:#d9d2c5;--bd2:#b9ae9a;--ok:#137a40;--bad:#c8372d;--amb:#9a5a00;--warn:#b84a00;
+--glow:#9a5a0033;--scan:#0000000a;--ring:#9a5a0022;--sweep:#9a5a0022;
+--ck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.5' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3C/svg%3E");
+--chv:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%236a6254' stroke-width='1.8'/%3E%3C/svg%3E")}
 *{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 var(--fnt);-webkit-font-smoothing:none;padding-bottom:40px;background-image:linear-gradient(var(--rg) 1px,transparent 1px),linear-gradient(90deg,var(--rg) 1px,transparent 1px);background-size:32px 32px}
-nav{display:flex;gap:6px;overflow-x:auto;padding:0 16px 8px;-webkit-overflow-scrolling:touch}
-nav button{flex:none;border:1px solid var(--bd);background:var(--card);color:var(--fg);padding:8px 14px;border-radius:20px;font:inherit}
-nav button.on{background:var(--acc);border-color:var(--acc);color:var(--oa)}
-main{padding:0 16px;max-width:560px;margin:0 auto}
-section{display:none;background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:16px;margin-top:8px}
-section.on{display:block}
-label{display:block;margin:14px 0 4px;color:var(--mut);font-size:14px}
-input,select{width:100%;padding:10px 12px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--fg);font:inherit}
-input[type=range]{padding:0}
-button.p{margin-top:16px;width:100%;padding:12px;border:0;border-radius:10px;background:var(--acc);color:var(--oa);font:inherit;font-weight:600}
-button.s{padding:8px 12px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--fg);font:inherit}
-table{width:100%;border-collapse:collapse}td,th{padding:6px 0;border-bottom:1px solid var(--bd);text-align:left}
-#st td:last-child,#gpst td:last-child{text-align:right;color:var(--mut)}
-th{color:var(--mut);font-weight:500;font-size:13px}
-.row{display:flex;gap:10px}.row>div{flex:1}
-#map{height:260px;border-radius:10px;margin-top:12px;display:none}
-#toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#222;color:#fff;padding:10px 18px;border-radius:20px;opacity:0;transition:.25s;pointer-events:none}
-#toast.show{opacity:1}
-.net{display:flex;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--bd);cursor:pointer}
-.mt{display:flex;align-items:center;gap:8px;margin:5px 0;font:12px ui-monospace,Consolas,monospace}.mt>b{width:64px;flex:none;font-weight:500;color:var(--mut)}.bar{position:relative;flex:1;height:20px;background:var(--bg);border:1px solid var(--bd);border-radius:4px;overflow:hidden}.bar i{display:block;height:100%;opacity:.75}.bar span{position:absolute;left:7px;top:0;line-height:20px;color:var(--fg);text-shadow:0 0 3px var(--bg),0 0 3px var(--bg)}.mt canvas{width:72px;height:20px;flex:none}
-.mut{color:var(--mut);font-size:14px}.ok{color:var(--ok)}.bad{color:var(--bad)}
-details{border-top:1px solid var(--bd);padding:8px 0}details:first-of-type{border-top:0}summary{cursor:pointer;font-weight:600;padding:6px 0}
-.chk{display:flex;align-items:center;gap:10px;margin-top:14px;color:var(--fg)}.chk input{width:auto}
-.al{border-top:1px solid var(--bd);padding:10px 0}.days{display:flex;gap:4px;margin:8px 0}
-.days label{margin:0;flex:1;text-align:center;border:1px solid var(--bd);border-radius:8px;padding:6px 0;font-size:13px;color:var(--fg);cursor:pointer}
-.days input{display:none}.days label.on{background:var(--acc);border-color:var(--acc);color:var(--oa)}
-.mrow{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--bd)}.mrow span{flex:1}
-#st td:last-child,#gpst td:last-child,#pct td:last-child,#diagt td:last-child{text-align:right;color:var(--mut)}
-h3.t{margin:22px 0 4px}h3.t:first-child{margin-top:0}
-/* radar-scope look */
-header{padding:14px 16px;font:700 20px var(--fnt);text-transform:uppercase;letter-spacing:.12em;color:var(--rd);text-shadow:var(--gl);display:flex;align-items:center;gap:10px;border-bottom:2px solid var(--bd);background:repeating-linear-gradient(0deg,#0000 0 2px,#0000002e 2px 3px),radial-gradient(circle at 31px 50%,transparent 14px,var(--rg) 15px,transparent 16px,transparent 30px,var(--rg) 31px,transparent 32px)}
-header svg{width:30px;height:30px;flex:none;image-rendering:pixelated}
-#live{margin-right:10px}#undobar{display:none;gap:8px;padding:8px 16px 0;max-width:640px;margin:0 auto}#undobar button{flex:1}#live.bad{color:var(--bad)}header small{margin-left:auto;font-size:11px;font-weight:400;color:var(--mut);letter-spacing:.08em}
-header .sw{transform-origin:16px 16px;animation:sw 12s linear infinite}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 var(--sans);padding:0 env(safe-area-inset-right) 40px env(safe-area-inset-left)}
+a{color:var(--acc)}
+code{font-family:var(--px);font-size:.9em;background:var(--card2);padding:1px 5px;border-radius:2px}
+/* bitmap text: the glyphs are a mask painted with currentColor, so state and theme colours apply; the real text stays in .sr */
+.pxt{display:inline-block;flex:none;vertical-align:middle;background:currentColor;-webkit-mask-size:100% 100%;mask-size:100% 100%;-webkit-mask-repeat:no-repeat;mask-repeat:no-repeat}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+/* sticky top bar: title + status annunciator, then the scrollable tab keys. Scanlines live only here. */
+.top{position:sticky;top:0;z-index:20;background:var(--bg) repeating-linear-gradient(0deg,transparent 0 2px,var(--scan) 2px 3px);border-bottom:1px solid var(--bd2);padding-top:env(safe-area-inset-top)}
+header{position:relative;overflow:hidden;display:flex;align-items:center;gap:10px;height:52px;padding:0 14px;max-width:720px;margin:0 auto}
+/* radar scope motif: range rings with a very slow sweep, clipped by the bar */
+header::before{content:"";position:absolute;right:-26px;top:-38px;width:128px;height:128px;border-radius:50%;pointer-events:none;
+background:conic-gradient(from 0deg,transparent 0 290deg,var(--sweep) 360deg),repeating-radial-gradient(circle,transparent 0 15px,var(--ring) 15px 16px);animation:sw 24s linear infinite}
 @keyframes sw{to{transform:rotate(360deg)}}
-@media(prefers-reduced-motion:reduce){header .sw{animation:none}}
-input,select,button,section,nav button,.bar,.days label{border-radius:0!important}
-section{border:2px solid var(--bd);position:relative;padding-top:26px}
-section::before{content:"[ " var(--tg,"") " ]";position:absolute;top:-1px;left:10px;padding:0 6px;transform:translateY(-50%);background:var(--bg);color:var(--rd);font:700 12px var(--fnt);letter-spacing:.14em}
-#t-dash{--tg:"STATUS"}#t-radar{--tg:"RADAR"}#t-disp{--tg:"DISPLAY"}#t-menu{--tg:"MENU"}#t-net{--tg:"NETWORK"}#t-sys{--tg:"SYSTEM"}
-input,select{border-width:2px;caret-color:var(--rd)}
-label,.mut{letter-spacing:.04em}
-h3,h4,summary,th,nav button,button.p,button.s{font-family:var(--fnt);text-transform:uppercase;letter-spacing:.08em}
-h3,h4,summary,b,.mt>b{text-shadow:var(--gl)}
-h3,h4{color:var(--rd)}h3::before,h4::before{content:"> "}
-b,td:last-child{font-family:var(--fnt)}
-nav button{border-width:2px}nav button.on{text-shadow:none}
-button.p,button.s,nav button{box-shadow:3px 3px 0 var(--px)}
-button.p:active,button.s:active,nav button:active{box-shadow:none;transform:translate(3px,3px)}
-button.p{border:2px solid var(--rd)}
-input[type=range]{-webkit-appearance:none;appearance:none;height:20px;background:none;border:0}
-input[type=range]::-webkit-slider-runnable-track{height:2px;background:var(--rd)}
-input[type=range]::-moz-range-track{height:2px;background:var(--rd)}
-input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:12px;height:18px;margin-top:-8px;background:var(--rd);border:2px solid var(--bg);border-radius:0}
-input[type=range]::-moz-range-thumb{width:8px;height:14px;background:var(--rd);border:2px solid var(--bg);border-radius:0}
-input[type=checkbox]{-webkit-appearance:none;appearance:none;width:18px;height:18px;padding:0;border:2px solid var(--rd);background:var(--bg);flex:none}
-input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var(--bg)}
-.bad{color:var(--bad)}.warn{color:var(--amb)}
+header>*{position:relative}
+header svg{width:24px;height:24px;flex:none;color:var(--acc);shape-rendering:crispEdges}
+.ttl{display:inline-flex;align-items:center;font:700 17px var(--px);letter-spacing:.06em;color:var(--acc)}
+header small{margin-left:auto;display:flex;align-items:center;gap:10px;font:12px var(--px);color:var(--mut)}
+#live{padding:3px 8px;border:1px solid currentColor;border-radius:2px;font:600 11px var(--px);letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;box-shadow:0 0 8px var(--glow),inset 0 0 6px var(--glow)}
+#live:empty{display:none}
+#live.ok{color:var(--ok)}#live.warn{color:var(--warn)}#live.bad{color:var(--bad)}
+@media(max-width:480px){header .sub{display:none}}
+nav{display:flex;gap:8px;overflow-x:auto;padding:4px 14px 10px;max-width:720px;margin:0 auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+nav::-webkit-scrollbar{display:none}
+nav button{position:relative;flex:none;min-height:44px;padding:0 14px;border:1px solid var(--bd2);border-radius:2px;background:var(--card);color:var(--mut);font:600 14px var(--px)}
+nav button.on{background:var(--card2);border-color:var(--acc);border-bottom-width:3px;color:var(--acc);box-shadow:0 0 12px var(--glow)}
+main{padding:0 12px;max-width:720px;margin:0 auto}
+/* instrument bezel: hairline border plus corner ticks */
+section{display:none;position:relative;background:var(--card);border:1px solid var(--bd);border-radius:2px;padding:6px 14px 14px;margin-top:12px}
+section.on{display:block}
+section::before{content:"";position:absolute;inset:3px;pointer-events:none;opacity:.8;--t:linear-gradient(var(--acc),var(--acc));
+background:var(--t) 0 0/9px 1px,var(--t) 0 0/1px 9px,var(--t) 100% 0/9px 1px,var(--t) 100% 0/1px 9px,var(--t) 0 100%/9px 1px,var(--t) 0 100%/1px 9px,var(--t) 100% 100%/9px 1px,var(--t) 100% 100%/1px 9px;background-repeat:no-repeat}
+label{display:block;margin:14px 0 4px;color:var(--mut);font-size:15px;font-variant:small-caps;letter-spacing:.06em}
+label b{font:600 14px var(--px);color:var(--ok);font-variant:normal;letter-spacing:0}
+input,select{width:100%;min-height:44px;padding:8px 12px;border:1px solid var(--bd2);border-radius:2px;background:var(--bg);color:var(--fg);font:16px var(--sans)}
+select{-webkit-appearance:none;appearance:none;padding-right:36px;background:var(--bg) var(--chv) right 14px center/12px 8px no-repeat}
+input:focus-visible,select:focus-visible,button:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+input::placeholder{color:var(--mut);opacity:.7}
+input[type=file]{padding:6px;font-size:14px}
+input::file-selector-button{min-height:32px;margin-right:10px;padding:0 12px;border:1px solid var(--bd2);border-radius:2px;background:var(--card2);color:var(--fg);font:600 13px var(--px)}
+progress{accent-color:var(--acc);height:10px}
+button{font-family:var(--sans)}
+button.p{margin-top:16px;width:100%;min-height:48px;padding:0 12px;border:0;border-radius:2px;background:var(--acc);color:var(--oa);font:700 15px var(--px);text-transform:uppercase;letter-spacing:.06em}
+button.s{min-height:44px;padding:0 14px;border:1px solid var(--bd2);border-radius:2px;background:var(--card2);color:var(--fg);font:600 14px var(--px)}
+button.p:active,button.s:active,nav button:active{filter:brightness(1.2)}
+button:disabled{opacity:.4}
+table{width:100%;border-collapse:collapse}
+td,th{padding:10px 0;border-bottom:1px solid var(--bd);text-align:left;font-size:15px}
+td:last-child{font-family:var(--px);font-size:14px}
+#st td:last-child,#gpst td:last-child,#pct td:last-child,#diagt td:last-child,#fwt td:last-child,#rdr td:last-child,#taskt td:last-child{text-align:right;color:var(--ok)}
+#fltb td{font-family:var(--px);font-size:13px;padding:8px 4px 8px 0}
+th{color:var(--mut);font:600 11px var(--px);text-transform:uppercase;letter-spacing:.06em}
+.row{display:flex;flex-wrap:wrap;gap:10px}.row>div{flex:1 1 140px;min-width:0}.row>button{flex:1 1 140px}.row>select{flex:1 1 100px;min-width:0}
+@media(max-width:480px){.row>select{flex-basis:100%}}
+#map{height:260px;border-radius:2px;margin-top:12px;display:none}
+#toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:calc(100% - 32px);background:var(--card2);color:var(--fg);border:1px solid var(--acc);padding:12px 18px;border-radius:2px;opacity:0;transition:.25s;pointer-events:none;box-shadow:0 6px 20px #0008;z-index:30}
+#toast.show{opacity:1}
+.net{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:48px;padding:6px 0;border-bottom:1px solid var(--bd);cursor:pointer}
+.mt{display:flex;align-items:center;gap:8px;margin:6px 0;font:12px var(--px)}.mt>b{width:64px;flex:none;font:600 12px var(--px);color:var(--mut)}
+.bar{position:relative;flex:1;height:22px;background:var(--bg);border:1px solid var(--bd2);border-radius:2px;overflow:hidden}.bar i{display:block;height:100%;opacity:.75}
+.bar span{position:absolute;left:7px;top:0;line-height:20px;color:var(--fg);text-shadow:0 0 3px var(--bg),0 0 3px var(--bg)}
+.mt canvas{width:72px;height:22px;flex:none}
+.mut{color:var(--mut);font-size:14px}p.mut{font-size:13px;margin:8px 0}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
+details{border-top:1px solid var(--bd)}details:first-of-type{border-top:0}
+details[open]{padding-bottom:12px}
+summary{position:relative;display:flex;align-items:center;justify-content:space-between;min-height:52px;cursor:pointer;list-style:none;font:600 15px var(--px);color:var(--fg)}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"";width:12px;height:8px;flex:none;background:var(--chv) center/12px 8px no-repeat;transition:transform .15s}
+details[open]>summary{color:var(--acc)}details[open]>summary::after{transform:rotate(180deg)}
+.chk{display:flex;align-items:flex-start;gap:12px;margin-top:6px;padding:8px 0;color:var(--fg);font-size:15px;font-variant:normal;letter-spacing:0}.chk input{width:auto;flex:none}
+input[type=checkbox]{-webkit-appearance:none;appearance:none;width:24px;height:24px;min-height:0;padding:0;margin:0;border:1px solid var(--bd2);border-radius:2px;background:var(--bg)}
+input[type=checkbox]:checked{background:var(--acc) var(--ck) center/18px no-repeat;border-color:var(--acc)}
+input[type=range]{-webkit-appearance:none;appearance:none;height:44px;padding:0;margin:0;background:none;border:0}
+input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:0;background:var(--bd2)}
+input[type=range]::-moz-range-track{height:3px;border-radius:0;background:var(--bd2)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:28px;margin-top:-12px;border-radius:2px;background:var(--acc);border:3px solid var(--card)}
+input[type=range]::-moz-range-thumb{width:10px;height:22px;border-radius:2px;background:var(--acc);border:3px solid var(--card)}
+.al{border-top:1px solid var(--bd);padding:10px 0}.days{display:flex;gap:6px;margin:8px 0}
+.days label{margin:0;flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border:1px solid var(--bd2);border-radius:2px;font:600 14px var(--px);font-variant:normal;letter-spacing:0;color:var(--mut);cursor:pointer}
+.days input{display:none}.days label.on{background:var(--acc);border-color:var(--acc);color:var(--oa)}
+.mrow{display:flex;align-items:center;gap:8px;min-height:52px;padding:4px 0;border-bottom:1px solid var(--bd)}.mrow span{flex:1}.mrow button{width:44px;padding:0}.mrow .chk{padding:0;margin:0}
+#ha_chips button{min-height:36px}
+h3,h4{display:flex;align-items:center;gap:8px;font:600 12px var(--px);text-transform:uppercase;letter-spacing:.08em;color:var(--amb)}
+h3::before,h4::before{content:"";width:6px;height:6px;flex:none;background:var(--ok)}
+h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
+#undobar{display:none;gap:8px;padding:12px 12px 0;max-width:720px;margin:0 auto}#undobar button{flex:1}
+@media(prefers-reduced-motion:reduce){summary::after,#toast{transition:none}header::before{animation:none}}
 </style>
 </head>
 <body>
-<header><svg viewBox="0 0 32 32" shape-rendering="crispEdges" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="8" opacity=".6"/><path class="sw" d="M16 16V2A14 14 0 0 1 28 9Z" fill="currentColor" fill-opacity=".35" stroke="none"/></svg>ESP TRACKER<small><span id="live"></span>ESP32-S3 / AMOLED</small></header>
-<nav id="tabs"></nav>
+<div class="top"><header><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7 1h2v2H7zM6 3h4v10H6zM1 8h14v2H1zM3 6h10v2H3zM4 13h8v2H4z"/></svg><span class="ttl">ESP TRACKER</span><small><span id="live"></span><span class="sub">ESP32-S3 / AMOLED</span></small></header>
+<nav id="tabs"></nav></div>
 <div id="undobar"><button class="s" id="undo" disabled>Undo changes</button><button class="s" id="defs">Restore defaults</button></div>
 <main>
 <section id="t-dash">
@@ -185,36 +225,19 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
     <div class="row"><button class="s" id="calA">1. Board upright</button><button class="s" id="calB">2. Turned 90° clockwise</button></div>
   </div>
   <h3 style="margin:22px 0 4px">Radar look</h3>
-  <h4 style="margin:16px 0 2px">Aircraft, labels and rings</h4>
-    <div class="row"><div><label>Rings</label><select id="fc_rings"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
-    <div><label>Icon size</label><select id="fc_icon_size"><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
-    <div class="row"><div><label>Labels</label><select id="fc_labels"><option value="0">None</option><option value="1">Callsign</option><option value="2">Type</option><option value="3">Altitude</option><option value="4">Callsign + altitude</option></select></div>
-    <div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude</option><option value="1">Speed</option><option value="2">Single color</option></select></div></div>
-    <label>Label the</label>
-    <select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select>
+  <h4 style="margin:16px 0 2px">Both looks</h4>
+    <div class="row"><div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude</option><option value="1">Speed</option><option value="2">Single color</option></select></div>
+    <div><label>Label the</label><select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select></div></div>
     <label>Labels on <b id="fc_label_count_v"></b> aircraft</label>
     <input id="fc_label_count" type="range" min="0" max="20" step="1">
-    <label>Trail length (show them with "Trails" in Shown on the radar)</label>
-    <select id="fc_trails"><option value="3">Short</option><option value="5">Medium</option><option value="8">Long</option></select>
-    <label class="chk"><input type="checkbox" id="fc_smooth"> Move aircraft smoothly between updates</label>
-  <h4 style="margin:16px 0 2px">Shown on the radar</h4>
-    <div id="fc_radar_items"></div>
-    <p class="mut">The same list as the screensaver's (below), for the radar while it is awake.</p>
-  <h4 style="margin:16px 0 2px">Radar sweep animation</h4>
-    <label>Style</label>
-    <select id="fc_sweep_style"><option value="0">Smooth trail</option><option value="1">Beam only (lightest on the processor)</option><option value="2">Dual beam (two opposite beams)</option><option value="3">Long tail (slowly fading)</option></select>
-    <label>One turn takes <b id="fc_sweep_s_v"></b> s</label>
-    <input id="fc_sweep_s" type="range" min="25" max="60" step="1">
-  <h4 style="margin:16px 0 2px">Radar theme and map layers</h4>
-    <label>Color theme (map, rings, labels and sweep)</label>
-    <select id="fc_theme"></select>
-    <label>Line brightness: <b id="fc_line_bright_v"></b>%</label>
-    <input id="fc_line_bright" type="range" min="20" max="200" step="10">
-    <label>Line width</label>
-    <select id="fc_line_width"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
-    <label>Layers of the vector map</label>
-    <div id="fc_layers"></div>
-    <p class="mut">Themes are a table in the firmware (components/vectormap/themes.c): one entry adds one. The screensaver map has its own switches below, in Screensaver.</p>
+    <label>Smooth motion</label>
+    <select id="fc_smooth"><option value="0">Off</option><option value="1">Normal</option><option value="2">High</option><option value="3">Max</option></select>
+    <p class="mut">Off: aircraft jump at each update. Normal: they glide. High / Max: also smooth turns, fades and a faster redraw (more CPU).</p>
+  <h4 style="margin:16px 0 2px">Awake radar</h4>
+    <div id="look_awake"></div>
+  <h4 style="margin:16px 0 2px">Screensaver radar</h4>
+    <div id="look_saver"></div>
+    <p class="mut">Both have the same options. To draw no rings at all, untick "Range rings" (the cross, the outer edge and the distance labels go with it). Static parts burn in on AMOLED: keep them dim. Themes are a table in the firmware (components/vectormap/themes.c): one entry adds one.</p>
   </details>
   <details><summary>Screensaver</summary>
   <label>Starts after</label>
@@ -225,16 +248,7 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
   <select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select>
   <label>Backlight: <b id="ui_saver_dim_v"></b>% of normal brightness</label>
   <input id="ui_saver_dim" type="range" min="5" max="100" step="5">
-  <label>Rings, map and clock brightness: <b id="ui_saver_detail_v"></b>%</label>
-  <input id="ui_saver_detail" type="range" min="20" max="200" step="10">
-  <p class="mut">Static parts burn in on AMOLED: keep them dim. 100% = default look.</p>
-  <h4 style="margin:12px 0 2px">Radar items</h4>
-  <div id="ui_saver_items"></div>
-  <h4 style="margin:12px 0 2px">Map in the screensaver</h4>
-  <label class="chk"><input type="checkbox" id="fc_map_saver"> Map lines</label>
-  <div id="fc_saver_layers"></div>
-  <label class="chk"><input type="checkbox" id="fc_saver_airports"> Airports</label>
-  <label class="chk"><input type="checkbox" id="fc_saver_cities"> Cities</label>
+  <p class="mut">What the radar draws while the screensaver runs is set under Radar look, "Screensaver radar".</p>
   </details>
   <details><summary>Screen fit</summary>
   <label>Screen fit: edge margin <b id="ui_fit_inset_v"></b> px</label>
@@ -268,6 +282,9 @@ input[type=checkbox]:checked{background:var(--rd);box-shadow:inset 0 0 0 2px var
   <label>Time zone</label><select id="ui_tz"></select>
   <div class="row"><div><label>Format</label><select id="ui_clock_24h"><option value="1">24 hour</option><option value="0">12 hour (AM/PM)</option></select></div>
   <div><label>Style</label><select id="ui_clock_style"><option value="0">Digital</option><option value="1">Analog</option></select></div></div>
+  <div class="row"><div><label>Clock position</label><select id="ui_clock_pos"><option value="0">Top</option><option value="1">Center</option><option value="2">Bottom</option></select></div>
+  <div><label>Radar clock position</label><select id="ui_radar_clock_pos"><option value="0">Top</option><option value="1">Center (above own position)</option><option value="2">Bottom</option></select></div></div>
+  <p class="mut">Clock position: digital face in the Clock app and the clock screensaver. Radar clock: the time on the screensaver radar.</p>
   <label class="chk"><input type="checkbox" id="ui_show_seconds"> Show seconds</label>
   <label class="chk"><input type="checkbox" id="ui_home_clock"> Show the time on the home screen</label>
   <label class="chk"><input type="checkbox" id="ui_clock_tap"> Open Clock by tapping the time (hides the Clock tile)</label>
@@ -400,7 +417,7 @@ const J={method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function show(id){if(OLDTAB[id])id=OLDTAB[id];if(!TABS.some(t=>t[0]===id))id='dash';
   TABS.forEach(([k])=>{$('t-'+k).classList.toggle('on',k===id)});
-  [...$('tabs').children].forEach((b,i)=>b.classList.toggle('on',TABS[i][0]===id));
+  [...$('tabs').children].forEach((b,i)=>{const on=TABS[i][0]===id;b.classList.toggle('on',on);if(on&&b.scrollIntoView)b.scrollIntoView({inline:'center',block:'nearest'})});
   try{localStorage.tab=id}catch(e){}
   curTab=id;undoUi();
   if(id==='dash')loadDash();
@@ -415,13 +432,33 @@ function fill(s){cur=s;
   $('ssid').value=s.wifi_ssid;$('lat').value=s.lat;$('lon').value=s.lon;
   $('radius').value=s.radius_nm;$('refresh').value=s.refresh_s;$('bright').value=s.brightness;
   $('locsrc').value=s.loc_source;$('demo').checked=!!s.flights_demo;$('saver').value=String(s.saver_s);$('rot').value=String(s.rotation);rotUi();upd()}
+// The look of the radar, one template for both sides (awake: fc_<name>, screensaver: fc_saver_<name>); built before any handler binds to the ids
+function lookHtml(saver){
+  const p=saver?'saver_':'',f=k=>'fc_'+p+k,det=saver?'ui_saver_detail':'fc_radar_detail';
+  return `<label>Parts shown on the radar</label><div id="${saver?'ui_saver_items':'fc_radar_items'}"></div>
+  <div class="row"><div><label>Range rings</label><select id="${f('rings')}"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
+  <div><label>Icon size</label><select id="${f('icon_size')}"><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
+  <div class="row"><div><label>Labels</label><select id="${f('labels')}"><option value="0">None</option><option value="1">Callsign</option><option value="2">Type</option><option value="3">Altitude</option><option value="4">Callsign + altitude</option></select></div>
+  <div><label>Trail length</label><select id="${f('trails')}"><option value="3">Short</option><option value="5">Medium</option><option value="8">Long</option></select></div></div>
+  <label>Sweep style</label>
+  <select id="${f('sweep_style')}"><option value="0">Smooth trail</option><option value="1">Beam only (lightest on the processor)</option><option value="2">Dual beam (two opposite beams)</option><option value="3">Long tail (slowly fading)</option></select>
+  <label>One turn takes <b id="${f('sweep_s')}_v"></b> s</label><input id="${f('sweep_s')}" type="range" min="25" max="60" step="1">
+  <label>Color theme (map, rings, labels and sweep)</label><select id="${f('theme')}"></select>
+  <label>${saver?'Rings, map and clock':'Rings and compass'} brightness: <b id="${det}_v"></b>%</label><input id="${det}" type="range" min="20" max="200" step="10">
+  <label>Map line brightness: <b id="${f('line_bright')}_v"></b>%</label><input id="${f('line_bright')}" type="range" min="20" max="200" step="10">
+  <label>Map line width</label><select id="${f('line_width')}"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
+  <label>Layers of the vector map</label><div id="${saver?'fc_saver_layers':'fc_layers'}"></div>`
+  +(saver?`<label class="chk"><input type="checkbox" id="fc_map_saver"> Map lines (the layers above apply when on)</label>
+  <label class="chk"><input type="checkbox" id="fc_saver_airports"> Airports</label>
+  <label class="chk"><input type="checkbox" id="fc_saver_cities"> Cities</label>`:'')}
+$('look_awake').innerHTML=lookHtml(false);$('look_saver').innerHTML=lookHtml(true);
 let RADAR_ITEMS=['Aircraft','Aircraft labels','Trails','Sweep','Range rings','Compass and distances','Own position'];  // replaced by the board's list
 // RADAR_I_* checkboxes (same list for the awake radar and the screensaver): render once, then tick from the mask
 function itemsFill(box,mask){if(typeof mask!=='number')return;
   if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
   box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
 function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
-const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','pclean_h'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap']};
+const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','pclean_h','clock_pos','radar_clock_pos'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap']};
 for(let h=0;h<24;h++)['ui_night_start_h','ui_night_end_h','ui_pclean_h'].forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)});
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
 UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);
@@ -479,8 +516,9 @@ async function waitReboot(){
 
 
 // ---- flights configuration (radar look, filters, units...) ----
-const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','map_style','sweep_style','wx_mode','theme','line_width'],
- rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright'],chk:['source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','smooth','map_saver','saver_airports','saver_cities','wx_anim'],
+const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','map_style','sweep_style','wx_mode','theme','line_width','smooth',
+  'saver_labels','saver_icon_size','saver_trails','saver_rings','saver_sweep_style','saver_theme','saver_line_width'],
+ rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright'],chk:['source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
  txt:['callsigns','custom_url','alt_min_ft','alt_max_ft','map_url']};
 function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=k!=='1'?'block':'none';$('mapdlbox').style.display=t?'block':'none'}
 function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=$('fc_'+k).value})}
@@ -488,7 +526,7 @@ FCF.rng.forEach(k=>$('fc_'+k).oninput=fcUpd);
 $('fc_map_kind').onchange=mapKindUi;
 async function loadFcfg(){
   try{const c=await api('/api/flights/config');
-    if(c.themes)$('fc_theme').innerHTML=c.themes.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('');
+    if(c.themes)['fc_theme','fc_saver_theme'].forEach(id=>{$(id).innerHTML=c.themes.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('')});
     if(c.radar_item_names)RADAR_ITEMS=c.radar_item_names;
     itemsFill($('fc_radar_items'),c.radar_items);
     [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
@@ -639,7 +677,7 @@ async function save(part,quiet,only){  // quiet: live apply (no toast, errors go
 
 // ---- live apply: every change is saved right away (sliders after a short pause); one save per area at a time ----
 const LIVE={};
-function liveMark(t,bad){const e=$('live');e.textContent=t;e.className=bad?'bad':''}
+function liveMark(t,bad){const e=$('live');e.textContent=t;e.className=bad?'bad':/^SAVING/.test(t)?'warn':'ok'}
 function live(key,fn,ms){const L=LIVE[key]||(LIVE[key]={});clearTimeout(L.t);
   L.t=setTimeout(async()=>{if(L.busy){L.again=1;return}L.busy=1;liveMark('SAVING…');
     try{await fn();liveMark('● SAVED');undoDirty=true;undoUi()}catch(e){liveMark('ERROR: NOT SAVED',1)}
@@ -880,6 +918,46 @@ $('bkgo').onclick=async()=>{const f=$('bkfile').files[0];if(!f)return toast('Cho
     $('wsetup').style.display='block';$('wsetup').innerHTML='<b>Wi-Fi setup.</b> Choose your network below and enter its password. This page stays reachable only while you are joined to "Tracker-Setup". If the map or phone location does not work in this window, open http://192.168.4.1 in your normal browser.';
     show('net');$('scan').click();return}
   show(t)})();
+</script>
+<script>
+// Bitmap accent text: 5x7 glyphs (35 cells, row by row) drawn on a canvas and used as a CSS mask, so it takes the element's colour.
+// The real text stays in a visually hidden span (screen readers, textContent); a string with an unknown character stays plain text.
+(()=>{
+const F={"0":'.###.#...##..###.#.###..##...#.###.',"1":'..#...##....#....#....#....#...###.',"2":'.###.#...#....#...#...#...#...#####',
+"3":'####.....#....#.###.....#....#####.',"4":'...#...##..#.#.#..#.#####...#....#.',"5":'######....####.....#....##...#.###.',
+"6":'.###.#....#....####.#...##...#.###.',"7":'#####....#...#...#...#....#....#...',"8":'.###.#...##...#.###.#...##...#.###.',
+"9":'.###.#...##...#.####....#....#.###.',A:'.###.#...##...#######...##...##...#',B:'####.#...##...#####.#...##...#####.',
+C:'.###.#...##....#....#....#...#.###.',D:'####.#...##...##...##...##...#####.',E:'######....#....####.#....#....#####',
+F:'######....#....####.#....#....#....',G:'.###.#...##....#.####...##...#.###.',H:'#...##...##...#######...##...##...#',
+I:'.###...#....#....#....#....#...###.',J:'..###...#....#....#....#.#..#..##..',K:'#...##..#.#.#..##...#.#..#..#.#...#',
+L:'#....#....#....#....#....#....#####',M:'#...###.###.#.##.#.##...##...##...#',N:'#...###..##.#.##..###...##...##...#',
+O:'.###.#...##...##...##...##...#.###.',P:'####.#...##...#####.#....#....#....',Q:'.###.#...##...##...##.#.##..#..##.#',
+R:'####.#...##...#####.#.#..#..#.#...#',S:'.#####....#.....###.....#....#####.',T:'#####..#....#....#....#....#....#..',
+U:'#...##...##...##...##...##...#.###.',V:'#...##...##...##...##...#.#.#...#..',W:'#...##...##...##.#.##.#.###.###...#',
+X:'#...##...#.#.#...#...#.#.#...##...#',Y:'#...##...#.#.#...#....#....#....#..',Z:'#####....#...#...#...#...#....#####',
+" ":'...................................',".":'..........................##...##..',",":'.....................##....#...#...',
+":":'......##...##........##...##.......',"-":'...............#####...............',"/":'....#....#...#...#...#...#....#....',
+"&":'.##..#..#.#.#...#...#.#.##..#..##.#',"(":'...#...#...#....#....#.....#.....#.',")":'.#.....#.....#....#....#...#...#...',
+"'":'..#....#...#.......................',"+":'.......#....#..#####..#....#.......',"!":'..#....#....#....#....#.........#..',
+"?":'.###.#...#....#...#...#.........#..'};
+const dpr=Math.max(1,Math.round(window.devicePixelRatio||1));
+function px(el,s){
+  const t=el.textContent.trim(),u=t.toUpperCase();
+  if(!t||el.querySelector('.pxt'))return;
+  const g=[...u].map(c=>F[c]);
+  if(g.some(x=>!x||x.length!==35))return;
+  const k=s*dpr,w=g.length*6-1,c=document.createElement('canvas');
+  c.width=w*k;c.height=7*k;
+  const x=c.getContext('2d');if(!x)return;
+  x.fillStyle='#000';
+  g.forEach((gl,i)=>{for(let n=0;n<35;n++)if(gl[n]==='#')x.fillRect((i*6+n%5)*k,((n/5)|0)*k,k,k)});
+  const m='url('+c.toDataURL()+')',p=document.createElement('span');
+  p.className='pxt';p.setAttribute('aria-hidden','true');p.style.cssText='width:'+w*s+'px;height:'+7*s+'px;-webkit-mask-image:'+m+';mask-image:'+m;
+  const r=document.createElement('span');r.className='sr';r.textContent=t;
+  el.textContent='';el.append(r,p);
+}
+[['.ttl',3],['#tabs button',2],['summary',2],['h3',2],['h4',2]].forEach(([q,s])=>document.querySelectorAll(q).forEach(e=>px(e,s)));
+})();
 </script>
 </body>
 </html>

@@ -54,6 +54,20 @@ void flights_set_status(bool ok, const char *fmt, ...)
 }
 
 // ---------- configuration ----------
+// The saver_* look values start as a copy of the awake ones: that is what the screensaver used before it had its own.
+static void cfg_copy_look_to_saver(flight_cfg_t *c)
+{
+    c->saver_rings = c->rings;
+    c->saver_labels = c->labels;
+    c->saver_icon_size = c->icon_size;
+    c->saver_trails = c->trails;
+    c->saver_sweep_style = c->sweep_style;
+    c->saver_sweep_s = c->sweep_s;
+    c->saver_theme = c->theme;
+    c->saver_line_bright = c->line_bright;
+    c->saver_line_width = c->line_width;
+}
+
 void flights_cfg_defaults(flight_cfg_t *c)
 {
     memset(c, 0, sizeof(*c));
@@ -73,7 +87,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->icon_size = 2;
     c->color_mode = COLOR_ALT;
     c->trails = FLIGHT_TRAIL_DEF;
-    c->smooth = 1;
+    c->smooth = FLIGHT_SMOOTH_NORMAL;
     c->sweep = 1;
     c->sweep_s = 30;
     c->alert_nm = 0;
@@ -96,6 +110,8 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->wx_opacity = 60;
     c->wx_anim = 0;
     c->demo_count = FLIGHT_DEMO_DEF;
+    c->radar_detail = SAVER_DETAIL_DEF;
+    cfg_copy_look_to_saver(c);
 }
 
 static void cfg_sanitize(flight_cfg_t *c)
@@ -123,7 +139,7 @@ static void cfg_sanitize(flight_cfg_t *c)
         c->radar_items &= ~RADAR_I_TRAILS;
     }
     if (c->trails > FLIGHT_TRAIL_MAX) c->trails = FLIGHT_TRAIL_MAX;
-    c->smooth = !!c->smooth;
+    if (c->smooth > FLIGHT_SMOOTH_MAX) c->smooth = FLIGHT_SMOOTH_MAX;  // stored 0 / 1 keep their meaning (off / normal)
     if (c->sweep_s < 25) c->sweep_s = 25;  // a calm sweep: 25 s per turn at the fastest, up to a minute
     if (c->sweep_s > 60) c->sweep_s = 60;
     if (c->alert_nm > 50) c->alert_nm = 50;
@@ -152,6 +168,17 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->label_rank > LABELRANK_HIGHEST) c->label_rank = LABELRANK_NEAREST;
     // also catches the 0 of an older blob (the byte was padding, or lies beyond its end)
     if (c->demo_count < FLIGHT_DEMO_MIN || c->demo_count > FLIGHT_DEMO_MAX) c->demo_count = FLIGHT_DEMO_DEF;
+    // screensaver look values; an out-of-range one (also the 0 of an older blob) falls back to the awake radar's value
+    if (c->radar_detail < SAVER_DETAIL_MIN || c->radar_detail > SAVER_DETAIL_MAX) c->radar_detail = SAVER_DETAIL_DEF;
+    if (c->saver_rings < 1 || c->saver_rings > 4) c->saver_rings = c->rings;
+    if (c->saver_labels > LABEL_CALLSIGN_ALT) c->saver_labels = c->labels;
+    if (c->saver_icon_size < 1 || c->saver_icon_size > 3) c->saver_icon_size = c->icon_size;
+    if (c->saver_trails < 1 || c->saver_trails > FLIGHT_TRAIL_MAX) c->saver_trails = c->trails;
+    if (c->saver_sweep_style > SWEEP_LONG) c->saver_sweep_style = c->sweep_style;
+    if (c->saver_sweep_s < 25 || c->saver_sweep_s > 60) c->saver_sweep_s = c->sweep_s;
+    if (c->saver_theme >= vm_theme_count()) c->saver_theme = c->theme;
+    if (c->saver_line_bright < 20 || c->saver_line_bright > 200) c->saver_line_bright = c->line_bright;
+    if (c->saver_line_width < 1 || c->saver_line_width > 3) c->saver_line_width = c->line_width;
 }
 
 static void cfg_load(void)
@@ -165,7 +192,8 @@ static void cfg_load(void)
     // blob layout history: v1 ended before map_mode, then map_mode+map_url were appended, then sweep_style, then map_kind+map_saver, then wx_mode+wx_opacity+wx_anim, then saver_airports + saver_cities (blobs of 264 bytes or less keep the pre-filled defaults airports on / cities off), then map_style (blobs shorter than offsetof(map_style)+1 keep the default Esri dark gray: tmp is pre-filled), then theme + line_bright + line_width + map_layers (shorter blobs keep the pre-filled defaults: nvs_get_blob writes only len bytes), then label_rank (stored in the former padding byte: defaults memset to 0, so older blobs read 0 = nearest) (a shorter blob keeps the defaults for them: tmp is pre-filled)
     // then demo_count (in the former tail padding: older blobs read 0, which cfg_sanitize turns into the default) + source_strict
     // (276-byte blobs keep the pre-filled 0 = feed fallback on), then saver_map_layers (blobs of 278 bytes or less keep the pre-filled all layers)
-    _Static_assert(sizeof(flight_cfg_t) == 280, "flight_cfg_t size changed: append fields only and extend the migration below");
+    // then radar_detail + the saver_* look values (blobs of 280 bytes or less: radar_detail 100, the saver_* copied from the awake values)
+    _Static_assert(sizeof(flight_cfg_t) == 290, "flight_cfg_t size changed: append fields only and extend the migration below");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode) && len <= sizeof(tmp)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode
@@ -181,6 +209,7 @@ static void cfg_load(void)
             if (len < offsetof(flight_cfg_t, radar_items) + 1)  // older blob: every radar part on, the sweep as its old switch said
                 tmp.radar_items = tmp.sweep ? RADAR_I_ALL : (RADAR_I_ALL & ~RADAR_I_SWEEP);
             cfg_sanitize(&tmp);
+            if (len < offsetof(flight_cfg_t, radar_detail) + 1) cfg_copy_look_to_saver(&tmp);  // older blob: the saver keeps the look it had
             s_cfg = tmp;
         }
     }
@@ -258,13 +287,35 @@ void flights_dest_point(double lat, double lon, double brg_deg, double dist_nm, 
     *out_lon = l2;
 }
 
-void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float *north_nm)
+// One row per smoothing level (flight_cfg_t.smooth). Normal is the behaviour of firmware 0.31.x; Off only differs by the radar not
+// asking for dead reckoning at all.
+static const flight_smooth_t SMOOTH_LEVELS[FLIGHT_SMOOTH_COUNT] = {
+    [FLIGHT_SMOOTH_OFF] = {.blend_s = FLIGHT_BLEND_LIVE_S},
+    [FLIGHT_SMOOTH_NORMAL] = {.blend_s = FLIGHT_BLEND_LIVE_S},
+    [FLIGHT_SMOOTH_HIGH] = {.blend_s = 2.5f, .ease_blend = true, .heading_tau_s = 0.35f, .fine_heading = true, .subpixel = true,
+                            .fade_s = 0.5f, .frame_ms = 45},
+    [FLIGHT_SMOOTH_MAX] = {.blend_s = 3.5f, .ease_blend = true, .heading_tau_s = 0.25f, .fine_heading = true, .subpixel = true,
+                           .fade_s = 0.5f, .frame_ms = 33},
+};
+
+const flight_smooth_t *flights_smooth_params(uint8_t level)
+{
+    return &SMOOTH_LEVELS[level < FLIGHT_SMOOTH_COUNT ? level : FLIGHT_SMOOTH_MAX];
+}
+
+bool flights_aircraft_moves(const aircraft_t *a)
+{
+    return !a->on_ground && a->gs_kn > FLIGHTS_MOVE_MIN_KN;
+}
+
+static void extrapolate(const aircraft_t *a, float age_s, bool ease, float *east_nm, float *north_nm)
 {
     float b = a->brg * (float)M_PI / 180.0f;
     float e = a->dist_nm * sinf(b), n = a->dist_nm * cosf(b);
     const float bs = a->blend_s > 0 ? a->blend_s : FLIGHT_BLEND_S;
     if (age_s > 0 && age_s < bs) {  // a new list: settle from where the aircraft was drawn instead of snapping to the fresh fix
-        const float w = 1.0f - age_s / bs;
+        float w = 1.0f - age_s / bs;
+        if (ease) w *= w;  // ease-out: most of the correction happens at once, the last bit settles slowly
         e += a->blend_e * w;
         n += a->blend_n * w;
     }
@@ -277,6 +328,16 @@ void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float
     }
     *east_nm = e;
     *north_nm = n;
+}
+
+void flights_extrapolate(const aircraft_t *a, float age_s, float *east_nm, float *north_nm)
+{
+    extrapolate(a, age_s, false, east_nm, north_nm);
+}
+
+void flights_extrapolate_lvl(const aircraft_t *a, float age_s, uint8_t level, float *east_nm, float *north_nm)
+{
+    extrapolate(a, age_s, flights_smooth_params(level)->ease_blend, east_nm, north_nm);
 }
 
 // ---------- unit formatting ----------
@@ -488,10 +549,10 @@ static bool select_spread(uint16_t *idx, int n, int keep, int radius, const flig
 // stays out of the readers' way.
 #define BLEND_MAX_NM 10.0f  // farther apart, the old and the new aircraft are not one picture: no slide across the radar
 
-static void blend_from_previous(aircraft_t *all, const uint16_t *idx, int shown, bool demo)
+static void blend_from_previous(aircraft_t *all, const uint16_t *idx, int shown, bool demo, uint8_t smooth)
 {
     if (demo || s_snap->demo) return;  // the demo flies exactly where its next list puts it
-    const float blend_s = s_snap->sim ? FLIGHT_BLEND_S : FLIGHT_BLEND_LIVE_S;
+    const float blend_s = s_snap->sim ? FLIGHT_BLEND_S : flights_smooth_params(smooth)->blend_s;
     const float age = (float)((esp_timer_get_time() - s_last_ok_us) / 1000000.0);
     for (int i = 0; i < shown; i++) {
         aircraft_t *a = &all[idx[i]];
@@ -499,7 +560,7 @@ static void blend_from_previous(aircraft_t *all, const uint16_t *idx, int shown,
             const aircraft_t *old = &s_snap->list[j];
             if (strcmp(old->hex, a->hex)) continue;
             float pe, pn;
-            flights_extrapolate(old, age, &pe, &pn);
+            flights_extrapolate_lvl(old, age, smooth, &pe, &pn);  // where the radar drew it: the same easing as the radar uses
             const float b = a->brg * (float)M_PI / 180.0f;
             const float de = pe - a->dist_nm * sinf(b), dn = pn - a->dist_nm * cosf(b);
             if (hypotf(de, dn) <= BLEND_MAX_NM) { a->blend_e = de; a->blend_n = dn; a->blend_s = blend_s; }
@@ -542,7 +603,10 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     const int total = n;
     n = apply_filters(all, n, &c);
     // trail points are collected when the awake radar or the screensaver shows them
-    const int trail_len = ((c.radar_items | u.saver_items) & RADAR_I_TRAILS) ? c.trails : 0;
+    // (the longer of the two lengths when both looks show them; each look draws only its own number of points)
+    int trail_len = 0;
+    if (c.radar_items & RADAR_I_TRAILS) trail_len = c.trails;
+    if ((u.saver_items & RADAR_I_TRAILS) && c.saver_trails > trail_len) trail_len = c.saver_trails;
     trails_update(all, n, trail_len, demo ? (float)radius / (60.0f * DEMO_TRAIL_DIV) : TRAIL_MOVED_DEG);
     if (n > UINT16_MAX) n = UINT16_MAX;
     uint16_t *idx = heap_caps_malloc((size_t)(n > 0 ? n : 1) * sizeof(*idx), MALLOC_CAP_SPIRAM);  // up to the wide-view pool size
@@ -558,7 +622,7 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     const int shown = keep < FLIGHTS_MAX ? keep : FLIGHTS_MAX;
     for (int i = 0; i < shown; i++) trail_fill(&all[idx[i]], trail_len, clat, clon);  // the trigonometry stays outside the lock
 
-    if (!sim) blend_from_previous(all, idx, shown, demo);
+    if (!sim) blend_from_previous(all, idx, shown, demo, c.smooth);
 
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_snap->count = shown;

@@ -43,14 +43,28 @@ void calfeed_flush(void);
 /** Requests an immediate download. */
 void calfeed_sync_now(void);
 void calfeed_status(calfeed_status_t *out);
+/** Upper bound of the events the cache holds (all sources together): size the buffer of calfeed_events_range() with it. */
+#define CAL_CACHE_EVENTS 320
+
 typedef struct {
-    int64_t start;          // unix seconds (UTC)
+    int64_t start;          // unix seconds (UTC); all-day events: local midnight of the first day
     char title[56];
     uint8_t src;            // source index 0..CAL_SRC_COUNT-1
+    // fields below were appended: callers that only know start/title/src keep working
+    uint8_t all_day;        // 1 = whole days; end is the local midnight after the last day
+    int64_t end;            // unix seconds; == start when the feed gave no end
+    char location[40];
+    char description[64];
 } cal_event_view_t;
 
-/** Thread-safe copy of the cached events of all sources from local midnight of today, sorted by start. Needs time sync (else 0). Returns the count (<= max). */
+/** Thread-safe copy of the cached timed events of all sources from local midnight of today to 48 h from now, sorted by start
+ *  (all-day events are left out). Needs time sync (else 0). Returns the count (<= max). Strings are as in the feed (UTF-8). */
 int calfeed_events(cal_event_view_t *out, int max);
+/** Thread-safe copy of the cached events (timed and all-day) that overlap [from, to) (unix seconds), sorted by start. Returns the count (<= max).
+ *  Strings are folded to ASCII for the device fonts. Recurring events are expanded (DAILY / WEEKLY rules only). */
+int calfeed_events_range(int64_t from, int64_t to, cal_event_view_t *out, int max);
+/** The time span the cache can answer for: [*from, *to). False when nothing was synced yet (or the time is not set). */
+bool calfeed_coverage(int64_t *from, int64_t *to);
 /** In place: transliterates UTF-8 Latin letters (Polish and other accents) to ASCII and drops other non-ASCII sequences. */
 void calfeed_fold_ascii(char *s);
 /** Blocks up to timeout_ms for one download of the saved URLs; works with the feed off and then announces nothing.

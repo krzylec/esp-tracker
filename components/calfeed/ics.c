@@ -1,4 +1,5 @@
-// Minimal iCalendar reader: VEVENT with DTSTART, SUMMARY, STATUS, UID, EXDATE, RECURRENCE-ID and RRULE (DAILY / WEEKLY).
+// Minimal iCalendar reader: VEVENT with DTSTART, DTEND / DURATION, SUMMARY, LOCATION, DESCRIPTION, STATUS, UID, EXDATE, RECURRENCE-ID
+// and RRULE (DAILY / WEEKLY); all-day events (VALUE=DATE) are kept with their day span.
 // Pass 1 collects RECURRENCE-ID overrides (they cancel the original occurrence), pass 2 emits the occurrences in the window.
 #include <stdlib.h>
 #include <string.h>
@@ -8,7 +9,8 @@
 
 static const char *TAG = "ics";
 
-#define LINE_MAX_BYTES 512        // longer logical lines (DESCRIPTION, ...) are cut, we do not use them
+#define LINE_MAX_BYTES 512        // longer logical lines are cut: a long DESCRIPTION keeps its head, which is all we show
+#define MAX_DURATION_UNITS 1000   // per number in a DURATION value
 #define TZID_MAX 64
 #define RRULE_MAX 160
 #define BYDAY_MAX 32
@@ -27,9 +29,12 @@ typedef enum { FREQ_NONE, FREQ_DAILY, FREQ_WEEKLY } freq_t;
 
 typedef struct {
     int64_t start, start_wall;
+    int64_t end, dur_s;       // DTEND / DURATION as given; dur_s is the final length once the event is complete
     cal_zone_t zone;
-    bool has_start, all_day, cancelled, unsupported;
+    bool has_start, has_end, has_dur, all_day, cancelled, unsupported;
     char title[CAL_EVENT_TITLE];
+    char location[CAL_EVENT_LOC];
+    char description[CAL_EVENT_DESC];
     uint32_t uid;
     bool has_rid;
     int64_t rid;
@@ -155,15 +160,54 @@ static void unescape_text(const char *s, char *out, size_t cap)
         char ch = *s;
         if (ch == '\\' && s[1]) {
             s++;
-            ch = (*s == 'n' || *s == 'N') ? ' ' : *s;   // the title is one line
+            ch = (*s == 'n' || *s == 'N') ? ' ' : *s;   // the texts are shown on one line
         }
-        out[n++] = ch;
+        out[n++] = ((uint8_t)ch < ' ') ? ' ' : ch;
     }
     if (*s) {  // cut: do not leave half of a UTF-8 sequence
         while (n > 0 && ((uint8_t)out[n - 1] & 0xC0) == 0x80) n--;
         if (n > 0 && ((uint8_t)out[n - 1] & 0x80)) n--;
     }
     out[n] = 0;
+}
+
+// A calendar date (the wall value as if UTC) to the local midnight of that date in the device zone. All-day events follow
+// the device zone with its DST rules, so the day is right in summer and in winter.
+static int64_t local_midnight_of(int64_t wall)
+{
+    const time_t d = (time_t)wall;
+    struct tm t;
+    if (!gmtime_r(&d, &t)) return wall;
+    t.tm_hour = t.tm_min = t.tm_sec = 0;
+    t.tm_isdst = -1;
+    const time_t r = mktime(&t);
+    return r == (time_t)-1 ? wall : (int64_t)r;
+}
+
+// ISO 8601 duration (P1DT2H30M, PT45M, P2W) in seconds. Negative or malformed values are rejected.
+static bool parse_duration(const char *s, int64_t *out)
+{
+    static const struct { char c; int64_t sec; bool time_part; } k_units[] = {
+        {'W', 7 * CAL_SEC_PER_DAY, false}, {'D', CAL_SEC_PER_DAY, false}, {'H', 3600, true}, {'M', 60, true}, {'S', 1, true},
+    };
+    if (*s == '+') s++;
+    if (*s++ != 'P') return false;
+    int64_t total = 0;
+    bool in_time = false, any = false;
+    while (*s) {
+        if (*s == 'T') { in_time = true; s++; continue; }
+        char *end;
+        const long n = strtol(s, &end, 10);
+        if (end == s || n < 0 || n > MAX_DURATION_UNITS) return false;
+        size_t i = 0;
+        while (i < sizeof(k_units) / sizeof(k_units[0]) && (k_units[i].c != *end || k_units[i].time_part != in_time)) i++;
+        if (i == sizeof(k_units) / sizeof(k_units[0])) return false;
+        total += n * k_units[i].sec;
+        any = true;
+        s = end + 1;
+    }
+    *out = total;
+    return any;
 }
 
 // ---------- RRULE ----------
@@ -222,14 +266,31 @@ static void on_dtstart(ics_ctx_t *c, vevent_t *v, const prop_t *p)
     const cal_zone_t dev = {(int16_t)(c->w->local_off_sec / 60), CAL_DST_NONE};
     when_t w;
     if (!resolve_dt(p->value, p->params, &dev, &w)) return;
-    v->start = w.utc;
+    v->start = w.date_only ? local_midnight_of(w.wall) : w.utc;
     v->start_wall = w.wall;
     v->zone = w.zone;
     v->all_day = w.date_only;
     v->has_start = true;
 }
 
+static void on_dtend(ics_ctx_t *c, vevent_t *v, const prop_t *p)
+{
+    const cal_zone_t dev = {(int16_t)(c->w->local_off_sec / 60), CAL_DST_NONE};
+    when_t w;
+    if (!resolve_dt(p->value, p->params, v->has_start ? &v->zone : &dev, &w)) return;
+    v->end = w.date_only ? local_midnight_of(w.wall) : w.utc;   // DTEND of an all-day event is exclusive
+    v->has_end = true;
+}
+
+static void on_duration(ics_ctx_t *c, vevent_t *v, const prop_t *p)
+{
+    (void)c;
+    v->has_dur = parse_duration(p->value, &v->dur_s);
+}
+
 static void on_summary(ics_ctx_t *c, vevent_t *v, const prop_t *p) { (void)c; unescape_text(p->value, v->title, sizeof(v->title)); }
+static void on_location(ics_ctx_t *c, vevent_t *v, const prop_t *p) { (void)c; unescape_text(p->value, v->location, sizeof(v->location)); }
+static void on_description(ics_ctx_t *c, vevent_t *v, const prop_t *p) { (void)c; unescape_text(p->value, v->description, sizeof(v->description)); }
 static void on_status(ics_ctx_t *c, vevent_t *v, const prop_t *p) { (void)c; v->cancelled = strcasecmp(p->value, "CANCELLED") == 0; }
 static void on_uid(ics_ctx_t *c, vevent_t *v, const prop_t *p) { (void)c; v->uid = fnv1a(p->value); }
 
@@ -271,15 +332,18 @@ static void on_rrule(ics_ctx_t *c, vevent_t *v, const prop_t *p)
 }
 
 static const struct { const char *name; prop_fn fn; } k_props[] = {
-    {"DTSTART", on_dtstart}, {"SUMMARY", on_summary}, {"STATUS", on_status}, {"UID", on_uid},
+    {"DTSTART", on_dtstart}, {"DTEND", on_dtend}, {"DURATION", on_duration}, {"SUMMARY", on_summary},
+    {"LOCATION", on_location}, {"DESCRIPTION", on_description}, {"STATUS", on_status}, {"UID", on_uid},
     {"RECURRENCE-ID", on_rid}, {"EXDATE", on_exdate}, {"RRULE", on_rrule},
 };
 
 // ---------- occurrences ----------
 static void ev_add(ics_ctx_t *c, const vevent_t *v, int64_t start)
 {
-    cal_event_t e = {.start = start, .id = v->uid ^ ((uint32_t)(start / 60) * ID_MIX)};
+    cal_event_t e = {.start = start, .end = start + v->dur_s, .id = v->uid ^ ((uint32_t)(start / 60) * ID_MIX), .all_day = v->all_day};
     strlcpy(e.title, v->title, sizeof(e.title));
+    strlcpy(e.location, v->location, sizeof(e.location));
+    strlcpy(e.description, v->description, sizeof(e.description));
     int i;
     if (c->n < c->max) i = c->n++;
     else if (start < c->out[c->n - 1].start) i = c->n - 1;   // full: the latest one makes room
@@ -290,7 +354,7 @@ static void ev_add(ics_ctx_t *c, const vevent_t *v, int64_t start)
 
 static void emit(ics_ctx_t *c, const vevent_t *v, int64_t t)
 {
-    if (t < c->w->start || t > c->w->horizon) return;
+    if (t > c->w->horizon || t + v->dur_s < c->w->start) return;   // starts in the window or spans into it
     if (!v->has_rid) {
         for (int i = 0; i < v->nex; i++)
             if (v->exdate[i] == t) return;
@@ -320,10 +384,18 @@ static void expand(ics_ctx_t *c, const vevent_t *v)
     for (int iter = 0; d <= hi && iter < MAX_ITER_DAYS; d++, iter++) {
         if (!day_matches(v, day0, d)) continue;
         if (v->count && ++matched > v->count) break;
-        const int64_t t = cal_wall_to_utc(&v->zone, d * CAL_SEC_PER_DAY + tod);
+        const int64_t t = v->all_day ? local_midnight_of(d * CAL_SEC_PER_DAY) : cal_wall_to_utc(&v->zone, d * CAL_SEC_PER_DAY + tod);
         if (v->until && t > v->until) break;
         emit(c, v, t);
     }
+}
+
+// Length of one occurrence: DTEND or DURATION when the feed has one, a day for all-day events, else zero.
+static int64_t event_length(const vevent_t *v)
+{
+    int64_t len = v->has_end ? v->end - v->start : v->has_dur ? v->dur_s : v->all_day ? CAL_SEC_PER_DAY : 0;
+    if (len < 0) len = 0;
+    return len > CAL_MAX_DURATION_S ? CAL_MAX_DURATION_S : len;
 }
 
 static void finish_event(ics_ctx_t *c, vevent_t *v)
@@ -336,8 +408,9 @@ static void finish_event(ics_ctx_t *c, vevent_t *v)
         }
         return;
     }
-    if (!v->has_start || v->all_day || v->cancelled) return;
+    if (!v->has_start || v->cancelled) return;
     if (v->unsupported) { c->unsupported++; return; }
+    v->dur_s = event_length(v);
     if (!v->title[0]) strlcpy(v->title, NO_TITLE, sizeof(v->title));
     if (v->freq == FREQ_NONE) { emit(c, v, v->start); return; }
     if (!v->byday) v->byday = (uint8_t)(1u << cal_weekday(cal_floor_div(v->start_wall, CAL_SEC_PER_DAY)));

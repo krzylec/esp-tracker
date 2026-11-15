@@ -1,10 +1,11 @@
-// Calendar: today's and tomorrow's meetings from components/calfeed (read-only list, refreshed every 10 s).
+// Calendar: month grid and day agenda from components/calfeed (iCal sync), a live "next up" line and a manual sync.
+// This file owns the state (shown month / day), the header, the footer and the refresh timer; the views are in
+// calendar_month.c, calendar_day.c and calendar_detail.c, shared helpers in calendar_util.c.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include "apps_internal.h"
-#include "calfeed.h"
+#include "calendar_internal.h"
 #include "esp_heap_caps.h"
 #include "settings.h"
 #include "timesync.h"
@@ -12,272 +13,390 @@
 #include "ui_theme.h"
 
 #define REFRESH_MS 10000
-#define FETCH_MAX 48            // read from calfeed; finished events of today are dropped first when more than ROWS_MAX remain
-#define ROWS_MAX 24
-#define TITLE_Y 24
-#define TITLE_W 236             // fits the chord of the round glass at the title row
-#define SYNC_Y 52
-#define LIST_Y 76
-#define LIST_W 320
-#define LIST_H (466 - LIST_Y)
-#define LIST_PAD_BOTTOM 130     // lets the last row scroll above the curved bottom edge
-#define ROW_H 26
-#define ROW_GAP 6
-#define DOT_SIZE 8
-#define TIME_W 72
-#define INFO_W 280
-#define IN_PROGRESS_S 3600      // events carry no end time: the latest one that started within this time counts as running
-#define SEC_PER_DAY 86400
-#define COL_FINISHED UI_COL_MUTED
-#define COL_GOOGLE 0x4dd0ff
-#define COL_OUTLOOK 0xffa030
+#define PENDING_REFRESH_MS 2000     // faster while a manual sync is running
+#define SYNC_WAIT_MS 20000          // "Syncing..." never stays longer than this
+#define SWIPE_CLICK_GUARD_MS 400
 
-static const uint32_t SRC_COLOR[CAL_SRC_COUNT] = {COL_GOOGLE, COL_OUTLOOK};
+#define TITLE_BTN_SIZE 36
+#define TITLE_BTN_Y 34              // keeps the button corners inside the glass
+#define TITLE_BTN_OFS 96            // distance of a button centre from the centre line
+#define TITLE_W 150
+#define TITLE_TOUCH_PAD 10
+#define NEXT_Y 326
+#define NEXT_SUB_Y 352
+#define SYNC_Y 372
+#define FOOTER_Y 394                // the launcher's exit strip is the bottom 24 px: no button below this
+#define FOOTER_H TITLE_BTN_SIZE
+#define BTN_W 72
+#define BTN_GAP 6
+#define FOOTER_W (3 * BTN_W + 2 * BTN_GAP)
+#define LINE_MARGIN 12              // distance from the glass edge for the footer lines
+#define NEXT_LINE_H 23              // line height of UI_FONT_M
+#define SMALL_LINE_H 17
+#define FEED_HEAD 32
+#define FEED_HINT 56
+#define STEP_NEXT 1
+#define STEP_PREV (-1)
+
+typedef enum { CAL_VIEW_MONTH, CAL_VIEW_DAY } cal_view_t;
+
+typedef struct {
+    bool problem;                   // the feed cannot deliver events: off, no URL, never synced
+    char head[FEED_HEAD];
+    char hint[FEED_HINT];
+} feed_note_t;
 
 static lv_timer_t *s_timer;
-static lv_obj_t *s_list, *s_sync, *s_info;
-static cal_event_view_t *s_ev;       // PSRAM, FETCH_MAX entries
-static uint32_t s_sig;               // signature of what is shown: the list is rebuilt only when it changes
-static bool s_sig_valid;
+static lv_obj_t *s_title, *s_next_main, *s_next_sub, *s_sync, *s_btn_month;
+static cal_data_t s_data;
+static cal_view_t s_view;
+static cal_date_t s_month, s_day;    // month.day is always 1
+static bool s_date_valid;            // set once the clock is known; the views stay hidden before
+static bool s_day_reset;             // jump to "now" / the top at the next day render
+static bool s_sync_pending;
+static int64_t s_sync_prev;          // last_sync before the manual sync, to see when a new one arrived
+static uint32_t s_sync_t0;
+static uint32_t s_swipe_tick;
+static bool s_swipe_seen;
+static char s_empty[FEED_HEAD + FEED_HINT + 4];   // text of an empty day when the feed is the reason (head + ". " + hint)
 
-static void set_text(lv_obj_t *l, const char *t)
+bool cal_swipe_recent(void)
 {
-    if (strcmp(lv_label_get_text(l), t)) lv_label_set_text(l, t);
+    return s_swipe_seen && lv_tick_elaps(s_swipe_tick) < SWIPE_CLICK_GUARD_MS;
 }
 
-static uint32_t fnv(uint32_t h, const void *data, size_t n)
+// ---------- data ----------
+// Takes one snapshot of the feed cache. False while the clock is not set.
+static bool load_data(void)
 {
-    const uint8_t *p = data;
-    for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u;
-    return h;
+    ui_cfg_t u;
+    uicfg_get(&u);
+    s_data.h24 = u.clock_24h;
+    s_data.n = 0;
+    s_data.cov_from = s_data.cov_to = 0;
+    if (!timesync_get(&s_data.now_tm)) return false;
+    s_data.now = time(NULL);
+    if (calfeed_coverage(&s_data.cov_from, &s_data.cov_to))
+        s_data.n = calfeed_events_range(s_data.cov_from, s_data.cov_to, s_data.ev, CAL_CACHE_EVENTS);
+    else
+        s_data.cov_from = s_data.cov_to = 0;
+    return true;
 }
 
-static void fmt_time(char *b, size_t n, const struct tm *tm, bool h24)
-{
-    if (h24) { strftime(b, n, "%H:%M", tm); return; }
-    char t[12];
-    strftime(t, sizeof(t), "%I:%M %p", tm);
-    snprintf(b, n, "%s", t[0] == '0' ? t + 1 : t);
-}
-
-static void style_label(lv_obj_t *l, uint32_t col)
-{
-    lv_obj_set_style_text_font(l, UI_FONT_S, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(col), 0);
-}
-
-static void add_heading(const char *text)
-{
-    lv_obj_t *l = lv_label_create(s_list);
-    style_label(l, UI_COL_PHOSPHOR);
-    lv_obj_set_style_text_letter_space(l, UI_HEAD_SPACE, 0);
-    lv_obj_set_width(l, LIST_W);
-    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-    lv_obj_set_height(l, lv_font_get_line_height(UI_FONT_S));
-    ui_theme_set_upper(l, text);
-}
-
-static void add_event(const cal_event_view_t *e, const char *tm_text, uint32_t col, bool finished)
-{
-    lv_obj_t *row = lv_obj_create(s_list);
-    lv_obj_set_size(row, LIST_W, ROW_H);
-    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(row, 0, 0);
-    lv_obj_set_style_pad_all(row, 0, 0);
-    lv_obj_set_style_pad_column(row, 8, 0);
-    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-
-    lv_obj_t *dot = lv_obj_create(row);   // source marker
-    lv_obj_set_size(dot, DOT_SIZE, DOT_SIZE);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(dot, 0, 0);
-    lv_obj_set_style_bg_color(dot, lv_color_hex(SRC_COLOR[e->src < CAL_SRC_COUNT ? e->src : 0]), 0);
-    lv_obj_set_style_bg_opa(dot, finished ? LV_OPA_40 : LV_OPA_COVER, 0);
-    lv_obj_remove_flag(dot, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t *t = lv_label_create(row);
-    style_label(t, col);
-    lv_obj_set_width(t, TIME_W);
-    lv_label_set_text(t, tm_text);
-
-    lv_obj_t *n = lv_label_create(row);
-    style_label(n, col);
-    lv_obj_set_width(n, LIST_W - DOT_SIZE - TIME_W - 16);
-    lv_obj_set_height(n, lv_font_get_line_height(UI_FONT_S));
-    lv_label_set_long_mode(n, LV_LABEL_LONG_DOT);
-    lv_label_set_text(n, e->title);   // already ASCII-folded
-}
-
-static void show_info(const char *text)
-{
-    set_text(s_info, text);
-    lv_obj_remove_flag(s_info, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_flag(s_list, LV_OBJ_FLAG_HIDDEN);
-}
-
-static bool same_day(const struct tm *a, const struct tm *b)
-{
-    return a->tm_year == b->tm_year && a->tm_yday == b->tm_yday;
-}
-
-// Why there is nothing to list: sync off, no URL, a sync error, waiting or an empty calendar.
-static const char *empty_reason(const calfeed_status_t *st)
+// Why there are no events to show: sync off, no URL, never synced.
+static void feed_check(const calfeed_status_t *st, feed_note_t *n)
 {
     cal_cfg_t cfg;
     calfeed_get(&cfg);
-    if (!st->enabled) return "Calendar sync is off. Turn it on in Settings > Calendar.";
-    if (st->last_error[0]) return st->last_error;
-    if (!cfg.url[0][0] && !cfg.url[1][0]) return "No calendar URL set. Add it in Settings > Calendar.";
-    if (!st->last_sync) return "Waiting for the first sync...";
-    return "No meetings today or tomorrow";
+    n->problem = true;
+    n->hint[0] = 0;
+    if (!st->enabled) {
+        strlcpy(n->head, "Sync is off", sizeof(n->head));
+        strlcpy(n->hint, "Turn it on in Settings > Calendar", sizeof(n->hint));
+    } else if (!cfg.url[0][0] && !cfg.url[1][0]) {
+        strlcpy(n->head, "No calendar link", sizeof(n->head));
+        strlcpy(n->hint, "Add the iCal URL in Settings > Calendar", sizeof(n->hint));
+    } else if (!st->last_sync && st->last_error[0]) {
+        strlcpy(n->head, "Sync failed", sizeof(n->head));
+        strlcpy(n->hint, st->last_error, sizeof(n->hint));
+    } else if (!st->last_sync) {
+        strlcpy(n->head, "Waiting for the first sync...", sizeof(n->head));
+    } else {
+        n->problem = false;
+    }
 }
 
-static void refresh(lv_timer_t *t)
+// ---------- header and footer ----------
+static void set_title(void)
 {
-    (void)t;
-    struct tm now_tm, tomorrow_tm;
-    const time_t now = time(NULL);
-    calfeed_status_t st;
-    calfeed_status(&st);
-    if (!timesync_get(&now_tm)) { show_info("Waiting for the time..."); s_sig_valid = false; return; }
-    const time_t next_day = now + SEC_PER_DAY;
-    localtime_r(&next_day, &tomorrow_tm);
+    char t[CALUI_TEXT], u[CALUI_TEXT];
+    if (s_view == CAL_VIEW_MONTH) snprintf(t, sizeof(t), "%.3s %d", cal_month_name(s_month.mon), s_month.year);
+    else cal_fmt_date(t, sizeof(t), cal_date_start(s_day));
+    ui_theme_upper(t, u, sizeof(u));
+    cal_set_text(s_title, u);
+}
 
-    ui_cfg_t u;
-    uicfg_get(&u);
-    const bool h24 = u.clock_24h;
-
-    int n = calfeed_events(s_ev, FETCH_MAX);
-    int first = 0;
-    while (n - first > ROWS_MAX && s_ev[first].start < now) first++;   // keep the upcoming ones when the day is full
-    int rows = 0, running = -1, next = -1;
-    cal_event_view_t *ev = s_ev + first;
-    for (int i = 0; i < n - first && rows < ROWS_MAX; i++) {
-        struct tm et;
-        const time_t es = (time_t)ev[i].start;
-        localtime_r(&es, &et);
-        if (!same_day(&et, &now_tm) && !same_day(&et, &tomorrow_tm)) break;   // sorted: nothing relevant follows
-        calfeed_fold_ascii(ev[i].title);
-        if (ev[i].start <= now) { if (now - ev[i].start < IN_PROGRESS_S) running = i; }
-        else if (next < 0) next = i;
-        rows++;
-    }
-    const int hl = running >= 0 ? running : next;
-
-    char sync[32] = "Not synced yet";
-    if (st.last_sync) {
-        struct tm sl;
-        const time_t ls = (time_t)st.last_sync;
+static void update_sync_line(const calfeed_status_t *st)
+{
+    char b[CALUI_TEXT] = "";
+    uint32_t col = UI_COL_MUTED;
+    if (s_sync_pending) {
+        strlcpy(b, "Syncing...", sizeof(b));
+    } else if (st->last_sync) {
         char hm[16];
-        localtime_r(&ls, &sl);
-        fmt_time(hm, sizeof(hm), &sl, h24);
-        snprintf(sync, sizeof(sync), "Synced %s", hm);
+        cal_fmt_time(hm, sizeof(hm), st->last_sync, s_data.h24);
+        if (st->last_error[0]) {   // the cache is older than the last attempt
+            snprintf(b, sizeof(b), "Synced %.8s, %.22s", hm, st->last_error);  // precisions keep the line inside CALUI_TEXT
+            col = UI_COL_AMBER;
+        } else {
+            snprintf(b, sizeof(b), "Synced %s", hm);
+        }
+    } else if (st->enabled) {
+        strlcpy(b, "Not synced yet", sizeof(b));
     }
-    set_text(s_sync, sync);
+    cal_set_label(s_sync, b, col);
+}
 
-    if (rows == 0) {
-        show_info(empty_reason(&st));
-        s_sig_valid = false;
+static void update_footer(const calfeed_status_t *st, bool time_ok, const feed_note_t *note)
+{
+    char head[CALUI_TEXT], detail[CALUI_TEXT] = "";
+    uint32_t col = UI_COL_AMBER;
+    if (!time_ok) {
+        strlcpy(head, "Waiting for the time...", sizeof(head));
+        col = UI_COL_MUTED;
+    } else if (note->problem) {
+        strlcpy(head, note->head, sizeof(head));
+        strlcpy(detail, note->hint, sizeof(detail));
+    } else {
+        col = cal_next_up(&s_data, head, sizeof(head), detail, sizeof(detail)) ? UI_COL_PHOSPHOR : UI_COL_TEXT;
+    }
+    cal_set_label(s_next_main, head, col);
+    cal_set_label(s_next_sub, detail, UI_COL_MUTED);
+    update_sync_line(st);
+}
+
+// ---------- views ----------
+static const char *empty_text(void)
+{
+    if (s_empty[0]) return s_empty;
+    const bool covered = cal_data_covers(&s_data, cal_date_start(s_day), cal_date_start(cal_date_add_days(s_day, 1)));
+    return covered ? "No events" : "This day is outside the synced range";
+}
+
+static void redraw(void)
+{
+    set_title();
+    if (!s_date_valid) return;
+    if (s_view == CAL_VIEW_MONTH) {
+        cal_month_show(s_month, &s_data);
+    } else {
+        cal_day_show(s_day, &s_data, empty_text(), s_day_reset);
+        s_day_reset = false;
+    }
+}
+
+static void apply_view(void)
+{
+    const bool month = s_view == CAL_VIEW_MONTH;
+    cal_month_set_hidden(!month);
+    cal_day_set_hidden(month);
+    if (month) lv_obj_add_flag(s_btn_month, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(s_btn_month, LV_OBJ_FLAG_HIDDEN);
+    redraw();
+}
+
+static void sync_pending_check(const calfeed_status_t *st)
+{
+    if (!s_sync_pending) return;
+    if (st->last_sync != s_sync_prev || lv_tick_elaps(s_sync_t0) > SYNC_WAIT_MS) {
+        s_sync_pending = false;
+        lv_timer_set_period(s_timer, REFRESH_MS);
+    }
+}
+
+static void refresh(void)
+{
+    calfeed_status_t st;
+    feed_note_t note;
+    calfeed_status(&st);
+    feed_check(&st, &note);
+    const bool time_ok = load_data();
+    sync_pending_check(&st);
+    if (!note.problem) s_empty[0] = 0;
+    else if (note.hint[0]) snprintf(s_empty, sizeof(s_empty), "%s. %s", note.head, note.hint);
+    else strlcpy(s_empty, note.head, sizeof(s_empty));
+    update_footer(&st, time_ok, &note);
+    if (!time_ok) return;
+    if (!s_date_valid) {   // first render once the clock is known: open on the current month
+        const cal_date_t today = cal_date_from_tm(&s_data.now_tm);
+        s_month = (cal_date_t){.year = today.year, .mon = today.mon, .day = 1};
+        s_day = today;
+        s_date_valid = true;
+        apply_view();
         return;
     }
+    redraw();
+}
 
-    uint32_t sig = 2166136261u;
-    sig = fnv(sig, &h24, sizeof(h24));
-    sig = fnv(sig, &hl, sizeof(hl));
-    sig = fnv(sig, &now_tm.tm_yday, sizeof(now_tm.tm_yday));
-    for (int i = 0; i < rows; i++) {
-        const bool finished = ev[i].start <= now && i != hl;
-        sig = fnv(sig, &ev[i].start, sizeof(ev[i].start));
-        sig = fnv(sig, ev[i].title, strlen(ev[i].title));
-        sig = fnv(sig, &ev[i].src, sizeof(ev[i].src));
-        sig = fnv(sig, &finished, sizeof(finished));
-    }
-    lv_obj_add_flag(s_info, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_remove_flag(s_list, LV_OBJ_FLAG_HIDDEN);
-    if (s_sig_valid && sig == s_sig) return;
-    s_sig = sig;
-    s_sig_valid = true;
+static void timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    refresh();
+}
 
-    const int32_t keep_y = lv_obj_get_scroll_y(s_list);
-    lv_obj_clean(s_list);
-    int last_day = -1;   // 0 = today, 1 = tomorrow
-    for (int i = 0; i < rows; i++) {
-        struct tm et;
-        const time_t es = (time_t)ev[i].start;
-        localtime_r(&es, &et);
-        const int day = same_day(&et, &now_tm) ? 0 : 1;
-        if (day != last_day) {
-            add_heading(day == 0 ? "Today" : "Tomorrow");
-            last_day = day;
-        }
-        char tx[16];
-        fmt_time(tx, sizeof(tx), &et, h24);
-        const bool finished = ev[i].start <= now && i != hl;
-        add_event(&ev[i], tx, i == hl ? UI_COL_PHOSPHOR : finished ? COL_FINISHED : UI_COL_TEXT, finished);
+// ---------- navigation ----------
+static void step(int dir)
+{
+    if (!s_date_valid) return;
+    if (s_view == CAL_VIEW_MONTH) {
+        s_month = cal_date_add_months(s_month, dir);
+    } else {
+        s_day = cal_date_add_days(s_day, dir);
+        s_day_reset = true;
     }
-    lv_obj_update_layout(s_list);
-    lv_obj_scroll_to_y(s_list, keep_y, LV_ANIM_OFF);
+    redraw();
+}
+
+// Month view: current month, and the day agenda when already there. Day view: today, scrolled to "now".
+static void go_today(void)
+{
+    if (!s_date_valid) return;
+    const cal_date_t today = cal_date_from_tm(&s_data.now_tm);
+    const bool this_month = s_month.year == today.year && s_month.mon == today.mon;
+    s_month = (cal_date_t){.year = today.year, .mon = today.mon, .day = 1};
+    s_day = today;
+    s_day_reset = true;
+    if (s_view == CAL_VIEW_MONTH && this_month) {
+        s_view = CAL_VIEW_DAY;
+        apply_view();
+    } else {
+        redraw();
+    }
+}
+
+static void on_day(cal_date_t day)
+{
+    s_day = day;
+    s_day_reset = true;
+    s_view = CAL_VIEW_DAY;
+    apply_view();
+}
+
+static void on_event(const cal_event_view_t *e)
+{
+    cal_detail_show(e, &s_data);
+}
+
+static void nav_cb(lv_event_t *e)
+{
+    step((int)(intptr_t)lv_event_get_user_data(e));
+}
+
+static void today_cb(lv_event_t *e)
+{
+    (void)e;
+    go_today();
+}
+
+static void month_cb(lv_event_t *e)
+{
+    (void)e;
+    s_month = (cal_date_t){.year = s_day.year, .mon = s_day.mon, .day = 1};
+    s_view = CAL_VIEW_MONTH;
+    apply_view();
+}
+
+static void sync_cb(lv_event_t *e)
+{
+    (void)e;
+    calfeed_status_t st;
+    calfeed_status(&st);
+    if (st.enabled && !s_sync_pending) {
+        s_sync_pending = true;
+        s_sync_prev = st.last_sync;
+        s_sync_t0 = lv_tick_get();
+        calfeed_sync_now();
+        lv_timer_set_period(s_timer, PENDING_REFRESH_MS);
+    }
+    refresh();   // shows "Syncing..." (or the reason there is nothing to sync) at once
+}
+
+static void gesture_cb(lv_event_t *e)
+{
+    (void)e;
+    if (cal_detail_visible()) return;
+    const lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+    if (dir != LV_DIR_LEFT && dir != LV_DIR_RIGHT) return;
+    s_swipe_seen = true;
+    s_swipe_tick = lv_tick_get();
+    step(dir == LV_DIR_LEFT ? STEP_NEXT : STEP_PREV);
+}
+
+// ---------- build ----------
+static lv_obj_t *make_button(lv_obj_t *parent, const char *caption, int w, lv_event_cb_t cb, intptr_t arg)
+{
+    lv_obj_t *b = lv_button_create(parent);
+    lv_obj_set_size(b, w, TITLE_BTN_SIZE);
+    ui_theme_button(b, caption, false);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)arg);
+    return b;
+}
+
+static void build_header(lv_obj_t *scr)
+{
+    lv_obj_t *prev = make_button(scr, LV_SYMBOL_LEFT, TITLE_BTN_SIZE, nav_cb, STEP_PREV);
+    lv_obj_align(prev, LV_ALIGN_TOP_MID, -TITLE_BTN_OFS, TITLE_BTN_Y);
+    lv_obj_t *next = make_button(scr, LV_SYMBOL_RIGHT, TITLE_BTN_SIZE, nav_cb, STEP_NEXT);
+    lv_obj_align(next, LV_ALIGN_TOP_MID, TITLE_BTN_OFS, TITLE_BTN_Y);
+
+    s_title = lv_label_create(scr);
+    ui_theme_heading(s_title, "", UI_FONT_M);
+    lv_label_set_long_mode(s_title, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_title, TITLE_W);
+    lv_obj_set_style_text_align(s_title, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_title, LV_ALIGN_TOP_MID, 0, TITLE_BTN_Y + (TITLE_BTN_SIZE - NEXT_LINE_H) / 2);
+    lv_obj_add_flag(s_title, LV_OBJ_FLAG_CLICKABLE);   // tapping the title is the Today shortcut
+    lv_obj_set_ext_click_area(s_title, TITLE_TOUCH_PAD);
+    lv_obj_add_event_cb(s_title, today_cb, LV_EVENT_CLICKED, NULL);
+}
+
+static lv_obj_t *footer_line(lv_obj_t *scr, const lv_font_t *font, uint32_t col, int y, int h)
+{
+    lv_obj_t *l = cal_label(scr, font, col, ui_chord_w(y + h, LINE_MARGIN));
+    lv_obj_set_height(l, h);
+    lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(l, "");
+    lv_obj_align(l, LV_ALIGN_TOP_MID, 0, y);
+    return l;
+}
+
+static void build_footer(lv_obj_t *scr)
+{
+    s_next_main = footer_line(scr, UI_FONT_M, UI_COL_TEXT, NEXT_Y, NEXT_LINE_H);
+    s_next_sub = footer_line(scr, UI_FONT_S, UI_COL_MUTED, NEXT_SUB_Y, SMALL_LINE_H);
+    s_sync = footer_line(scr, UI_FONT_S, UI_COL_MUTED, SYNC_Y, SMALL_LINE_H);
+
+    lv_obj_t *row = cal_plain_obj(scr, FOOTER_W, FOOTER_H);
+    lv_obj_align(row, LV_ALIGN_TOP_MID, 0, FOOTER_Y);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, BTN_GAP, 0);
+    s_btn_month = make_button(row, "Month", BTN_W, month_cb, 0);
+    make_button(row, "Today", BTN_W, today_cb, 0);
+    make_button(row, "Sync", BTN_W, sync_cb, 0);
+    lv_obj_add_flag(s_btn_month, LV_OBJ_FLAG_HIDDEN);   // the month view is the first one
 }
 
 static void calendar_create(lv_obj_t *scr)
 {
-    s_sig_valid = false;
-    lv_obj_t *title = lv_label_create(scr);
-    ui_theme_heading(title, "", UI_FONT_M);
-    lv_label_set_long_mode(title, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(title, TITLE_W);
-    lv_obj_set_style_text_align(title, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, TITLE_Y);
-    ui_theme_set_upper(title, "[ Calendar ]");
-
-    s_sync = lv_label_create(scr);
-    style_label(s_sync, UI_COL_MUTED);
-    lv_obj_set_style_text_align(s_sync, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(s_sync, ui_chord_w(SYNC_Y + 8, 12));
-    lv_label_set_text(s_sync, "");
-    lv_obj_align(s_sync, LV_ALIGN_TOP_MID, 0, SYNC_Y);
-
-    s_list = lv_obj_create(scr);
-    lv_obj_set_size(s_list, LIST_W, LIST_H);
-    lv_obj_align(s_list, LV_ALIGN_TOP_MID, 0, LIST_Y);
-    lv_obj_set_style_bg_opa(s_list, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(s_list, 0, 0);
-    lv_obj_set_style_pad_top(s_list, 4, 0);
-    lv_obj_set_style_pad_bottom(s_list, LIST_PAD_BOTTOM, 0);
-    lv_obj_set_style_pad_left(s_list, 0, 0);
-    lv_obj_set_style_pad_right(s_list, 0, 0);
-    lv_obj_set_style_pad_row(s_list, ROW_GAP, 0);
-    lv_obj_set_scrollbar_mode(s_list, LV_SCROLLBAR_MODE_OFF);
-    lv_obj_set_scroll_dir(s_list, LV_DIR_VER);
-    lv_obj_set_flex_flow(s_list, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
-
-    s_info = lv_label_create(scr);
-    style_label(s_info, UI_COL_MUTED);
-    lv_obj_set_style_text_align(s_info, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_width(s_info, INFO_W);
-    lv_label_set_long_mode(s_info, LV_LABEL_LONG_WRAP);
-    lv_label_set_text(s_info, "");
-    lv_obj_align(s_info, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_add_flag(s_info, LV_OBJ_FLAG_HIDDEN);
-
-    s_ev = heap_caps_malloc(FETCH_MAX * sizeof(*s_ev), MALLOC_CAP_SPIRAM);
-    if (!s_ev) {
-        show_info("Out of memory");
-        return;
+    s_view = CAL_VIEW_MONTH;
+    s_date_valid = s_day_reset = s_sync_pending = s_swipe_seen = false;
+    s_empty[0] = 0;
+    build_header(scr);
+    s_data.ev = heap_caps_calloc(CAL_CACHE_EVENTS, sizeof(*s_data.ev), MALLOC_CAP_SPIRAM);
+    if (!s_data.ev || !cal_month_create(scr, on_day) || !cal_day_create(scr, on_event)) {
+        lv_obj_t *l = cal_label(scr, UI_FONT_S, UI_COL_AMBER, 0);
+        lv_label_set_text(l, "Out of memory");
+        lv_obj_center(l);
+        return;   // no timer: nothing to refresh
     }
-    s_timer = lv_timer_create(refresh, REFRESH_MS, NULL);
-    refresh(s_timer);
+    build_footer(scr);
+    cal_detail_create(scr);   // last: it covers everything while open
+    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
+    s_timer = lv_timer_create(timer_cb, REFRESH_MS, NULL);
+    refresh();
 }
 
 static void calendar_destroy(void)
 {
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
-    free(s_ev);   // heap_caps_malloc memory is released by free()
-    s_ev = NULL;
-    s_list = s_sync = s_info = NULL;
+    cal_detail_destroy();
+    cal_day_destroy();
+    cal_month_destroy();
+    free(s_data.ev);   // heap_caps_calloc memory is released by free()
+    memset(&s_data, 0, sizeof(s_data));
+    s_title = s_next_main = s_next_sub = s_sync = s_btn_month = NULL;
 }
 
 const app_t APP_CALENDAR = {.name = "Calendar", .icon = LV_SYMBOL_LIST, .color = 0x3b82f6, .create = calendar_create, .destroy = calendar_destroy};

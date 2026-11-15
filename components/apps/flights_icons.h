@@ -5,7 +5,7 @@
 
 #define FI_SPR 48       // mask edge, pixels (the largest silhouette: 11.5 icon units at FI_SCALE_MAX)
 #define FI_SPR_C 24     // mask center
-#define FI_HEADINGS 36  // heading steps of one full turn
+#define FI_HEADINGS 72  // heading steps of one full turn (5 degrees); the plain look uses every second one (10 degrees)
 #define FI_SIZES 3      // user icon sizes (ui: Small / Medium / Large)
 
 // Icon size grows when few aircraft are in view: BOOST_MAX at FI_COUNT_FEW or fewer, 1.0 at FI_COUNT_MANY or more, linear between.

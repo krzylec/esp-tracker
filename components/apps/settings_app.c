@@ -106,7 +106,11 @@ static void slider_commit(int id, int v)
 {
     if (id == SL_BRIGHT) { settings_t s = set_cs(); s.brightness = v; put_s(&s); launcher_refresh_brightness(); }
     else if (id == SL_SAVER_DIM) { ui_cfg_t u = set_cu(); u.saver_dim = v; put_u(&u); launcher_refresh_brightness(); }
-    else if (id == SL_SAVER_DETAIL) { ui_cfg_t u = set_cu(); u.saver_detail = (uint8_t)(v / 10 * 10); put_u(&u); }
+    else if (id == SL_DETAIL) {  // brightness of the radar face of the look being edited
+        const uint8_t pct = (uint8_t)(v / 10 * 10);
+        if (g_set.ctx == LOOK_SAVER) { ui_cfg_t u = set_cu(); u.saver_detail = pct; put_u(&u); }
+        else { flight_cfg_t f = set_cf(); f.radar_detail = pct; put_f(&f); }
+    }
     else if (id == SL_VOLUME) { ui_cfg_t u = set_cu(); u.volume = v; put_u(&u); }
     else if (id == SL_NIGHT_BRIGHT) { ui_cfg_t u = set_cu(); u.night_bright = v; put_u(&u); launcher_refresh_brightness(); }
     else if (id == SL_PCLEAN_MIN) { ui_cfg_t u = set_cu(); u.pclean_min = v; put_u(&u); }
@@ -117,14 +121,14 @@ static void slider_commit(int id, int v)
         else c.refresh_min = (uint8_t)v;
         calfeed_set(&c);  // sanitizes and saves through its deferred worker
     }
-    else if (id == SL_SWEEP_S) { flight_cfg_t f = set_cf(); f.sweep_s = v; put_f(&f); }
+    else if (id == SL_SWEEP_S) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).sweep_s = (uint8_t)v; put_f(&f); }
     else if (id == SL_RADIUS) { settings_t s = set_cs(); s.radius_nm = v; put_s(&s); }
     else if (id == SL_REFRESH) { settings_t s = set_cs(); s.refresh_s = v; put_s(&s); }
     else if (id == SL_MAXAC) { flight_cfg_t f = set_cf(); f.max_aircraft = v; put_f(&f); }
     else if (id == SL_DEMOCNT) { flight_cfg_t f = set_cf(); f.demo_count = v; put_f(&f); }
     else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); f.wx_opacity = v; put_f(&f); }
     else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); f.map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
-    else if (id == SL_LINEBRIGHT) { flight_cfg_t f = set_cf(); f.line_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
+    else if (id == SL_LINEBRIGHT) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).line_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
     else if (id == SL_FIT) { ui_cfg_t u = set_cu(); u.fit_inset = v; put_u(&u); }
     else if (id == SL_FITX) { ui_cfg_t u = set_cu(); u.fit_dx = v - FIT_SHIFT_MID; put_u(&u); launcher_fit_changed(); }
     else if (id == SL_FITY) { ui_cfg_t u = set_cu(); u.fit_dy = v - FIT_SHIFT_MID; put_u(&u); launcher_fit_changed(); }
@@ -166,31 +170,26 @@ void set_switch_cb(lv_event_t *e)
     if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the layer rows
     if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
     if (id == SW_SAVCITY) { flight_cfg_t f = set_cf(); f.saver_cities = on; put_f(&f); return; }
-    if (id >= SW_RADAR0 && id <= SW_RADAR_LAST) {
-        flight_cfg_t f = set_cf();
-        const uint8_t bit = (uint8_t)(1u << (id - SW_RADAR0));
-        f.radar_items = on ? (f.radar_items | bit) : (f.radar_items & ~bit);
-        put_f(&f);
+    const bool saver_look = g_set.ctx == LOOK_SAVER;
+    if (id >= SW_ITEM0 && id <= SW_ITEM_LAST) {  // radar parts of the look being edited
+        const uint8_t bit = (uint8_t)(1u << (id - SW_ITEM0));
+        if (bit == RADAR_I_RINGS) set_rebuild_async();  // the ring count row is shown only while there are rings
+        if (saver_look) {
+            ui_cfg_t u = set_cu();
+            u.saver_items = on ? (u.saver_items | bit) : (u.saver_items & ~bit);
+            put_u(&u);
+        } else {
+            flight_cfg_t f = set_cf();
+            f.radar_items = on ? (f.radar_items | bit) : (f.radar_items & ~bit);
+            put_f(&f);
+        }
         return;
     }
-    if (id >= SW_SAVER0 && id <= SW_SAVER_LAST) {
-        ui_cfg_t u = set_cu();
-        const uint8_t bit = (uint8_t)(1u << (id - SW_SAVER0));
-        u.saver_items = on ? (u.saver_items | bit) : (u.saver_items & ~bit);
-        put_u(&u);
-        return;
-    }
-    if (id >= SW_SAVLAYER0 && id <= SW_SAVLAYER_LAST) {
-        flight_cfg_t f = set_cf();
-        const uint16_t bit = (uint16_t)(1u << (id - SW_SAVLAYER0));
-        f.saver_map_layers = on ? (f.saver_map_layers | bit) : (f.saver_map_layers & ~bit);
-        put_f(&f);
-        return;
-    }
-    if (id >= SW_LAYER0 && id <= SW_LAYER_LAST) {
+    if (id >= SW_LAYER0 && id <= SW_LAYER_LAST) {  // map layers of the look being edited
         flight_cfg_t f = set_cf();
         const uint16_t bit = (uint16_t)(1u << (id - SW_LAYER0));
-        f.map_layers = on ? (f.map_layers | bit) : (f.map_layers & ~bit);
+        uint16_t *mask = saver_look ? &f.saver_map_layers : &f.map_layers;
+        *mask = on ? (*mask | bit) : (*mask & ~bit);
         put_f(&f);
         return;
     }
@@ -234,6 +233,8 @@ static bool act_device(int id)
     case A_PCLEAN_H: u.pclean_h = (u.pclean_h + 1) % 24; put_u(&u); return true;
     case A_TZ: u.tz = (u.tz + 1) % settings_tz_count(); put_u(&u); return true;
     case A_STYLE: u.clock_style = !u.clock_style; put_u(&u); return true;
+    case A_CLOCK_POS: u.clock_pos = (u.clock_pos + 1) % CLOCK_POS_COUNT; put_u(&u); return true;
+    case A_RADAR_CLOCK_POS: u.radar_clock_pos = (u.radar_clock_pos + 1) % CLOCK_POS_COUNT; put_u(&u); return true;
     default: return false;
     }
 }
@@ -249,20 +250,23 @@ static int next_trail(int cur)
 static bool act_flights(int id)
 {
     flight_cfg_t f = set_cf();
+    const radar_look_t lk = flights_look(&f, g_set.ctx == LOOK_SAVER);  // the look the Radar look pages are editing
     switch (id) {
     case A_UNIT_ALT: f.unit_alt = (f.unit_alt + 1) % 3; break;
     case A_FEED:  // the custom feed needs a URL, which only the web panel can enter: skipped without one
         do f.source = (uint8_t)((f.source + 1) % SRC_COUNT); while (f.source == SRC_CUSTOM && !f.custom_url[0]);
         break;
+    case A_SMOOTH: f.smooth = (uint8_t)((f.smooth + 1) % FLIGHT_SMOOTH_COUNT); break;  // one setting for both looks
     case A_UNIT_SPD: f.unit_spd = (f.unit_spd + 1) % 3; break;
     case A_UNIT_DIST: f.unit_dist = (f.unit_dist + 1) % 3; break;
-    case A_SWEEP_STYLE: f.sweep_style = (f.sweep_style + 1) % (SWEEP_LONG + 1); break;
-    case A_THEME: f.theme = (uint8_t)((f.theme + 1) % vm_theme_count()); break;
-    case A_LINEWIDTH: f.line_width = f.line_width >= 3 || f.line_width < 1 ? 1 : f.line_width + 1; break;
-    case A_LABELS: f.labels = (f.labels + 1) % 5; break;
-    case A_LABELRANK: f.label_rank = (f.label_rank + 1) % 4; break;
-    case A_RINGS: f.rings = f.rings >= 4 ? 1 : f.rings + 1; break;
-    case A_TRAILS: f.trails = next_trail(f.trails); break;
+    case A_SWEEP_STYLE: *lk.sweep_style = (*lk.sweep_style + 1) % (SWEEP_LONG + 1); break;
+    case A_THEME: *lk.theme = (uint8_t)((*lk.theme + 1) % vm_theme_count()); break;
+    case A_LINEWIDTH: *lk.line_width = *lk.line_width >= 3 || *lk.line_width < 1 ? 1 : *lk.line_width + 1; break;
+    case A_LABELS: *lk.labels = (*lk.labels + 1) % 5; break;
+    case A_LABELRANK: f.label_rank = (f.label_rank + 1) % 4; break;  // one setting for both looks (which aircraft get a label)
+    case A_RINGS: *lk.rings = *lk.rings >= 4 ? 1 : *lk.rings + 1; break;
+    case A_TRAILS: *lk.trails = next_trail(*lk.trails); break;
+    case A_ICON_SIZE: *lk.icon_size = *lk.icon_size >= 3 || *lk.icon_size < 1 ? 1 : *lk.icon_size + 1; break;
     case A_MAPKIND: f.map_kind = f.map_kind == MAPK_STREETS ? MAPK_TILES : f.map_kind == MAPK_TILES ? MAPK_VECTOR : MAPK_STREETS; break;
     case A_MAPMODE: f.map_mode = (f.map_mode + 1) % 3; break;
     case A_MAPSTYLE: {  // cycles the tile source; the tile cache is replaced, so the download starts at once
@@ -292,6 +296,7 @@ void set_do_action(int id)
     if (set_wifi_action(id, arg)) return;
     switch (id) {
     case A_BACK: set_pop(); return;
+    case A_RADAR_MODE: g_set.ctx = g_set.ctx == LOOK_SAVER ? LOOK_AWAKE : LOOK_SAVER; set_rebuild_async(); return;
     case A_MAPDL: { int total = 0; maptiles_prefetch_here(&total); set_push(P_MAPDL); return; }
     case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); return;
     case A_SOUND: sound_play_womp(); return;

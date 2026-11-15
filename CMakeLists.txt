@@ -2,5 +2,5 @@ cmake_minimum_required(VERSION 3.16)
 # the Spotify tile was never registered: keep its component out of the build
 set(EXCLUDE_COMPONENTS spotify)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(PROJECT_VER "0.31.8")
+set(PROJECT_VER "0.32.2")
 project(esp-tracker)
