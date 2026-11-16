@@ -34,7 +34,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_NIGHT_HOME, SW_NIGHT_SAVCLK, SW_NIGHT_RTEXT, SW_PCLEAN, SW_NIGHT_SIM, SW_FEED_STRICT,
     SW_GPS_SIM, SW_CLOCK_TAP,
     A_CAL_WIPE, SW_CAL_ENABLE, SW_CAL_WAKE, SL_CAL_LEAD, SL_CAL_REFRESH,
-    A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW, A_PET_SKIN,
+    A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW, A_PET_SKIN, A_PET_BG, A_PET_MOTION,
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit

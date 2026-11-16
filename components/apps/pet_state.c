@@ -7,14 +7,17 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "pet_bg.h"
+#include "pet_bgs.h"
 #include "pet_skins.h"
 #include "timesync.h"
 
 static const char *TAG = "pet";
 #define NS "tracker"
 #define KEY "pet"
-#define PET_VERSION 2
+#define PET_VERSION 3
 #define PET_V1_SIZE 12          // version 1 blob: everything before lamp_on
+#define PET_V2_SIZE 16          // version 2 blob: everything before bg
 #define SCHED_UNKNOWN 2         // sched_last: no scheduled value seen yet
 #define WRITE_DELAY_US 500000
 
@@ -39,7 +42,7 @@ static const struct { uint8_t fullness, mood; } FOOD[PET_FOOD_COUNT] = {
     [PET_FOOD_MOCHI]   = {10, 25},
 };
 
-_Static_assert(sizeof(pet_state_t) == 16, "pet_state_t layout is stored in NVS; append fields only and migrate by length");
+_Static_assert(sizeof(pet_state_t) == 20, "pet_state_t layout is stored in NVS; append fields only and migrate by length");
 
 static SemaphoreHandle_t s_mx;            // protects everything below
 static StaticSemaphore_t s_mx_buf;
@@ -74,15 +77,22 @@ static void sanitize(pet_state_t *s)
     const int skins = pet_skin_count();
     if (s->skin >= skins) s->skin = skins > 0 ? (uint8_t)(skins - 1) : 0;  // a skin removed from the build falls back
     s->reserved2 = 0;
+    const int bgs = pet_bg_count();
+    if (s->bg >= bgs) s->bg = 0;  // a background removed from the build falls back to the first
+    s->motion_off = s->motion_off ? 1 : 0;
+    s->reserved3 = s->reserved4 = 0;
 }
 
-// Accepts the current blob and the 12-byte version 1 blob (new fields take their defaults). Result is sanitized.
+// Accepts the current blob and the 12- / 16-byte version 1 / 2 blobs (new fields take their defaults). Result is sanitized.
 static bool from_blob(pet_state_t *out, const void *buf, size_t len)
 {
     defaults(out);
     if (len == sizeof(*out)) {
         memcpy(out, buf, len);
         if (out->version != PET_VERSION) return false;
+    } else if (len == PET_V2_SIZE) {
+        memcpy(out, buf, len);
+        if (out->version != 2) return false;
     } else if (len == PET_V1_SIZE) {
         memcpy(out, buf, len);
         if (out->version != 1) return false;
@@ -323,6 +333,45 @@ void pet_state_set_skin(uint8_t skin)
     if (changed) schedule_write();
 }
 
+uint8_t pet_state_get_bg(void)
+{
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const uint8_t bg = s_st.bg;
+    xSemaphoreGive(s_mx);
+    return bg;
+}
+
+void pet_state_set_bg(uint8_t bg)
+{
+    if (bg >= pet_bg_count()) return;  // an out-of-range request from the API is ignored
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const bool changed = s_st.bg != bg;
+    s_st.bg = bg;
+    xSemaphoreGive(s_mx);
+    if (changed) schedule_write();
+}
+
+bool pet_state_get_motion(void)
+{
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const bool on = s_st.motion_off == 0;
+    xSemaphoreGive(s_mx);
+    return on;
+}
+
+void pet_state_set_motion(bool on)
+{
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const bool changed = (s_st.motion_off == 0) != on;
+    s_st.motion_off = on ? 0 : 1;
+    xSemaphoreGive(s_mx);
+    if (changed) schedule_write();
+}
+
 void pet_state_reset(void)
 {
     pet_state_init();
@@ -331,6 +380,8 @@ void pet_state_reset(void)
     d.last_ts = now_ts();
     xSemaphoreTake(s_mx, portMAX_DELAY);
     d.skin = s_st.skin;  // the chosen look is not a stat: a stat reset keeps it
+    d.bg = s_st.bg;
+    d.motion_off = s_st.motion_off;
     s_st = d;
     xSemaphoreGive(s_mx);
     schedule_write();
@@ -341,13 +392,24 @@ int pet_state_diag(char *buf, size_t n)
     if (!buf || n == 0) return 0;
     pet_state_init();
     xSemaphoreTake(s_mx, portMAX_DELAY);
+    const pet_state_t st = s_st;
+    const uint32_t saves = s_saves, lamp_manual = s_lamp_manual, lamp_sched = s_lamp_sched;
+    const esp_err_t last_err = s_last_err;
+    xSemaphoreGive(s_mx);
     int len = snprintf(buf, n,
                        "\"pet\":{\"fullness\":%u,\"mood\":%u,\"fed\":%lu,\"saves\":%lu,\"last_err\":%d,"
-                       "\"lamp\":%u,\"sched_last\":%u,\"lamp_manual\":%lu,\"lamp_sched\":%lu,\"skin\":%u,\"skin_name\":\"%s\"}",
-                       (unsigned)s_st.fullness, (unsigned)s_st.mood, (unsigned long)s_st.fed_count,
-                       (unsigned long)s_saves, (int)s_last_err, (unsigned)s_st.lamp_on, (unsigned)s_st.sched_last,
-                       (unsigned long)s_lamp_manual, (unsigned long)s_lamp_sched, (unsigned)s_st.skin, pet_skin_name(s_st.skin));
-    xSemaphoreGive(s_mx);
-    if (len < 0) { buf[0] = 0; return 0; }
-    return len >= (int)n ? (int)n - 1 : len;
+                       "\"lamp\":%u,\"sched_last\":%u,\"lamp_manual\":%lu,\"lamp_sched\":%lu,\"skin\":%u,\"skin_name\":\"%s\","
+                       "\"bg\":%u,\"bg_name\":\"%s\",\"motion\":%u",
+                       (unsigned)st.fullness, (unsigned)st.mood, (unsigned long)st.fed_count,
+                       (unsigned long)saves, (int)last_err, (unsigned)st.lamp_on, (unsigned)st.sched_last,
+                       (unsigned long)lamp_manual, (unsigned long)lamp_sched, (unsigned)st.skin, pet_skin_name(st.skin),
+                       (unsigned)st.bg, pet_bg_name(st.bg), st.motion_off ? 0u : 1u);
+    if (len < 0 || len + 2 >= (int)n) { buf[0] = 0; return 0; }  // truncated: better nothing than broken JSON
+    // The engine snapshot is optional: when the caller's buffer is too small the fragment stays valid without it.
+    char rt[160];
+    const int rl = pet_bg_diag(rt, sizeof(rt));
+    if (rl > 0 && len + 1 + rl + 2 <= (int)n) len += snprintf(buf + len, n - len, ",%s", rt);
+    buf[len++] = '}';
+    buf[len] = 0;
+    return len;
 }

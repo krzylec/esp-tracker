@@ -12,6 +12,7 @@
 #include "bg_image.h"
 #include "pet_state.h"
 #include "pet_skins.h"
+#include "pet_bgs.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
@@ -238,6 +239,8 @@ static void build_saver(void)
     row_slider("Backlight", SL_SAVER_DIM, 5, 100, u.saver_dim);
     row_text("Clock", CLK_SIZE[u.saver_clock_size], A_SAVER_CLK);
     row_text("Pet skin", pet_skin_name(pet_state_get_skin()), A_PET_SKIN);  // applies when the Pet app opens next
+    row_text("Pet background", pet_bg_name(pet_state_get_bg()), A_PET_BG);
+    row_text("Pet motion", pet_state_get_motion() ? "On" : "Off", A_PET_MOTION);
     row_text("Radar look", ">", NAV(P_RADAR, LOOK_SAVER));
 }
 

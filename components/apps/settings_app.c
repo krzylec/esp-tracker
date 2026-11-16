@@ -8,6 +8,7 @@
 #include "bg_image.h"
 #include "pet_state.h"
 #include "pet_skins.h"
+#include "pet_bgs.h"
 #include "calfeed.h"
 #include "gps.h"
 #include "launcher.h"
@@ -244,6 +245,8 @@ static bool act_device(int id)
     case A_NIGHT_START: u.night_start_h = (u.night_start_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
     case A_NIGHT_END: u.night_end_h = (u.night_end_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
     case A_PET_SKIN: pet_state_set_skin((uint8_t)((pet_state_get_skin() + 1) % pet_skin_count())); return true;
+    case A_PET_BG: pet_state_set_bg((uint8_t)((pet_state_get_bg() + 1) % pet_bg_count())); return true;
+    case A_PET_MOTION: pet_state_set_motion(!pet_state_get_motion()); return true;
     case A_PCLEAN_H: u.pclean_h = (u.pclean_h + 1) % 24; put_u(&u); return true;
     case A_TZ: u.tz = (u.tz + 1) % settings_tz_count(); put_u(&u); return true;
     case A_STYLE: u.clock_style = !u.clock_style; put_u(&u); return true;

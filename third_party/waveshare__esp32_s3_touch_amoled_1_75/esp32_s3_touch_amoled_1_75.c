@@ -535,7 +535,7 @@ static lv_display_t *bsp_display_lcd_init(const bsp_display_cfg_t *cfg)
             .rotation = cfg->rotation,
             .hor_res = BSP_LCD_H_RES,
             .ver_res = BSP_LCD_V_RES,
-            .buffer_height = 8,   // local patch: two small draw buffers allocated ONCE at boot in internal DMA RAM (no per-flush bounce allocation)
+            .buffer_height = 16,  // local patch (8 -> 16: fewer strips per redraw, less visible scan line): two small draw buffers allocated ONCE at boot in internal DMA RAM (no per-flush bounce allocation)
             .use_psram = false,  // local patch: PSRAM draw buffers made the SPI driver malloc a bounce buffer for every flush; fragmentation then starved it
             .enable_ppa_accel = false,
             .require_double_buffer = true,

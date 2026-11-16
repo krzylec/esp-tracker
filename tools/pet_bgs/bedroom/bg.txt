@@ -1,0 +1,6 @@
+# Bedroom background: original procedural pixel art generated for ESP Tracker (no third-party assets).
+window=1
+layer wall depth=8 drift=0 front=0
+layer decor depth=34 drift=0 front=0
+layer motes depth=56 drift=3 front=0
+layer curtains depth=90 drift=0 front=1

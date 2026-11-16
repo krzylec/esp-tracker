@@ -11,3 +11,5 @@ Second patch: `bsp_display_set_orientation(degrees)` (hardware picture rotation 
 Third patch: `bsp_display_start()` pins the LVGL task to core 1 (`task_core_id = 1`) so heavy drawing cannot starve Wi-Fi on core 0.
 
 Update (firmware 0.21.1): `buffer_height` 12 -> 8 and `use_psram` true -> false in the same file. With PSRAM draw buffers the SPI panel driver allocated an internal bounce buffer for every flush; after some hours internal RAM was fragmented (largest block fell below one chunk) and the display and web server stalled. Now both draw buffers (2 x 8 rows, about 15 KB) are allocated once at boot in internal DMA RAM, so no per-flush allocation remains.
+
+Update (firmware 0.39.3): `buffer_height` 8 -> 16 (two buffers, about 30 KB internal DMA RAM, still allocated once at boot; `int_free` about 15 KB lower, largest block unchanged). Fewer strips per redraw makes the pet screen scan line less visible (avg refresh 34-48 ms -> 26-30 ms together with the pet render changes). Revert to 8 if internal RAM gets tight.

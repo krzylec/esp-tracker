@@ -19,6 +19,7 @@
 #include "alarm.h"
 #include "pet_state.h"
 #include "pet_skins.h"
+#include "pet_bgs.h"
 #include "calfeed.h"
 #include "notify.h"
 #include "weather.h"
@@ -965,19 +966,33 @@ static esp_err_t pet_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "skin", pet_state_get_skin());
     cJSON *arr = cJSON_AddArrayToObject(o, "skins");
     for (int i = 0; i < pet_skin_count(); i++) cJSON_AddItemToArray(arr, cJSON_CreateString(pet_skin_name(i)));
+    cJSON_AddNumberToObject(o, "bg", pet_state_get_bg());
+    cJSON *bgs = cJSON_AddArrayToObject(o, "bgs");
+    for (int i = 0; i < pet_bg_count(); i++) cJSON_AddItemToArray(bgs, cJSON_CreateString(pet_bg_name(i)));
+    cJSON_AddBoolToObject(o, "motion", pet_state_get_motion());
     return send_json(req, o);
 }
 
+// Any subset of {skin, bg, motion}; nothing is applied unless every present field is valid.
 static esp_err_t pet_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
     if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
     cJSON *sk = cJSON_GetObjectItem(j, "skin");
-    bool ok = cJSON_IsNumber(sk) && sk->valuedouble >= 0 && sk->valuedouble < pet_skin_count();
-    if (ok) pet_state_set_skin((uint8_t)sk->valuedouble);
+    cJSON *bg = cJSON_GetObjectItem(j, "bg");
+    cJSON *mo = cJSON_GetObjectItem(j, "motion");
+    const char *err = NULL;
+    if (sk && !(cJSON_IsNumber(sk) && sk->valuedouble >= 0 && sk->valuedouble < pet_skin_count())) err = "skin out of range";
+    else if (bg && !(cJSON_IsNumber(bg) && bg->valuedouble >= 0 && bg->valuedouble < pet_bg_count())) err = "bg out of range";
+    else if (mo && !cJSON_IsBool(mo)) err = "bad motion";
+    if (!err) {
+        if (sk) pet_state_set_skin((uint8_t)sk->valuedouble);
+        if (bg) pet_state_set_bg((uint8_t)bg->valuedouble);
+        if (mo) pet_state_set_motion(cJSON_IsTrue(mo));
+    }
     cJSON_Delete(j);
-    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "skin out of range");
+    if (err) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
     return pet_get_h(req);
 }
 
@@ -1624,7 +1639,7 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
     {   // pet_state_diag() writes a `"pet":{...}` fragment; wrap it so cJSON parses it into the object
-        char frag[256], wrapped[260];
+        char frag[512], wrapped[516];  // the bg_rt block pushed the pet fragment past 256 B
         if (pet_state_diag(frag, sizeof(frag)) > 0 && snprintf(wrapped, sizeof(wrapped), "{%s}", frag) < (int)sizeof(wrapped)) {
             cJSON *pj = cJSON_Parse(wrapped);
             cJSON *pet = pj ? cJSON_DetachItemFromObject(pj, "pet") : NULL;

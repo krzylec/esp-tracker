@@ -255,6 +255,10 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <details><summary>Pet</summary>
   <label>Pet skin</label>
   <select id="pet_skin"></select>
+  <label>Background</label>
+  <select id="pet_bg"></select>
+  <label class="chk"><input type="checkbox" id="pet_motion"> Motion effects</label>
+  <p class="mut">Parallax with tilt and gentle drifting. Turn off to save power when the board never moves.</p>
   <p class="mut">Applies next time the Pet app opens.</p>
   </details>
   <details><summary>Screen fit</summary>
@@ -620,8 +624,12 @@ async function calSave(){
   const c=await api('/api/cal',{...J,body:JSON.stringify(b)});[0,1].forEach(i=>$('cal_url'+i).value='');calShow(c);return true}
 $('cal_save').onclick=async()=>{try{if(await calSave())toast('Saved')}catch(e){toast('Save failed')}};
 async function loadPet(){try{const p=await api('/api/pet');const s=$('pet_skin');
-  s.innerHTML=p.skins.map((n,i)=>'<option value="'+i+'">'+n.charAt(0).toUpperCase()+n.slice(1)+'</option>').join('');s.value=p.skin}catch(e){}}
-$('pet_skin').onchange=async()=>{try{await api('/api/pet',{...J,body:JSON.stringify({skin:+$('pet_skin').value})});toast('Saved. Applies next time the Pet app opens')}catch(e){toast('Save failed');loadPet()}};
+  s.innerHTML=p.skins.map((n,i)=>'<option value="'+i+'">'+n.charAt(0).toUpperCase()+n.slice(1)+'</option>').join('');s.value=p.skin;
+  const g=$('pet_bg');g.innerHTML=p.bgs.map((n,i)=>'<option value="'+i+'">'+n.charAt(0).toUpperCase()+n.slice(1)+'</option>').join('');g.value=p.bg;$('pet_motion').checked=!!p.motion}catch(e){}}
+async function petSave(b){try{await api('/api/pet',{...J,body:JSON.stringify(b)});toast('Saved. Applies next time the Pet app opens')}catch(e){toast('Save failed');loadPet()}}
+$('pet_skin').onchange=()=>petSave({skin:+$('pet_skin').value});
+$('pet_bg').onchange=()=>petSave({bg:+$('pet_bg').value});
+$('pet_motion').onchange=()=>petSave({motion:$('pet_motion').checked});
 $('pclean_now').onclick=async()=>{try{await api('/api/pixelclean',{...J,body:'{}'});toast('Cleaning started')}catch(e){toast('Could not start cleaning')}};
 $('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/cal/sync',{...J,body:'{}'});toast('Sync started');setTimeout(loadCal,4000)}catch(e){toast('Sync failed')}};
 $('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stringify({title:'Test notification',text:'Calendar notifications work.'})});toast('Sent to the board')}catch(e){toast('Failed')}};

@@ -6,6 +6,8 @@
 #include "pet_skins.h"
 
 #define PET_ACT_CENTER_X 233   // bed spot and home position (screen px, centre of the sprite)
+#define PET_WANDER_HALF_RANGE 55  // the pet is large (6x sprite), so it only strolls along the middle of the rug
+#define PET_WALK_FRAMES 4      // PET_F_WALK_0 .. +3 form the leg cycle
 
 typedef enum { PET_FX_NONE, PET_FX_HEART, PET_FX_ZZ } pet_fx_t;
 
@@ -13,13 +15,19 @@ typedef enum { PET_FX_NONE, PET_FX_HEART, PET_FX_ZZ } pet_fx_t;
 typedef struct {
     pet_frame_t frame;
     bool left;           // mirrored frame
-    bool moving;         // walking: the app uses the faster frame period
+    bool moving;         // walking (diagnostics)
+    bool fast;           // something animates continuously (walk, chew, hop): the app ticks at the fast period
     int x;               // sprite centre x
     int dy;              // hop offset (negative = up)
+    uint16_t fade_ms;    // crossfade length when the frame changes (0 = instant, used by the saver)
+    uint8_t breath_px;   // amplitude of the slow breathing bob (0 = none)
+    uint16_t breath_ms;  // its period
+    uint32_t phase_ms;   // time in the current phase (drives the breathing sine)
     pet_fx_t fx;
     uint32_t fx_ms;      // time since the effect began
     int food;            // PET_FOOD_* shown at the mouth, -1 = none
     int food_pct;        // its size, percent of full
+    uint8_t food_opa;    // fade-in while the plate is being served
     int bite;            // index of the bite being chewed, -1 = none
     uint32_t bite_ms;    // time since that bite began
 } pet_pose_t;
@@ -36,8 +44,10 @@ typedef struct {
     pet_phase_t phase;
     uint32_t t;          // ms in the phase
     uint32_t dur;        // planned length of WAIT / SIT
-    uint32_t tick;
-    int x, target_x;
+    int x, target_x;     // x is x_fp rounded to whole pixels
+    int x_fp, start_x;   // x in 1/16 px (walking is sub-pixel so the ease in/out is smooth); where the walk began
+    uint32_t idle_next, blink_at;  // phase times of the next tail flick / blink (randomised so the loop never looks mechanical)
+    bool idle_alt;
     int bite;
     int food;
     bool lamp, hungry, saver, left;

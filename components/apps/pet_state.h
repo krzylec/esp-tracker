@@ -17,6 +17,11 @@ typedef struct {
     uint8_t sched_last; // last scheduled lamp value seen: 0 night, 1 day, 2 unknown
     uint8_t skin;       // index into the generated skin table
     uint8_t reserved2;
+    // Version 3 (appended; 12- and 16-byte blobs are migrated by length):
+    uint8_t bg;         // index into the generated background table
+    uint8_t motion_off; // 1 = static background (no parallax, no drift, no timer); 0 = motion on
+    uint8_t reserved3;
+    uint8_t reserved4;
 } pet_state_t;
 
 enum { PET_FOOD_ONIGIRI = 0, PET_FOOD_FISH = 1, PET_FOOD_MOCHI = 2, PET_FOOD_COUNT };
@@ -43,7 +48,13 @@ uint8_t pet_state_sched_exchange(uint8_t scheduled);
 uint8_t pet_state_get_skin(void);
 /** Selects a skin; an index outside pet_skin_count() is ignored. Takes effect when the Pet app next opens. */
 void pet_state_set_skin(uint8_t skin);
-/** Factory defaults (fullness 80, mood 70, lamp on); the chosen skin is kept. */
+uint8_t pet_state_get_bg(void);
+/** Selects a background; an index outside pet_bg_count() is ignored. Takes effect when the Pet app next opens. */
+void pet_state_set_bg(uint8_t bg);
+/** Background motion (tilt parallax and ambient drift). Takes effect when the Pet app next opens. */
+bool pet_state_get_motion(void);
+void pet_state_set_motion(bool on);
+/** Factory defaults (fullness 80, mood 70, lamp on); the chosen skin, background and motion are kept. */
 void pet_state_reset(void);
 /** Writes the JSON fragment "pet":{...} (no outer braces). Returns its length. */
 int pet_state_diag(char *buf, size_t n);
