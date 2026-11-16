@@ -2,5 +2,5 @@ cmake_minimum_required(VERSION 3.16)
 # the Spotify tile was never registered: keep its component out of the build
 set(EXCLUDE_COMPONENTS spotify)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-set(PROJECT_VER "0.39.4")  # 0.39: pet backgrounds with parallax; 0.39.1: smoother cat; 0.39.2: pre-composited pet background; 0.39.3: unscaled cat blits, dirty-rect bg, 16-row draw buffers; 0.39.4: room props baked into the background, tighter walk redraw
+set(PROJECT_VER "0.39.5")  # 0.39: pet backgrounds with parallax; 0.39.1: smoother cat; 0.39.2: pre-composited pet background; 0.39.3: unscaled cat blits, dirty-rect bg, 16-row draw buffers; 0.39.4: room props baked into the background, tighter walk redraw; 0.39.5: draw buffers back to 8 rows (16 hung after a hardware reset)
 project(esp-tracker)
