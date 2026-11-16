@@ -7,12 +7,15 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "pet_skins.h"
 #include "timesync.h"
 
 static const char *TAG = "pet";
 #define NS "tracker"
 #define KEY "pet"
-#define PET_VERSION 1
+#define PET_VERSION 2
+#define PET_V1_SIZE 12          // version 1 blob: everything before lamp_on
+#define SCHED_UNKNOWN 2         // sched_last: no scheduled value seen yet
 #define WRITE_DELAY_US 500000
 
 #define FULLNESS_MIN 10
@@ -36,13 +39,13 @@ static const struct { uint8_t fullness, mood; } FOOD[PET_FOOD_COUNT] = {
     [PET_FOOD_MOCHI]   = {10, 25},
 };
 
-_Static_assert(sizeof(pet_state_t) == 12, "pet_state_t layout is stored in NVS; append fields only and migrate by length");
+_Static_assert(sizeof(pet_state_t) == 16, "pet_state_t layout is stored in NVS; append fields only and migrate by length");
 
 static SemaphoreHandle_t s_mx;            // protects everything below
 static StaticSemaphore_t s_mx_buf;
 static pet_state_t s_st;
 static esp_timer_handle_t s_wtimer;
-static uint32_t s_saves;
+static uint32_t s_saves, s_lamp_manual, s_lamp_sched;
 static esp_err_t s_last_err;
 
 static uint8_t clamp_level(int v, int lo)
@@ -56,6 +59,8 @@ static void defaults(pet_state_t *s)
     s->version = PET_VERSION;
     s->fullness = DEFAULT_FULLNESS;
     s->mood = DEFAULT_MOOD;
+    s->lamp_on = 1;
+    s->sched_last = SCHED_UNKNOWN;
 }
 
 static void sanitize(pet_state_t *s)
@@ -64,6 +69,28 @@ static void sanitize(pet_state_t *s)
     s->fullness = clamp_level(s->fullness, FULLNESS_MIN);
     s->mood = clamp_level(s->mood, MOOD_MIN);
     s->reserved = 0;
+    s->lamp_on = s->lamp_on ? 1 : 0;
+    if (s->sched_last > SCHED_UNKNOWN) s->sched_last = SCHED_UNKNOWN;
+    const int skins = pet_skin_count();
+    if (s->skin >= skins) s->skin = skins > 0 ? (uint8_t)(skins - 1) : 0;  // a skin removed from the build falls back
+    s->reserved2 = 0;
+}
+
+// Accepts the current blob and the 12-byte version 1 blob (new fields take their defaults). Result is sanitized.
+static bool from_blob(pet_state_t *out, const void *buf, size_t len)
+{
+    defaults(out);
+    if (len == sizeof(*out)) {
+        memcpy(out, buf, len);
+        if (out->version != PET_VERSION) return false;
+    } else if (len == PET_V1_SIZE) {
+        memcpy(out, buf, len);
+        if (out->version != 1) return false;
+    } else {
+        return false;
+    }
+    sanitize(out);
+    return true;
 }
 
 // Real unix time, or 0 while SNTP has not set the clock (decay must not run on 1970).
@@ -137,10 +164,10 @@ static void load(void)
     memset(&tmp, 0, sizeof(tmp));
     e = nvs_get_blob(h, KEY, &tmp, &len);
     nvs_close(h);
-    if (e == ESP_OK && len == sizeof(tmp) && tmp.version == PET_VERSION) {
-        sanitize(&tmp);
-        s_st = tmp;
+    if (e == ESP_OK && from_blob(&s_st, &tmp, len)) {
+        if (len != sizeof(tmp)) ESP_LOGI(TAG, "migrated pet state from %u bytes", (unsigned)len);
     } else if (e != ESP_ERR_NVS_NOT_FOUND) {
+        defaults(&s_st);
         ESP_LOGW(TAG, "stored pet state ignored (err %s, len %u), using defaults", esp_err_to_name(e), (unsigned)len);
     }
 }
@@ -228,17 +255,72 @@ size_t pet_state_backup_get(void *buf, size_t cap)
 
 bool pet_state_backup_restore(const void *buf, size_t len)
 {
-    if (!buf || len != sizeof(pet_state_t)) return false;
     pet_state_t tmp;
-    memcpy(&tmp, buf, sizeof(tmp));
-    if (tmp.version != PET_VERSION) return false;
-    sanitize(&tmp);
+    if (!buf || !from_blob(&tmp, buf, len)) return false;
     pet_state_init();
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_st = tmp;
     xSemaphoreGive(s_mx);
     schedule_write();
     return true;
+}
+
+void pet_state_set_lamp(bool on, bool manual)
+{
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const bool changed = s_st.lamp_on != (on ? 1 : 0);
+    s_st.lamp_on = on ? 1 : 0;
+    if (changed) {
+        if (manual) s_lamp_manual++;
+        else s_lamp_sched++;
+    }
+    xSemaphoreGive(s_mx);
+    if (changed) {
+        ESP_LOGI(TAG, "lamp %s (%s)", on ? "on" : "off", manual ? "manual" : "schedule");
+        schedule_write();
+    }
+}
+
+bool pet_state_lamp(void)
+{
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const bool on = s_st.lamp_on != 0;
+    xSemaphoreGive(s_mx);
+    return on;
+}
+
+uint8_t pet_state_sched_exchange(uint8_t scheduled)
+{
+    if (scheduled >= SCHED_UNKNOWN) return scheduled;  // no clock: nothing to remember
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const uint8_t prev = s_st.sched_last;
+    s_st.sched_last = scheduled;
+    xSemaphoreGive(s_mx);
+    if (prev != scheduled) schedule_write();
+    return prev;
+}
+
+uint8_t pet_state_get_skin(void)
+{
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const uint8_t skin = s_st.skin;
+    xSemaphoreGive(s_mx);
+    return skin;
+}
+
+void pet_state_set_skin(uint8_t skin)
+{
+    if (skin >= pet_skin_count()) return;  // an out-of-range request from the API is ignored
+    pet_state_init();
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const bool changed = s_st.skin != skin;
+    s_st.skin = skin;
+    xSemaphoreGive(s_mx);
+    if (changed) schedule_write();
 }
 
 void pet_state_reset(void)
@@ -248,6 +330,7 @@ void pet_state_reset(void)
     defaults(&d);
     d.last_ts = now_ts();
     xSemaphoreTake(s_mx, portMAX_DELAY);
+    d.skin = s_st.skin;  // the chosen look is not a stat: a stat reset keeps it
     s_st = d;
     xSemaphoreGive(s_mx);
     schedule_write();
@@ -258,9 +341,12 @@ int pet_state_diag(char *buf, size_t n)
     if (!buf || n == 0) return 0;
     pet_state_init();
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    int len = snprintf(buf, n, "\"pet\":{\"fullness\":%u,\"mood\":%u,\"fed\":%lu,\"saves\":%lu,\"last_err\":%d}",
+    int len = snprintf(buf, n,
+                       "\"pet\":{\"fullness\":%u,\"mood\":%u,\"fed\":%lu,\"saves\":%lu,\"last_err\":%d,"
+                       "\"lamp\":%u,\"sched_last\":%u,\"lamp_manual\":%lu,\"lamp_sched\":%lu,\"skin\":%u,\"skin_name\":\"%s\"}",
                        (unsigned)s_st.fullness, (unsigned)s_st.mood, (unsigned long)s_st.fed_count,
-                       (unsigned long)s_saves, (int)s_last_err);
+                       (unsigned long)s_saves, (int)s_last_err, (unsigned)s_st.lamp_on, (unsigned)s_st.sched_last,
+                       (unsigned long)s_lamp_manual, (unsigned long)s_lamp_sched, (unsigned)s_st.skin, pet_skin_name(s_st.skin));
     xSemaphoreGive(s_mx);
     if (len < 0) { buf[0] = 0; return 0; }
     return len >= (int)n ? (int)n - 1 : len;

@@ -10,6 +10,8 @@
 #include "calfeed.h"
 #include "maptiles.h"
 #include "bg_image.h"
+#include "pet_state.h"
+#include "pet_skins.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
@@ -235,6 +237,7 @@ static void build_saver(void)
     row_text("Shows", SAVER_MODE[u.saver_mode], A_SAVER_MODE);
     row_slider("Backlight", SL_SAVER_DIM, 5, 100, u.saver_dim);
     row_text("Clock", CLK_SIZE[u.saver_clock_size], A_SAVER_CLK);
+    row_text("Pet skin", pet_skin_name(pet_state_get_skin()), A_PET_SKIN);  // applies when the Pet app opens next
     row_text("Radar look", ">", NAV(P_RADAR, LOOK_SAVER));
 }
 

@@ -18,6 +18,7 @@
 #include "ha.h"
 #include "alarm.h"
 #include "pet_state.h"
+#include "pet_skins.h"
 #include "calfeed.h"
 #include "notify.h"
 #include "weather.h"
@@ -957,6 +958,29 @@ static esp_err_t ui_post_h(httpd_req_t *req)
     return send_json(req, ui_to_json());
 }
 
+// ---------- pet skin (stored in the pet blob, applied when the Pet app opens) ----------
+static esp_err_t pet_get_h(httpd_req_t *req)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "skin", pet_state_get_skin());
+    cJSON *arr = cJSON_AddArrayToObject(o, "skins");
+    for (int i = 0; i < pet_skin_count(); i++) cJSON_AddItemToArray(arr, cJSON_CreateString(pet_skin_name(i)));
+    return send_json(req, o);
+}
+
+static esp_err_t pet_post_h(httpd_req_t *req)
+{
+    AUTH();
+    cJSON *j = read_json(req);
+    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    cJSON *sk = cJSON_GetObjectItem(j, "skin");
+    bool ok = cJSON_IsNumber(sk) && sk->valuedouble >= 0 && sk->valuedouble < pet_skin_count();
+    if (ok) pet_state_set_skin((uint8_t)sk->valuedouble);
+    cJSON_Delete(j);
+    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "skin out of range");
+    return pet_get_h(req);
+}
+
 // ---------- background pictures (files in flash, see bg_image.h) ----------
 #define BG_CHUNK 4096
 #define BG_YIELD_BYTES (64 * 1024)  // a fast upload never blocks in recv: give core 0's idle task a tick now and then
@@ -1887,6 +1911,8 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/defaults", .method = HTTP_POST, .handler = defaults_post_h},
     {.uri = "/api/ui", .method = HTTP_GET, .handler = ui_get_h},
     {.uri = "/api/ui", .method = HTTP_POST, .handler = ui_post_h},
+    {.uri = "/api/pet", .method = HTTP_GET, .handler = pet_get_h},
+    {.uri = "/api/pet", .method = HTTP_POST, .handler = pet_post_h},
     {.uri = "/api/bg", .method = HTTP_GET, .handler = bg_get_h},
     {.uri = "/api/bg", .method = HTTP_POST, .handler = bg_post_h},
     {.uri = "/api/bg", .method = HTTP_DELETE, .handler = bg_delete_h},

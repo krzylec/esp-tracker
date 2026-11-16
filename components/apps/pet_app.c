@@ -1,11 +1,13 @@
-// Pet: a calm pixel cat in a tiny cozy room. Stats and time decay live in pet_state.c; this file is the UI only.
-// Sprites are const I4 images in flash (pet_sprites.c) scaled with lv_image; one 200 ms timer swaps frames.
+// Pet: a calm pixel pet in a tiny cozy room. Stats and time decay live in pet_state.c, behaviour (walking, sleeping, eating) in
+// pet_actor.c, sprites of the selected skin in pet_sprites.c; this file draws the room and the actor's pose and handles touches.
+// The lamp is the state: on = awake and wandering, off = the room dims and the pet goes to bed.
 #include <stdint.h>
 #include <stdio.h>
 #include <time.h>
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "apps_internal.h"
+#include "pet_actor.h"
 #include "pet_sprites.h"
 #include "pet_state.h"
 #include "sound.h"
@@ -16,68 +18,72 @@ static const char *TAG = "pet";
 
 #define SCREEN 466
 #define FRAME_MS 200            // normal frame period
+#define MOVE_FRAME_MS 125       // while walking: a smoother walk cycle
 #define SAVER_FRAME_MS 1000     // screensaver: slow, cheap, calm
-#define STATE_REFRESH_MS 5000   // stats / day-night re-read
+#define STATE_REFRESH_MS 5000   // stats / schedule re-read
 #define PERF_MS 5000
-#define SPRITE_PX 32
-#define ICON_PX 16
-#define PET_SCALE (256 * 6)     // 6x: chunky pixels
 #define ICON_SCALE (256 * 4)
-#define FOOD_SCALE (256 * 3)
+#define FOOD_BTN_SCALE (256 * 3)
+#define FOOD_EAT_SCALE (256 * 4)
+#define PET_SCALE (256 * 6)     // 6x: chunky pixels
 #define HUNGRY_BELOW 30         // fullness under this: wistful face (never punishes)
-#define EAT_MS 1600
-#define HAPPY_MS 1800
-#define TAP_GAP_MS 500          // a new pet tap is ignored while the last happy reaction is this young
 #define HEART_RISE_PX 44
-#define NIGHT_FROM_H 21         // the pet falls asleep at 21:00 and wakes at 07:00
-#define NIGHT_TO_H 7
-#define NIGHT_OPA 190
+#define HEART_CYCLE_MS 1500
+#define ZZ_STEP_MS 800          // zZz hops to its next spot this often
+#define CRUMB_MS 350            // crumbs fly for this long after a bite
+#define CRUMB_N 3
+#define CRUMB_PX 6
+#define LAMP_NIGHT_FROM_H 21    // scheduled lamp: off at 21:00, on at 07:00
+#define LAMP_DAY_FROM_H 7
+#define NIGHT_OPA 190           // lamp off: the room dims
+#define BTN_OFF_OPA 80          // food buttons while the lamp is off
 #define SAVER_OPA 90
 #define DRIFT_PX 8              // saver burn-in drift range
 #define DRIFT_EVERY_MS 30000
+#define DT_MAX_MS 1000
 
-#define PET_CX 233
+#define PET_CX PET_ACT_CENTER_X
 #define PET_CY 216
+#define MOUTH_DY 22             // food is held at the mouth: this far below the sprite centre
+#define ZONE_W 150
+#define ZONE_H 160
+#define LAMP_X 372
+#define LAMP_Y 290
+#define LAMP_ZONE_W 96
+#define LAMP_ZONE_H 110         // generous touch target; its bottom stays far above the exit strip
 #define BTN_SIZE 64
 #define BTN_CLICK_PAD 6
 #define STAR_N 3
 
-typedef enum { A_IDLE, A_EAT, A_HAPPY, A_HUNGRY, A_SLEEP } anim_t;
+enum { SCHED_NIGHT = 0, SCHED_DAY = 1, SCHED_UNKNOWN = 2 };  // same coding as pet_state_t.sched_last
 
 typedef struct { int dx, dy; } btn_pos_t;
 // Bottom arc: the middle button sits lower. All stay above the 24 px exit strip and inside the glass.
 static const btn_pos_t BTN_POS[3] = {{-84, -36}, {0, -4}, {84, -36}};
-
-static const uint8_t IDLE_SEQ[] = {PET_F_IDLE_A, PET_F_IDLE_A, PET_F_IDLE_A, PET_F_IDLE_A, PET_F_IDLE_B, PET_F_IDLE_B, PET_F_IDLE_B,
-                                   PET_F_IDLE_B, PET_F_IDLE_A, PET_F_IDLE_A, PET_F_IDLE_A, PET_F_IDLE_A, PET_F_IDLE_B, PET_F_IDLE_B,
-                                   PET_F_IDLE_B, PET_F_IDLE_B, PET_F_IDLE_A, PET_F_IDLE_A, PET_F_IDLE_A, PET_F_BLINK};
-static const uint8_t HUNGRY_SEQ[] = {PET_F_HUNGRY_A, PET_F_HUNGRY_A, PET_F_HUNGRY_A, PET_F_HUNGRY_A, PET_F_HUNGRY_A,
-                                     PET_F_HUNGRY_A, PET_F_HUNGRY_A, PET_F_HUNGRY_A, PET_F_HUNGRY_A, PET_F_HUNGRY_B};
-static const uint8_t SLEEP_SEQ[] = {PET_F_SLEEP_A, PET_F_SLEEP_A, PET_F_SLEEP_A, PET_F_SLEEP_A, PET_F_SLEEP_A,
-                                    PET_F_SLEEP_B, PET_F_SLEEP_B, PET_F_SLEEP_B, PET_F_SLEEP_B, PET_F_SLEEP_B};
-static const uint8_t EAT_SEQ[] = {PET_F_EAT_A, PET_F_EAT_B};
-static const uint8_t HAPPY_SEQ[] = {PET_F_HAPPY_A, PET_F_HAPPY_B};
-
-typedef struct { const uint8_t *seq; uint8_t len; } seq_t;
-#define SEQ(a) {(a), sizeof(a)}
-static const seq_t SEQS[] = {[A_IDLE] = SEQ(IDLE_SEQ), [A_EAT] = SEQ(EAT_SEQ), [A_HAPPY] = SEQ(HAPPY_SEQ),
-                             [A_HUNGRY] = SEQ(HUNGRY_SEQ), [A_SLEEP] = SEQ(SLEEP_SEQ)};
+static const pet_icon_t FOOD_ICON[PET_FOOD_COUNT] = {PET_I_ONIGIRI, PET_I_FISH, PET_I_MOCHI};
+static const int8_t CRUMB_OFS[CRUMB_N][2] = {{-30, 14}, {32, 8}, {4, 34}};  // from the food position, flying outwards
 
 static lv_timer_t *s_timer;
-static lv_obj_t *s_cont, *s_pet, *s_fx, *s_glow, *s_sky, *s_sun, *s_moon, *s_moon_mask, *s_btn[3];
-static lv_obj_t *s_star[STAR_N];
+static lv_obj_t *s_cont, *s_pet, *s_fx, *s_food, *s_zone, *s_glow, *s_sky, *s_sun, *s_moon, *s_moon_mask, *s_lamp_img, *s_btn[3];
+static lv_obj_t *s_star[STAR_N], *s_crumb[CRUMB_N];
 static pet_state_t s_st;
-static bool s_night, s_room_night, s_saver;
-static anim_t s_ovr;               // timed reaction (A_EAT / A_HAPPY) or A_IDLE = none
-static uint32_t s_ovr_t0;
-static uint32_t s_tick_n, s_refresh_t0, s_drift_t0, s_perf_t0;
-static int s_frame = -1;
-static uint32_t s_taps, s_feeds;
+static pet_actor_t s_act;
+static bool s_lamp, s_sky_night, s_saver;
+static int s_room_lamp = -1, s_room_sky = -1;   // what the widgets currently show (-1 = nothing yet)
+static uint32_t s_tick_n, s_refresh_t0, s_drift_t0, s_perf_t0, s_last_tick, s_period;
+static uint32_t s_taps, s_feeds, s_lamp_taps;
+static int s_shown_frame = -1, s_shown_x = -1, s_shown_dy = -1, s_shown_food = -1;
 // PERF accumulators
-static uint32_t s_perf_n, s_perf_max;
+static uint32_t s_perf_n, s_perf_max, s_perf_moving;
 static uint64_t s_perf_sum;
 
 static void place_center(lv_obj_t *o, int cx, int cy, int w, int h) { lv_obj_set_pos(o, cx - w / 2, cy - h / 2); }
+
+static void set_hidden(lv_obj_t *o, bool hidden)
+{
+    if (hidden) lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
+}
 
 static lv_obj_t *mk_img(lv_obj_t *parent, const lv_image_dsc_t *src, int scale)
 {
@@ -102,96 +108,115 @@ static lv_obj_t *mk_circle(lv_obj_t *parent, int size, uint32_t col, int x, int 
     return o;
 }
 
-// ---- state / reactions ----
+static lv_obj_t *mk_zone(lv_obj_t *parent, int w, int h, int x, int y, lv_event_cb_t cb)
+{
+    lv_obj_t *z = lv_obj_create(parent);  // invisible touch target (scaled images keep their small layout box)
+    lv_obj_remove_style_all(z);
+    lv_obj_set_size(z, w, h);
+    lv_obj_set_pos(z, x, y);
+    lv_obj_remove_flag(z, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(z, cb, LV_EVENT_CLICKED, NULL);
+    return z;
+}
 
+// ---- state / schedule ----
+
+// Wall clock decides the scheduled lamp, not the user's display-dimming schedule (which may be off).
+static uint8_t scheduled_lamp(void)
+{
+    struct tm tm;
+    if (!timesync_get(&tm)) return SCHED_UNKNOWN;
+    return (tm.tm_hour >= LAMP_NIGHT_FROM_H || tm.tm_hour < LAMP_DAY_FROM_H) ? SCHED_NIGHT : SCHED_DAY;
+}
+
+// A touch on the lamp stays in force until the schedule next crosses a boundary (sched_last remembers the last value seen).
 static void refresh_state(void)
 {
     pet_state_get(&s_st);
-    // The pet's day follows the wall clock, not the user's display-dimming schedule (which may be off).
-    struct tm tm;
-    s_night = timesync_get(&tm) && (tm.tm_hour >= NIGHT_FROM_H || tm.tm_hour < NIGHT_TO_H);
+    const uint8_t sched = scheduled_lamp();
+    s_sky_night = sched == SCHED_NIGHT;
+    if (sched != SCHED_UNKNOWN && pet_state_sched_exchange(sched) != sched) pet_state_set_lamp(sched == SCHED_DAY, false);
+    s_lamp = pet_state_lamp();
+    pet_actor_set_lamp(&s_act, s_lamp);
+    pet_actor_set_hungry(&s_act, s_st.fullness < HUNGRY_BELOW);
     s_refresh_t0 = lv_tick_get();
-}
-
-static void start_reaction(anim_t a)
-{
-    s_ovr = a;
-    s_ovr_t0 = lv_tick_get();
 }
 
 static void feed_cb(lv_event_t *e)
 {
-    if (s_saver) return;
-    uint8_t food = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    if (s_saver || !s_lamp) return;  // cozy: the lamp comes first
+    const uint8_t food = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
+    if (!pet_actor_feed(&s_act, food)) return;  // busy eating or hopping
     pet_state_feed(food);
-    sound_play_eat();
     s_feeds++;
     refresh_state();
-    start_reaction(A_EAT);
 }
 
 static void pet_tap_cb(lv_event_t *e)
 {
     (void)e;
     if (s_saver) return;
-    if (s_ovr == A_HAPPY && lv_tick_elaps(s_ovr_t0) < TAP_GAP_MS) return;
+    if (!pet_actor_pet(&s_act)) return;
     pet_state_pet();
     sound_play_happy();
     s_taps++;
     refresh_state();
-    start_reaction(A_HAPPY);
 }
 
-static anim_t current_anim(void)
+static void lamp_cb(lv_event_t *e)
 {
-    if (s_ovr != A_IDLE) {
-        uint32_t el = lv_tick_elaps(s_ovr_t0);
-        if (s_ovr == A_EAT && el >= EAT_MS) start_reaction(A_HAPPY);  // a bite is followed by a happy moment
-        else if (s_ovr == A_HAPPY && el >= HAPPY_MS) s_ovr = A_IDLE;
-    }
-    if (s_ovr != A_IDLE && !s_saver) return s_ovr;
-    if (s_night) return A_SLEEP;
-    if (s_saver) return A_IDLE;
-    return s_st.fullness < HUNGRY_BELOW ? A_HUNGRY : A_IDLE;
+    (void)e;
+    if (s_saver) return;
+    s_lamp = !s_lamp;
+    pet_state_set_lamp(s_lamp, true);
+    pet_actor_set_lamp(&s_act, s_lamp);
+    s_lamp_taps++;
 }
 
 // ---- room ----
 
 static void apply_room(void)
 {
-    const bool n = s_night;
-    lv_obj_set_style_bg_color(s_sky, lv_color_hex(n ? 0x141028 : 0x5e7a8c), 0);
-    lv_obj_set_style_bg_color(s_moon_mask, lv_color_hex(n ? 0x141028 : 0x5e7a8c), 0);
-    if (n) { lv_obj_remove_flag(s_moon, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_moon_mask, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_sun, LV_OBJ_FLAG_HIDDEN); }
-    else { lv_obj_add_flag(s_moon, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_moon_mask, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_sun, LV_OBJ_FLAG_HIDDEN); }
-    for (int i = 0; i < STAR_N; i++) {
-        if (n) lv_obj_remove_flag(s_star[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_add_flag(s_star[i], LV_OBJ_FLAG_HIDDEN);
-    }
-    lv_obj_set_style_bg_opa(s_glow, n ? 40 : LV_OPA_TRANSP, 0);  // the lamp glows at night
-    s_room_night = n;
+    const bool n = s_sky_night;
+    const uint32_t sky = n ? 0x141028 : 0x5e7a8c;
+    lv_obj_set_style_bg_color(s_sky, lv_color_hex(sky), 0);
+    lv_obj_set_style_bg_color(s_moon_mask, lv_color_hex(sky), 0);
+    set_hidden(s_moon, !n);
+    set_hidden(s_moon_mask, !n);
+    set_hidden(s_sun, n);
+    for (int i = 0; i < STAR_N; i++) set_hidden(s_star[i], !n);
+    lv_obj_set_style_bg_opa(s_glow, s_lamp ? 40 : LV_OPA_TRANSP, 0);
+    lv_image_set_src(s_lamp_img, pet_icon_img(s_lamp ? PET_I_LAMP_ON : PET_I_LAMP_OFF));
+    s_room_lamp = s_lamp;
+    s_room_sky = n;
 }
 
-// Whole-screen dimming and the controls follow the mode (normal / night / screensaver).
+static void update_period(bool moving)
+{
+    const uint32_t want = s_saver ? SAVER_FRAME_MS : (moving ? MOVE_FRAME_MS : FRAME_MS);
+    if (s_timer && want != s_period) {
+        lv_timer_set_period(s_timer, want);
+        s_period = want;
+    }
+}
+
+// Whole-screen dimming and the controls follow the mode (normal / lamp off / screensaver).
 static void apply_mode(void)
 {
-    lv_obj_set_style_opa(s_cont, s_saver ? SAVER_OPA : s_night ? NIGHT_OPA : LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(s_cont, s_saver ? SAVER_OPA : s_lamp ? LV_OPA_COVER : NIGHT_OPA, 0);
     for (int i = 0; i < 3; i++) {
-        if (s_saver) lv_obj_add_flag(s_btn[i], LV_OBJ_FLAG_HIDDEN);
-        else lv_obj_remove_flag(s_btn[i], LV_OBJ_FLAG_HIDDEN);
+        set_hidden(s_btn[i], s_saver);
+        lv_obj_set_style_opa(s_btn[i], s_lamp ? LV_OPA_COVER : BTN_OFF_OPA, 0);
     }
     if (!s_saver) {
         lv_obj_set_style_translate_x(s_cont, 0, 0);
         lv_obj_set_style_translate_y(s_cont, 0, 0);
     }
-    if (s_timer) lv_timer_set_period(s_timer, s_saver ? SAVER_FRAME_MS : FRAME_MS);
+    update_period(s_act.pose.moving);
 }
 
-static void build_room(lv_obj_t *c)
+static void build_window(lv_obj_t *c)
 {
-    s_glow = mk_circle(c, 170, 0xffc880, 372 - 85, 290 - 85);
-    lv_obj_set_style_bg_opa(s_glow, LV_OPA_TRANSP, 0);
-
     lv_obj_t *win = lv_obj_create(c);  // window, sky inside
     lv_obj_remove_style_all(win);
     lv_obj_set_size(win, 100, 72);
@@ -211,6 +236,13 @@ static void build_room(lv_obj_t *c)
         s_star[i] = mk_circle(win, 4, 0xfff2c8, STAR_XY[i][0], STAR_XY[i][1]);
         lv_obj_set_style_radius(s_star[i], 0, 0);
     }
+}
+
+static void build_room(lv_obj_t *c)
+{
+    s_glow = mk_circle(c, 170, 0xffc880, LAMP_X - 85, LAMP_Y - 85);
+    lv_obj_set_style_bg_opa(s_glow, LV_OPA_TRANSP, 0);
+    build_window(c);
 
     lv_obj_t *rug = mk_circle(c, 220, 0x5a3a3e, 0, 0);  // round rug: a flattened ellipse
     lv_obj_set_size(rug, 230, 60);
@@ -218,59 +250,99 @@ static void build_room(lv_obj_t *c)
     lv_obj_set_style_border_width(rug, 4, 0);
     lv_obj_set_style_border_color(rug, lv_color_hex(0x7a5058), 0);
 
-    lv_obj_t *plant = mk_img(c, pet_icons[PET_I_PLANT], ICON_SCALE);
-    place_center(plant, 92, 296, ICON_PX, ICON_PX);
-    lv_obj_t *lamp = mk_img(c, pet_icons[PET_I_LAMP], ICON_SCALE);
-    place_center(lamp, 372, 290, ICON_PX, ICON_PX);
+    lv_obj_t *plant = mk_img(c, pet_icon_img(PET_I_PLANT), ICON_SCALE);
+    place_center(plant, 92, 296, PET_ICON_PX, PET_ICON_PX);
+    s_lamp_img = mk_img(c, pet_icon_img(PET_I_LAMP_ON), ICON_SCALE);
+    place_center(s_lamp_img, LAMP_X, LAMP_Y, PET_ICON_PX, PET_ICON_PX);
 }
 
 static void build_controls(lv_obj_t *c)
 {
-    s_pet = mk_img(c, pet_frames[PET_F_IDLE_A], PET_SCALE);
-    place_center(s_pet, PET_CX, PET_CY, SPRITE_PX, SPRITE_PX);
-    s_fx = mk_img(c, pet_icons[PET_I_HEART], ICON_SCALE);
-    lv_obj_add_flag(s_fx, LV_OBJ_FLAG_HIDDEN);
+    s_pet = mk_img(c, pet_frame_img(PET_F_IDLE_A, false), PET_SCALE);
+    place_center(s_pet, PET_CX, PET_CY, PET_PX, PET_PX);
+    s_food = mk_img(c, pet_icon_img(PET_I_ONIGIRI), FOOD_EAT_SCALE);
+    set_hidden(s_food, true);
+    for (int i = 0; i < CRUMB_N; i++) {
+        s_crumb[i] = mk_circle(c, CRUMB_PX, 0xfff2c8, 0, 0);
+        lv_obj_set_style_radius(s_crumb[i], 0, 0);
+        set_hidden(s_crumb[i], true);
+    }
+    s_fx = mk_img(c, pet_icon_img(PET_I_HEART), ICON_SCALE);
+    set_hidden(s_fx, true);
 
-    lv_obj_t *zone = lv_obj_create(c);  // tap zone over the pet (the scaled image keeps its small layout box)
-    lv_obj_remove_style_all(zone);
-    lv_obj_set_size(zone, 180, 160);
-    lv_obj_set_pos(zone, PET_CX - 90, PET_CY - 80);
-    lv_obj_remove_flag(zone, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(zone, pet_tap_cb, LV_EVENT_CLICKED, NULL);
+    s_zone = mk_zone(c, ZONE_W, ZONE_H, PET_CX - ZONE_W / 2, PET_CY - ZONE_H / 2, pet_tap_cb);
+    mk_zone(c, LAMP_ZONE_W, LAMP_ZONE_H, LAMP_X - LAMP_ZONE_W / 2, LAMP_Y - LAMP_ZONE_H / 2, lamp_cb);  // above the pet zone: wins overlaps
 
-    static const pet_icon_t FOOD_ICON[3] = {PET_I_ONIGIRI, PET_I_FISH, PET_I_MOCHI};
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < PET_FOOD_COUNT; i++) {
         lv_obj_t *b = mk_circle(c, BTN_SIZE, 0x2b201c, PET_CX - BTN_SIZE / 2 + BTN_POS[i].dx, SCREEN - 24 - BTN_SIZE + BTN_POS[i].dy);
         lv_obj_set_style_border_width(b, 2, 0);
         lv_obj_set_style_border_color(b, lv_color_hex(0x4a3a30), 0);
         lv_obj_set_style_bg_color(b, lv_color_hex(0x4a3a30), LV_STATE_PRESSED);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_ext_click_area(b, BTN_CLICK_PAD);
-        lv_obj_t *ic = mk_img(b, pet_icons[FOOD_ICON[i]], FOOD_SCALE);
+        lv_obj_t *ic = mk_img(b, pet_icon_img(FOOD_ICON[i]), FOOD_BTN_SCALE);
         lv_obj_center(ic);
         lv_obj_add_event_cb(b, feed_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)i);
         s_btn[i] = b;
     }
 }
 
-// ---- frame update ----
+// ---- drawing the pose ----
 
-static void update_fx(anim_t a, uint32_t phase)
+static void draw_fx(const pet_pose_t *p)
 {
-    if (a == A_HAPPY || a == A_EAT) {
-        int rise = (int)(lv_tick_elaps(s_ovr_t0) * HEART_RISE_PX / (EAT_MS + HAPPY_MS)) % HEART_RISE_PX;
-        lv_image_set_src(s_fx, pet_icons[a == A_HAPPY ? PET_I_HEART : PET_I_SPARK]);
-        place_center(s_fx, PET_CX + 78, PET_CY - 70 - rise, ICON_PX, ICON_PX);
+    if (p->fx == PET_FX_HEART) {
+        const int rise = (int)(p->fx_ms * HEART_RISE_PX / HEART_CYCLE_MS) % HEART_RISE_PX;
+        lv_image_set_src(s_fx, pet_icon_img(PET_I_HEART));
+        place_center(s_fx, p->x + 78, PET_CY - 70 - rise, PET_ICON_PX, PET_ICON_PX);
         lv_obj_set_style_opa(s_fx, (lv_opa_t)(LV_OPA_COVER - rise * 3), 0);
-        lv_obj_remove_flag(s_fx, LV_OBJ_FLAG_HIDDEN);
-    } else if (a == A_SLEEP) {
-        lv_image_set_src(s_fx, pet_icons[PET_I_ZZ]);
-        place_center(s_fx, PET_CX + 60 + 14 * (int)(phase & 1), PET_CY - 62 - 12 * (int)(phase & 1), ICON_PX, ICON_PX);
+    } else if (p->fx == PET_FX_ZZ) {
+        const int ph = (int)((p->fx_ms / ZZ_STEP_MS) & 1);
+        lv_image_set_src(s_fx, pet_icon_img(PET_I_ZZ));
+        place_center(s_fx, p->x - 50 + 14 * ph, PET_CY - 50 - 12 * ph, PET_ICON_PX, PET_ICON_PX);
         lv_obj_set_style_opa(s_fx, LV_OPA_COVER, 0);
-        lv_obj_remove_flag(s_fx, LV_OBJ_FLAG_HIDDEN);
-    } else {
-        lv_obj_add_flag(s_fx, LV_OBJ_FLAG_HIDDEN);
     }
+    set_hidden(s_fx, p->fx == PET_FX_NONE);
+}
+
+// The meal: the food sits at the mouth and shrinks with every bite; crumbs fly for a moment after each bite.
+static void draw_food(const pet_pose_t *p)
+{
+    const bool show = p->food >= 0 && p->food_pct > 0;
+    set_hidden(s_food, !show);
+    if (show) {
+        if (p->food != s_shown_food) {
+            lv_image_set_src(s_food, pet_icon_img(FOOD_ICON[p->food]));
+            s_shown_food = p->food;
+        }
+        lv_image_set_scale(s_food, FOOD_EAT_SCALE * p->food_pct / 100);
+        place_center(s_food, p->x, PET_CY + MOUTH_DY, PET_ICON_PX, PET_ICON_PX);
+    }
+    const bool crumbs = p->bite >= 0 && p->bite_ms < CRUMB_MS;
+    for (int i = 0; i < CRUMB_N; i++) {
+        set_hidden(s_crumb[i], !crumbs);
+        if (!crumbs) continue;
+        const int fly = (int)(p->bite_ms / 20);
+        place_center(s_crumb[i], p->x + CRUMB_OFS[i][0] * (10 + fly) / 10, PET_CY + MOUTH_DY + CRUMB_OFS[i][1] + fly, CRUMB_PX, CRUMB_PX);
+        lv_obj_set_style_opa(s_crumb[i], (lv_opa_t)(LV_OPA_COVER - fly * 12), 0);
+    }
+}
+
+static void draw_pose(const pet_pose_t *p)
+{
+    const int key = p->frame * 2 + (p->left ? 1 : 0);
+    if (key != s_shown_frame) {
+        lv_image_set_src(s_pet, pet_frame_img(p->frame, p->left));
+        s_shown_frame = key;
+    }
+    if (p->x != s_shown_x || p->dy != s_shown_dy) {
+        place_center(s_pet, p->x, PET_CY + p->dy, PET_PX, PET_PX);
+        lv_obj_set_x(s_zone, p->x - ZONE_W / 2);
+        s_shown_x = p->x;
+        s_shown_dy = p->dy;
+    }
+    draw_food(p);
+    draw_fx(p);
 }
 
 static void perf_report(uint32_t us)
@@ -279,9 +351,10 @@ static void perf_report(uint32_t us)
     s_perf_sum += us;
     if (us > s_perf_max) s_perf_max = us;
     if (lv_tick_elaps(s_perf_t0) < PERF_MS) return;
-    ESP_LOGI(TAG, "PERF: %u frames in 5 s, avg %u us, worst %u us (saver %d, night %d, fullness %u, mood %u)", (unsigned)s_perf_n,
-             (unsigned)(s_perf_n ? s_perf_sum / s_perf_n : 0), (unsigned)s_perf_max, s_saver, s_night, s_st.fullness, s_st.mood);
-    s_perf_n = s_perf_max = 0;
+    ESP_LOGI(TAG, "PERF: %u frames in 5 s, avg %u us, worst %u us, moving %u (saver %d, lamp %d, phase %d, fullness %u, mood %u)",
+             (unsigned)s_perf_n, (unsigned)(s_perf_n ? s_perf_sum / s_perf_n : 0), (unsigned)s_perf_max, (unsigned)s_perf_moving,
+             s_saver, s_lamp, (int)s_act.phase, s_st.fullness, s_st.mood);
+    s_perf_n = s_perf_max = s_perf_moving = 0;
     s_perf_sum = 0;
     s_perf_t0 = lv_tick_get();
 }
@@ -289,20 +362,23 @@ static void perf_report(uint32_t us)
 static void tick(lv_timer_t *t)
 {
     (void)t;
-    int64_t t0 = esp_timer_get_time();
+    const int64_t t0 = esp_timer_get_time();
     s_tick_n++;
     if (lv_tick_elaps(s_refresh_t0) >= STATE_REFRESH_MS) refresh_state();
-    if (s_night != s_room_night) { apply_room(); apply_mode(); }
+    if ((int)s_lamp != s_room_lamp || (int)s_sky_night != s_room_sky) { apply_room(); apply_mode(); }
 
-    anim_t a = current_anim();
-    const seq_t *q = &SEQS[a];
-    int f = q->seq[s_tick_n % q->len];
-    if (f != s_frame) {
-        lv_image_set_src(s_pet, pet_frames[f]);
-        s_frame = f;
-    }
-    update_fx(a, s_tick_n / 4);  // zZz moves about every 0.8 s
-    if (s_night) {
+    uint32_t dt = lv_tick_elaps(s_last_tick);
+    s_last_tick = lv_tick_get();
+    if (dt > DT_MAX_MS) dt = DT_MAX_MS;
+    const uint8_t ev = pet_actor_step(&s_act, dt);
+    if (ev & PET_EV_BITE) sound_play_eat();
+    if (ev & PET_EV_ATE) sound_play_happy();
+    const pet_pose_t *p = pet_actor_pose(&s_act);
+    draw_pose(p);
+    if (p->moving) s_perf_moving++;
+    update_period(p->moving);
+
+    if (s_sky_night) {
         for (int i = 0; i < STAR_N; i++) lv_obj_set_style_opa(s_star[i], ((s_tick_n / 10 + i) % 3) ? LV_OPA_COVER : LV_OPA_40, 0);
     }
     if (s_saver && lv_tick_elaps(s_drift_t0) >= DRIFT_EVERY_MS) {  // slow drift against burn-in; translate does not touch layout
@@ -315,16 +391,22 @@ static void tick(lv_timer_t *t)
 
 // ---- app ----
 
+static void reset_counters(void)
+{
+    s_tick_n = 0;
+    s_taps = s_feeds = s_lamp_taps = 0;
+    s_perf_n = s_perf_max = s_perf_moving = 0;
+    s_perf_sum = 0;
+    s_shown_frame = s_shown_x = s_shown_dy = s_shown_food = -1;
+    s_room_lamp = s_room_sky = -1;
+    s_perf_t0 = s_drift_t0 = s_last_tick = lv_tick_get();
+}
+
 static void pet_create(lv_obj_t *scr)
 {
-    if (!pet_sprites_load()) return;  // logged; leaves an empty screen instead of crashing on NULL sprites
-    s_ovr = A_IDLE;
-    s_frame = -1;
-    s_tick_n = 0;
-    s_taps = s_feeds = 0;
-    s_perf_n = s_perf_max = 0;
-    s_perf_sum = 0;
-    s_perf_t0 = s_drift_t0 = lv_tick_get();
+    // The skin chosen in the panel / Settings takes effect here; a failed load falls back to the default skin.
+    if (!pet_sprites_load(pet_state_get_skin()) && !pet_sprites_load(0)) return;  // logged; leaves an empty screen instead of crashing
+    reset_counters();
 
     s_cont = lv_obj_create(scr);  // the only direct child of scr: the launcher shifts direct children
     lv_obj_remove_style_all(s_cont);
@@ -333,24 +415,28 @@ static void pet_create(lv_obj_t *scr)
     lv_obj_remove_flag(s_cont, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
 
     refresh_state();
+    pet_actor_init(&s_act, s_lamp, s_st.fullness < HUNGRY_BELOW, s_saver);
     build_room(s_cont);
     build_controls(s_cont);
     apply_room();
+    s_period = FRAME_MS;
     s_timer = lv_timer_create(tick, FRAME_MS, NULL);
     apply_mode();
     tick(s_timer);
-    ESP_LOGI(TAG, "open: fullness %u, mood %u, fed %u, last_ts %u, night %d, saver %d", s_st.fullness, s_st.mood, (unsigned)s_st.fed_count,
-             (unsigned)s_st.last_ts, s_night, s_saver);
+    ESP_LOGI(TAG, "open: skin %s, lamp %d (schedule %u), fullness %u, mood %u, fed %u, last_ts %u, saver %d",
+             pet_skin_name(pet_state_get_skin()), s_lamp, (unsigned)s_st.sched_last, s_st.fullness, s_st.mood, (unsigned)s_st.fed_count,
+             (unsigned)s_st.last_ts, s_saver);
 }
 
 static void pet_destroy(void)
 {
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
     pet_state_flush();
-    ESP_LOGI(TAG, "close: %u pets, %u feeds this visit", (unsigned)s_taps, (unsigned)s_feeds);
-    s_cont = s_pet = s_fx = s_glow = s_sky = s_sun = s_moon = s_moon_mask = NULL;  // the launcher deletes the screen and its children
-    for (int i = 0; i < 3; i++) s_btn[i] = NULL;
+    ESP_LOGI(TAG, "close: %u pets, %u feeds, %u lamp taps this visit", (unsigned)s_taps, (unsigned)s_feeds, (unsigned)s_lamp_taps);
+    s_cont = s_pet = s_fx = s_food = s_zone = s_glow = s_sky = s_sun = s_moon = s_moon_mask = s_lamp_img = NULL;  // the launcher deletes the screen and its children
+    for (int i = 0; i < PET_FOOD_COUNT; i++) s_btn[i] = NULL;
     for (int i = 0; i < STAR_N; i++) s_star[i] = NULL;
+    for (int i = 0; i < CRUMB_N; i++) s_crumb[i] = NULL;
     s_saver = false;
 }
 
@@ -358,8 +444,8 @@ static void pet_destroy(void)
 static void pet_on_saver(bool active)
 {
     s_saver = active;
+    pet_actor_set_saver(&s_act, active);
     if (!s_cont) return;
-    if (!active) s_ovr = A_IDLE;
     apply_mode();
 }
 
