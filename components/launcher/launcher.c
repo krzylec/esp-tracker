@@ -2,6 +2,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "launcher_internal.h"
+#include "bg_image.h"
 #include "settings.h"
 #include "wifi_mgr.h"
 #include "timesync.h"
@@ -22,6 +23,7 @@ static const char *TAG = "launcher";
 static const app_t *s_apps[LAUNCHER_MAX_APPS];
 static int s_n;
 static lv_obj_t *s_home;
+static lv_obj_t *s_app_scr;  // screen of the open app (the last one switch_to built)
 static int s_open = -1;  // index of the open app or -1
 
 // screensaver state
@@ -137,6 +139,8 @@ static void switch_to(int i, uint32_t anim_ms)
     lv_obj_set_style_border_width(scr, 0, 0);
     lv_obj_set_style_pad_all(scr, 0, 0);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    s_app_scr = scr;
+    bg_image_release();  // an app that wants a background (the radar) builds it in create(); the home picture goes away
     s_apps[i]->create(scr);
     const int64_t t1 = esp_timer_get_time();
     strip_set_active(true);
@@ -154,6 +158,7 @@ static void home_now(void)
     if (s_saver) s_cur_x = s_cur_y = 0;  // leaving during the screensaver (BOOT button): the drift must not move the home screen
     strip_set_active(false);
     if (a->destroy) a->destroy();
+    bg_image_show(s_home, BG_SCENE_HOME);
     fit_refresh();
     shift_children(s_home, 0, 0);
     lv_screen_load_anim(s_home, LV_SCR_LOAD_ANIM_FADE_IN, HOME_ANIM_MS, 0, true);  // deletes the app screen
@@ -187,6 +192,20 @@ void launcher_open(int index)
 void launcher_wake(void) { lv_display_trigger_activity(NULL); }
 
 bool launcher_saver_active(void) { return s_saver; }
+
+bool launcher_pixel_clean_now(void)
+{
+    wifi_status_t w;
+    wifi_mgr_get_status(&w);
+    if (w.setup_mode) return false;
+    pixel_clean_start_now();
+    return true;
+}
+
+void launcher_pixel_clean_status(bool *running, uint32_t *last_start, const char **last_reason)
+{
+    pixel_clean_status(running, last_start, last_reason);
+}
 
 // ---------- brightness: setting, night mode, screensaver dimming ----------
 static int target_brightness(void)
@@ -293,7 +312,23 @@ static void enter_saver(void)
     uicfg_get(&u);
     bool clock = s_clock_app >= 0 && (u.saver_mode == 1 || (u.saver_mode == 2 && timesync_is_night()));
     int target = clock ? s_clock_app : s_saver_app;
-    if (s_open != target) switch_to(target, 400);
+    if (u.saver_mode == SAVER_MODE_PET) {  // falls back to the radar/clock choice above when the Pet app is not registered
+        for (int i = 0; i < s_n; i++) {
+            if (strcmp(s_apps[i]->name, "Pet") == 0) {
+                target = i;
+                clock = false;
+                break;
+            }
+        }
+    }
+    const bool switching = s_open != target;
+    if (switching) bg_image_release();  // the new screen builds its own picture, already for the saver state
+    bg_image_set_saver(true);
+    if (switching) switch_to(target, 400);
+    if (clock) {  // the clock screensaver wears the home screen's saver picture
+        bg_image_show(s_app_scr, BG_SCENE_HOME);
+        shift_children(s_app_scr, 0, 0);
+    }
     s_saver = true;
     pill_hide();
     apply_brightness();
@@ -309,6 +344,8 @@ static void exit_saver(void)
     s_saver = false;
     pill_hide();
     apply_brightness();
+    if (s_open >= 0 && s_apps[s_open]->saver_clock) bg_image_release();  // the clock app stays open without the saver picture
+    bg_image_set_saver(false);
     // a touch wakes the screensaver app and leaves it open (with its controls, e.g. the radar zoom slider);
     // the app menu is reached from there with a swipe up
     shift_children(lv_screen_active(), 0, 0);  // undo the drift on whatever screen is showing
@@ -412,6 +449,7 @@ void launcher_start(void)
     lv_obj_set_style_pad_all(s_home, 0, 0);
     lv_obj_set_scrollable(s_home, false);
     menu_create(s_home);
+    bg_image_show(s_home, BG_SCENE_HOME);
     gesture_nav_create();
     fit_refresh();
     shift_children(s_home, 0, 0);

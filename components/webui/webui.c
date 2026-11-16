@@ -13,9 +13,11 @@
 #include "power.h"
 #include "orient.h"
 #include "launcher.h"
+#include "bg_image.h"
 #include "timesync.h"
 #include "ha.h"
 #include "alarm.h"
+#include "pet_state.h"
 #include "calfeed.h"
 #include "notify.h"
 #include "weather.h"
@@ -107,7 +109,7 @@ static bool request_ok(httpd_req_t *req)
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Unknown host name");
         return false;
     }
-    if (req->method == HTTP_POST) {
+    if (req->method == HTTP_POST || req->method == HTTP_DELETE) {
         char v[8];
         if (httpd_req_get_hdr_value_str(req, "X-Tracker", v, sizeof(v)) != ESP_OK) {
             httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Missing X-Tracker header");
@@ -342,6 +344,42 @@ static esp_err_t status_get_h(httpd_req_t *req)
     cJSON_AddStringToObject(wf, "ssid", w.ssid);
     cJSON_AddStringToObject(wf, "ip", w.ip);
     cJSON_AddNumberToObject(wf, "rssi", w.rssi);
+    bool pc_running;
+    uint32_t pc_start;
+    const char *pc_reason;
+    launcher_pixel_clean_status(&pc_running, &pc_start, &pc_reason);
+    cJSON *pc = cJSON_AddObjectToObject(o, "pclean");
+    cJSON_AddBoolToObject(pc, "running", pc_running);
+    cJSON_AddNumberToObject(pc, "last_start", pc_start);
+    cJSON_AddStringToObject(pc, "last_reason", pc_reason);
+    bg_diag_t bd;
+    bg_image_diag(&bd);
+    cJSON *bgj = cJSON_AddObjectToObject(o, "bg");  // background pictures: per slot ok / reason / size, GIF rate achieved, counters
+    cJSON_AddNumberToObject(bgj, "active_slot", bd.active_slot);
+    cJSON_AddNumberToObject(bgj, "gif_fps", bd.gif_fps_x10 / 10.0);
+    cJSON_AddNumberToObject(bgj, "gif_target_fps", bd.gif_target_fps_x10 / 10.0);
+    cJSON_AddNumberToObject(bgj, "gif_decode_ms", bd.gif_decode_ms);
+    cJSON_AddNumberToObject(bgj, "gif_frame_ms", bd.gif_frame_ms);
+    cJSON_AddNumberToObject(bgj, "gif_refr_ms", bd.gif_refr_ms);
+    cJSON_AddNumberToObject(bgj, "gif_dropped", bd.gif_dropped);
+    cJSON_AddStringToObject(bgj, "radar_composite", bd.radar_composite);  // none / additive / precomposed
+    cJSON_AddNumberToObject(bgj, "gif_area_px", bd.gif_area_px);
+    cJSON_AddNumberToObject(bgj, "gif_comp_us", bd.gif_comp_us);
+    cJSON_AddNumberToObject(bgj, "radar_comp_us", bd.radar_comp_us);
+    cJSON_AddNumberToObject(bgj, "loads", bd.loads);
+    cJSON_AddNumberToObject(bgj, "decode_fail", bd.decode_fail);
+    cJSON_AddNumberToObject(bgj, "rejected", bd.rejected);
+    cJSON *bsl = cJSON_AddArrayToObject(bgj, "slots");
+    for (int i = 0; i < BG_SLOTS; i++) {
+        bg_info_t bi;
+        bg_image_info(i, &bi);
+        cJSON *sj = cJSON_CreateObject();
+        cJSON_AddBoolToObject(sj, "ok", bi.ok);
+        cJSON_AddStringToObject(sj, "err", bi.err);
+        cJSON_AddNumberToObject(sj, "w", bi.w);
+        cJSON_AddNumberToObject(sj, "h", bi.h);
+        cJSON_AddItemToArray(bsl, sj);
+    }
     return send_json(req, o);
 }
 
@@ -418,6 +456,16 @@ static esp_err_t flights_get_h(httpd_req_t *req)
     cJSON_AddBoolToObject(o, "sim", f.sim);
     cJSON_AddNumberToObject(o, "sim_age_s", f.sim_age_s);
     cJSON_AddNumberToObject(o, "requests", flights_request_count());  // aircraft feed requests since boot
+    {   // route lookups (origin / destination on the aircraft card): outcome counters to diagnose a missing route
+        flights_route_stats_t rs;
+        flights_route_stats(&rs);
+        cJSON_AddNumberToObject(o, "route_lookups", rs.lookups);
+        cJSON_AddNumberToObject(o, "route_ok", rs.ok);
+        cJSON_AddNumberToObject(o, "route_unknown", rs.unknown);
+        cJSON_AddNumberToObject(o, "route_error", rs.error);
+        cJSON_AddNumberToObject(o, "route_last_status", rs.last_status);
+        cJSON_AddNumberToObject(o, "route_last_ms", rs.last_ms);
+    }
     {   // statistics for the Dashboard (also shown on the radar's long-press overlay)
         flight_cfg_t fc;
         flights_cfg_get(&fc);
@@ -782,8 +830,18 @@ static esp_err_t open_app_h(httpd_req_t *req)
     int i = -2;
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "i", v, sizeof(v)) == ESP_OK) i = atoi(v);
     if (i == -1) launcher_home();
-    else if (i >= 0 && i < 12) launcher_open(i);
+    else if (i >= 0 && i < LAUNCHER_MAX_APPS) launcher_open(i);
     else return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "i=-1..11");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    return send_json(req, o);
+}
+
+// POST /api/pixelclean: one pixel-cleaning colour cycle now (the LVGL tick starts it; a touch stops it)
+static esp_err_t pixelclean_post_h(httpd_req_t *req)
+{
+    AUTH();
+    if (!launcher_pixel_clean_now()) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Not available while the Wi-Fi setup screen is shown");
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     return send_json(req, o);
@@ -823,7 +881,13 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "clock_tap", u.clock_tap);
     cJSON_AddNumberToObject(o, "clock_pos", u.clock_pos);
     cJSON_AddNumberToObject(o, "radar_clock_pos", u.radar_clock_pos);
-    cJSON *tz = cJSON_AddArrayToObject(o, "tz_names");
+    cJSON_AddNumberToObject(o, "bg_on", u.bg_on);
+    for (int i = 0; i < BG_SLOTS; i++) {
+        char key[12];
+        snprintf(key, sizeof(key), "bg_dim%d", i);
+        cJSON_AddNumberToObject(o, key, u.bg_dim[i]);
+    }
+    cJSON *tz =cJSON_AddArrayToObject(o, "tz_names");
     for (int i = 0; i < settings_tz_count(); i++) cJSON_AddItemToArray(tz, cJSON_CreateString(settings_tz_name(i)));
     return o;
 }
@@ -868,6 +932,12 @@ static void ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "clock_tap", u.clock_tap);
     NUMI(j, "clock_pos", u.clock_pos);
     NUMI(j, "radar_clock_pos", u.radar_clock_pos);
+    NUMI(j, "bg_on", u.bg_on);
+    for (int i = 0; i < BG_SLOTS; i++) {
+        char key[12];
+        snprintf(key, sizeof(key), "bg_dim%d", i);
+        NUMI(j, key, u.bg_dim[i]);
+    }
     *up = u;
 }
 
@@ -883,7 +953,124 @@ static esp_err_t ui_post_h(httpd_req_t *req)
     if (uicfg_update(&u) != ESP_OK) return httpd_resp_send_500(req);
     launcher_refresh_brightness();
     launcher_fit_changed();
+    bg_image_changed(false);
     return send_json(req, ui_to_json());
+}
+
+// ---------- background pictures (files in flash, see bg_image.h) ----------
+#define BG_CHUNK 4096
+#define BG_YIELD_BYTES (64 * 1024)  // a fast upload never blocks in recv: give core 0's idle task a tick now and then
+
+// "?slot=N" of the request: 0..BG_SLOTS-1, or -1
+static int bg_slot_arg(httpd_req_t *req)
+{
+    char q[24], v[8];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK || httpd_query_key_value(q, "slot", v, sizeof(v)) != ESP_OK) return -1;
+    char *end = NULL;
+    const long n = strtol(v, &end, 10);
+    return (end != v && *end == 0 && n >= 0 && n < BG_SLOTS) ? (int)n : -1;
+}
+
+static cJSON *bg_slot_json(int slot)
+{
+    bg_info_t b;
+    bg_image_info(slot, &b);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "slot", slot);
+    cJSON_AddBoolToObject(o, "present", b.present);
+    cJSON_AddStringToObject(o, "kind", b.kind);
+    cJSON_AddNumberToObject(o, "w", b.w);
+    cJSON_AddNumberToObject(o, "h", b.h);
+    cJSON_AddNumberToObject(o, "bytes", b.bytes);
+    cJSON_AddNumberToObject(o, "frames", b.frames);
+    cJSON_AddBoolToObject(o, "ok", b.ok);
+    cJSON_AddStringToObject(o, "err", b.err);
+    return o;
+}
+
+static esp_err_t bg_get_h(httpd_req_t *req)
+{
+    AUTH();
+    cJSON *o = cJSON_CreateObject();
+    cJSON *a = cJSON_AddArrayToObject(o, "slots");
+    for (int i = 0; i < BG_SLOTS; i++) cJSON_AddItemToArray(a, bg_slot_json(i));
+    bg_quota_t q;
+    bg_image_quota(&q);
+    cJSON *qj = cJSON_AddObjectToObject(o, "quota");
+    cJSON_AddNumberToObject(qj, "used", q.used);
+    cJSON_AddNumberToObject(qj, "free", q.free_bytes);
+    cJSON_AddNumberToObject(qj, "total", q.quota);
+    cJSON *lj = cJSON_AddObjectToObject(o, "limits");  // the panel shrinks pictures to these before it uploads
+    cJSON_AddNumberToObject(lj, "png_dim", BG_PNG_MAX_DIM);
+    cJSON_AddNumberToObject(lj, "gif_dim", BG_GIF_MAX_DIM);
+    cJSON_AddNumberToObject(lj, "gif_frames", BG_GIF_MAX_FRAMES);
+    cJSON_AddNumberToObject(lj, "file_bytes", BG_FILE_MAX);
+    return send_json(req, o);
+}
+
+static esp_err_t bg_reject(httpd_req_t *req, const char *why)
+{
+    httpd_resp_set_status(req, "400 Bad Request");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", false);
+    cJSON_AddStringToObject(o, "err", why);
+    return send_json(req, o);
+}
+
+// POST /api/bg?slot=N, the raw PNG / GIF as the body. The body is streamed into flash in small chunks (the header is checked on
+// the first one); after a refusal it is still read to the end, so the browser gets the reason instead of a reset connection.
+static esp_err_t bg_post_h(httpd_req_t *req)
+{
+    AUTH();
+    const int slot = bg_slot_arg(req);
+    if (slot < 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "slot=0..3");
+    char err[BG_ERR_LEN] = "";
+    bg_upload_t *u = bg_upload_begin(slot, req->content_len, err);
+    uint8_t *buf = req->content_len <= 4 * BG_FILE_MAX ? heap_caps_malloc(BG_CHUNK, MALLOC_CAP_SPIRAM) : NULL;
+    const bool have_buf = buf != NULL;
+    if (u && !have_buf) {
+        bg_upload_abort(u);
+        u = NULL;
+        snprintf(err, sizeof(err), "out of memory");
+    }
+    size_t got = 0;
+    int timeouts = 0;
+    while (have_buf && got < req->content_len) {
+        const size_t want = req->content_len - got < BG_CHUNK ? req->content_len - got : BG_CHUNK;
+        const int n = httpd_req_recv(req, (char *)buf, want);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 10) break;
+            continue;
+        }
+        if (n <= 0) break;
+        timeouts = 0;
+        if (u && !bg_upload_write(u, buf, (size_t)n, err)) {  // refused: stop storing, keep reading
+            bg_upload_abort(u);
+            u = NULL;
+        }
+        if ((got / BG_YIELD_BYTES) != ((got + (size_t)n) / BG_YIELD_BYTES)) vTaskDelay(1);
+        got += (size_t)n;
+    }
+    heap_caps_free(buf);
+    if (got < req->content_len && have_buf) {  // the connection broke: nothing to answer
+        if (u) bg_upload_abort(u);
+        ESP_LOGW(TAG, "background upload interrupted at %u of %u bytes", (unsigned)got, (unsigned)req->content_len);
+        return httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "Upload interrupted");
+    }
+    bg_info_t info;
+    if (!u || !bg_upload_end(u, &info, err)) return bg_reject(req, err[0] ? err : "upload refused");
+    cJSON *o = bg_slot_json(slot);
+    cJSON_AddBoolToObject(o, "uploaded", true);
+    return send_json(req, o);
+}
+
+static esp_err_t bg_delete_h(httpd_req_t *req)
+{
+    AUTH();
+    const int slot = bg_slot_arg(req);
+    if (slot < 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "slot=0..3");
+    bg_image_remove(slot);
+    return send_json(req, bg_slot_json(slot));
 }
 
 // ---------- rotation ----------
@@ -1412,6 +1599,15 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
+    {   // pet_state_diag() writes a `"pet":{...}` fragment; wrap it so cJSON parses it into the object
+        char frag[256], wrapped[260];
+        if (pet_state_diag(frag, sizeof(frag)) > 0 && snprintf(wrapped, sizeof(wrapped), "{%s}", frag) < (int)sizeof(wrapped)) {
+            cJSON *pj = cJSON_Parse(wrapped);
+            cJSON *pet = pj ? cJSON_DetachItemFromObject(pj, "pet") : NULL;
+            if (pet) cJSON_AddItemToObject(o, "pet", pet);
+            cJSON_Delete(pj);
+        }
+    }
 #if (configUSE_TRACE_FACILITY == 1)
     cJSON *tasks = cJSON_AddArrayToObject(o, "tasks");
     UBaseType_t n = uxTaskGetNumberOfTasks();
@@ -1434,6 +1630,37 @@ static esp_err_t diag_get_h(httpd_req_t *req)
 }
 
 // ---------- backup / restore (everything except Wi-Fi networks, passwords and the Home Assistant token) ----------
+#define PET_BLOB_MAX 512  // upper bound for the pet NVS blob (base64 in the backup file)
+
+static void pet_backup_add(cJSON *o)
+{
+    uint8_t *raw = heap_caps_malloc(PET_BLOB_MAX, MALLOC_CAP_SPIRAM);
+    char *enc = heap_caps_malloc(PET_BLOB_MAX * 2, MALLOC_CAP_SPIRAM);
+    if (raw && enc) {
+        size_t n = pet_state_backup_get(raw, PET_BLOB_MAX), ol = 0;
+        if (n > 0 && n <= PET_BLOB_MAX && mbedtls_base64_encode((unsigned char *)enc, PET_BLOB_MAX * 2 - 1, &ol, raw, n) == 0) {
+            enc[ol] = 0;
+            cJSON_AddStringToObject(o, "pet", enc);
+        }
+    } else {
+        ESP_LOGW(TAG, "backup: no memory for the pet blob");
+    }
+    heap_caps_free(raw);
+    heap_caps_free(enc);
+}
+
+// True when the base64 string decoded and pet_state accepted it (it validates length and ranges itself).
+static bool pet_restore_apply(const cJSON *s)
+{
+    size_t len = strlen(s->valuestring), n = 0;
+    if (len == 0 || len > PET_BLOB_MAX * 2) return false;
+    uint8_t *raw = heap_caps_malloc(PET_BLOB_MAX, MALLOC_CAP_SPIRAM);
+    if (!raw) return false;
+    bool ok = mbedtls_base64_decode(raw, PET_BLOB_MAX, &n, (const unsigned char *)s->valuestring, len) == 0 && pet_state_backup_restore(raw, n);
+    heap_caps_free(raw);
+    return ok;
+}
+
 static esp_err_t backup_get_h(httpd_req_t *req)
 {
     AUTH();
@@ -1455,6 +1682,7 @@ static esp_err_t backup_get_h(httpd_req_t *req)
     cJSON_AddItemToObject(o, "flights", fcfg_to_json(&fc));
     cJSON_AddItemToObject(o, "menu", menu_to_json());
     cJSON_AddItemToObject(o, "alarms", alarms_to_json());
+    pet_backup_add(o);
     cJSON_AddItemToObject(o, "calendar", cal_to_json(false));  // settings only: the secret iCal addresses are never exported
     cJSON *hj = ha_to_json();  // url + favorites; the token is never part of it
     cJSON_DeleteItemFromObject(hj, "token_set");
@@ -1517,6 +1745,9 @@ static esp_err_t restore_post_h(httpd_req_t *req)
         alarms_apply_json(part);
         cJSON_AddItemToArray(applied, cJSON_CreateString("alarms"));
     }
+    if (cJSON_IsString(part = cJSON_GetObjectItem(root, "pet")) && pet_restore_apply(part)) {
+        cJSON_AddItemToArray(applied, cJSON_CreateString("pet"));
+    }
     if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "calendar"))) {
         cal_apply_json(part);  // no url_N in a backup, so the stored addresses stay
         cJSON_AddItemToArray(applied, cJSON_CreateString("calendar"));
@@ -1527,6 +1758,7 @@ static esp_err_t restore_post_h(httpd_req_t *req)
     cJSON_Delete(root);
     launcher_refresh_brightness();
     launcher_fit_changed();
+    bg_image_changed(false);
     flights_refresh_now();
     cJSON_AddBoolToObject(res, "ok", cJSON_GetArraySize(applied) > 0);
     return send_json(req, res);
@@ -1578,7 +1810,7 @@ static void defaults_menu(void)
 static const struct {
     const char *name;
     void (*apply)(void);
-} DEFAULT_AREAS[] = {{"radar", defaults_radar}, {"display", defaults_display}, {"menu", defaults_menu}};
+} DEFAULT_AREAS[] = {{"radar", defaults_radar}, {"display", defaults_display}, {"menu", defaults_menu}, {"pet", pet_state_reset}};
 
 static bool json_has_string(const cJSON *arr, const char *s)
 {
@@ -1608,6 +1840,7 @@ static esp_err_t defaults_post_h(httpd_req_t *req)
     cJSON_Delete(j);
     launcher_refresh_brightness();
     launcher_fit_changed();
+    bg_image_changed(false);
     flights_refresh_now();
     cJSON_AddBoolToObject(res, "ok", cJSON_GetArraySize(applied) > 0);
     return send_json(req, res);
@@ -1635,6 +1868,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/open", .method = HTTP_POST, .handler = open_app_h},
     {.uri = "/api/screenshot", .method = HTTP_GET, .handler = screenshot_h},
     {.uri = "/api/gap", .method = HTTP_POST, .handler = gap_post_h},
+    {.uri = "/api/pixelclean", .method = HTTP_POST, .handler = pixelclean_post_h},
     {.uri = "/api/menu", .method = HTTP_GET, .handler = menu_get_h},
     {.uri = "/api/menu", .method = HTTP_POST, .handler = menu_post_h},
     {.uri = "/api/alarms", .method = HTTP_GET, .handler = alarms_get_h},
@@ -1653,6 +1887,9 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/defaults", .method = HTTP_POST, .handler = defaults_post_h},
     {.uri = "/api/ui", .method = HTTP_GET, .handler = ui_get_h},
     {.uri = "/api/ui", .method = HTTP_POST, .handler = ui_post_h},
+    {.uri = "/api/bg", .method = HTTP_GET, .handler = bg_get_h},
+    {.uri = "/api/bg", .method = HTTP_POST, .handler = bg_post_h},
+    {.uri = "/api/bg", .method = HTTP_DELETE, .handler = bg_delete_h},
     {.uri = "/api/orient", .method = HTTP_GET, .handler = orient_get_h},
     {.uri = "/api/orient/calibrate", .method = HTTP_POST, .handler = orient_cal_post_h},
     {.uri = "/api/password", .method = HTTP_POST, .handler = password_post_h},
@@ -1674,7 +1911,7 @@ extern const uint8_t server_key_pem_end[] asm("_binary_server_key_pem_end");
 esp_err_t webui_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 48;
+    cfg.max_uri_handlers = 56;  // 48 were exactly used up by the table
     cfg.max_open_sockets = 4;
     cfg.lru_purge_enable = true;
     cfg.stack_size = 8192;
@@ -1691,7 +1928,7 @@ esp_err_t webui_start(void)
     ssl.servercert_len = server_cert_pem_end - server_cert_pem_start;
     ssl.prvtkey_pem = server_key_pem_start;
     ssl.prvtkey_len = server_key_pem_end - server_key_pem_start;
-    ssl.httpd.max_uri_handlers = 48;
+    ssl.httpd.max_uri_handlers = 56;
     ssl.httpd.max_open_sockets = 3;
     ssl.httpd.lru_purge_enable = true;
     ssl.httpd.stack_size = 12288;

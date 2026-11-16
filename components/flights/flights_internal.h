@@ -51,6 +51,14 @@ int flights_sim_step(int step_s);
 int flights_fetch(double plat, double plon, int fetch_nm, double clat, double clon, int view_nm, const flight_cfg_t *c,
                   aircraft_t *out, int max);
 
+// route.c
+/** Allocates the route cache (PSRAM). Failure is not fatal: lookups then report FLIGHT_ROUTE_FAILED. */
+void flights_route_init(void);
+/** Serves the pending route lookup, if any (one HTTPS request, at most ROUTE_TIMEOUT_MS). Flights task only. */
+void flights_route_service(void);
+/** Wakes the flights task without asking for a refresh (it serves the route lookup and goes back to sleep). */
+void flights_wake_task(void);
+
 /** Wide views (more than FLIGHTS_FETCH_MAX_NM): fetches one sample point of the view, merges it into the aircraft pool and
  *  publishes the pool. Returns the seconds to wait before the next call. */
 int flights_wide_cycle(double clat, double clon, int view_nm, const flight_cfg_t *c, int refresh_s);

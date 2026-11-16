@@ -31,3 +31,5 @@ CONFIG_LV_USE_SNAPSHOT=y
 # LVGL objects live in PSRAM (custom allocator in components/launcher/lv_mem_psram.c): frees the 64 KB internal pool
 CONFIG_LV_USE_BUILTIN_MALLOC=n
 CONFIG_LV_USE_CUSTOM_MALLOC=y
+# Background pictures: animated GIF decoder (AnimatedGIF bundled in LVGL, used by components/launcher/bg_gif.c; the LVGL gif widget is not used)
+CONFIG_LV_USE_GIF=y

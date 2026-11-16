@@ -33,6 +33,7 @@ static int64_t s_last_ok_us;
 static TaskHandle_t s_task;
 static volatile int s_view_nm;  // radius the radar shows (0 = radar closed): above FLIGHTS_FETCH_MAX_NM the view is sampled (wide.c)
 static volatile bool s_paused;  // flights_set_paused: no fetches
+static volatile bool s_refresh_req;  // flights_refresh_now was called (told apart from a route lookup request, see wait_next_cycle)
 #define PAUSE_CHECK_MS 1000
 
 // cJSON allocates many small nodes: keep them out of scarce internal RAM
@@ -729,6 +730,19 @@ static int online_step(const cycle_t *k)
     return wait_s;
 }
 
+// Sleeps until the next cycle. A notification means either a refresh request (ends the sleep) or a route lookup the radar asked
+// for: that one is served here, in the one task that has the stack for TLS, and the sleep goes on.
+static void wait_next_cycle(int wait_s)
+{
+    const int64_t end_us = esp_timer_get_time() + wait_s * 1000000LL;
+    for (;;) {
+        if (s_refresh_req) { s_refresh_req = false; return; }  // also covers a request made while the cycle was running
+        const int64_t left_us = end_us - esp_timer_get_time();
+        if (left_us <= 0 || !ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(left_us / 1000 + 1))) return;
+        if (!s_refresh_req && !s_paused) flights_route_service();  // a refresh ends the sleep at the top; no TLS during an upload
+    }
+}
+
 static void flights_task(void *arg)
 {
     cJSON_Hooks hooks = {.malloc_fn = psram_malloc, .free_fn = free};
@@ -760,7 +774,7 @@ static void flights_task(void *arg)
         else if (k.night_sim && flights_sim_has_base()) wait_s = night_step(&k);  // no request tonight, with or without Wi-Fi
         else if (!w.sta_connected) wait_s = offline_step(&k, now_us - offline_since_us);
         else wait_s = online_step(&k);
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(wait_s * 1000));
+        wait_next_cycle(wait_s);
     }
 }
 
@@ -789,6 +803,12 @@ void flights_set_view_nm(int nm)
 
 void flights_refresh_now(void)
 {
+    s_refresh_req = true;
+    if (s_task) xTaskNotifyGive(s_task);
+}
+
+void flights_wake_task(void)
+{
     if (s_task) xTaskNotifyGive(s_task);
 }
 
@@ -800,6 +820,7 @@ esp_err_t flights_start(void)
     if (!s_snap || !s_trails) return ESP_ERR_NO_MEM;
     strcpy(s_snap->status, "Starting");
     cfg_load();
+    flights_route_init();  // optional: without it the card simply shows no route
     // stack in PSRAM: TLS + JSON parsing need a lot of stack and internal RAM is scarce
     xTaskCreatePinnedToCoreWithCaps(flights_task, "flights", 16384, NULL, 4, &s_task, 0, MALLOC_CAP_SPIRAM);  // core 0: keeps TLS/JSON work off the LVGL core
     return ESP_OK;

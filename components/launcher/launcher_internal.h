@@ -19,6 +19,10 @@ bool pixel_clean_active(void);
 /** LVGL thread, every idle tick: starts the daily run when due, advances it, ends it on a touch. `idle_ms` = time since the last
  *  touch; `busy` = the screen is needed now (setup screen, keep-awake app), so no run starts. */
 void pixel_clean_tick(uint32_t idle_ms, bool busy);
+/** Any thread: requests one full colour cycle (about 1 min); the next tick starts it, whatever the hour, idle time or daily key. */
+void pixel_clean_start_now(void);
+/** Any thread: state for diagnostics. `last_reason` is a string literal: none, running, done, touch or aborted. */
+void pixel_clean_status(bool *running, uint32_t *last_start, const char **last_reason);
 
 // ---------- menu.c ----------
 /** LVGL thread: builds the home screen content on `home` (labels, timers, tiles). Call once. */

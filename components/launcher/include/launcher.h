@@ -74,6 +74,10 @@ void launcher_open(int index);
 void launcher_wake(void);
 /** LVGL thread only: true while the screensaver (dimmed screen) is active. */
 bool launcher_saver_active(void);
+/** Any thread: starts one pixel-cleaning colour cycle (about 1 min) on the next idle tick. False while the Wi-Fi setup screen is shown. */
+bool launcher_pixel_clean_now(void);
+/** Any thread: pixel cleaning state for diagnostics; `last_reason` is none, running, done, touch or aborted. */
+void launcher_pixel_clean_status(bool *running, uint32_t *last_start, const char **last_reason);
 
 #ifdef __cplusplus
 }

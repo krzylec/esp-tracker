@@ -9,6 +9,11 @@ extern "C" {
 
 typedef enum { LOC_MANUAL = 0, LOC_GPS = 1 } loc_source_t;
 
+// Background images (the picture files live in the "storage" flash partition, see bg_image.h). One slot per screen and state.
+#define BG_SLOTS 4
+enum { BG_SLOT_RADAR = 0, BG_SLOT_RADAR_SAVER = 1, BG_SLOT_HOME = 2, BG_SLOT_HOME_SAVER = 3 };
+#define BG_DIM_DEF 40  // default opacity %: a static bright picture burns an AMOLED
+
 typedef struct {
     uint32_t version;
     char wifi_ssid[33];
@@ -31,7 +36,7 @@ typedef struct {
     uint8_t tz;             // index into the time zone table (settings_tz_*)
     uint8_t clock_24h;      // 1 = 24 h, 0 = 12 h with AM/PM
     uint8_t clock_style;    // 0 = digital, 1 = analog
-    uint8_t saver_mode;     // 0 = flight radar, 1 = clock, 2 = auto (radar by day, clock at night)
+    uint8_t saver_mode;     // 0 = flight radar, 1 = clock, 2 = auto (radar by day, clock at night), 3 = pet (SAVER_MODE_PET)
     uint8_t saver_dim;      // screen brightness during the screensaver, % of the normal brightness (5..100)
     uint8_t night_on;       // 1 = night mode: lower brightness between night_start_h and night_end_h
     uint8_t night_start_h;  // 0..23
@@ -59,7 +64,13 @@ typedef struct {
     // clock position (appended later: older blobs get 0 = top, where the clocks were before)
     uint8_t clock_pos;      // Clock app and clock screensaver: 0 = top, 1 = center, 2 = bottom (digital face; the analog dial is fixed)
     uint8_t radar_clock_pos;  // clock on the screensaver radar: 0 = top, 1 = center (just above the own-position mark), 2 = bottom
+    // background images (appended later: older blobs get every slot off and dim BG_DIM_DEF)
+    uint8_t bg_on;          // bit mask of BG_SLOT_*: the slots that show their picture
+    uint8_t bg_dim[BG_SLOTS];  // opacity of each slot's picture, % (0..100)
 } ui_cfg_t;
+
+/** Highest valid ui_cfg_t.saver_mode (3 = the Pet app as screensaver). */
+#define SAVER_MODE_PET 3
 #define CLOCK_POS_COUNT 3
 #define PCLEAN_MIN_MIN 1
 #define PCLEAN_MIN_MAX 10

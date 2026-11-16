@@ -9,9 +9,11 @@
 #include <time.h>
 #include "flights.h"
 #include "flights_icons.h"
+#include "flights_card.h"
 #include "settings.h"
 #include "maptiles.h"
 #include "vectormap.h"
+#include "bg_image.h"
 #include "ui_geom.h"
 #include "wifi_mgr.h"
 #include "esp_log.h"
@@ -20,7 +22,6 @@
 
 static int s_rpx = 226;  // set from the screen-fit setting when the radar opens
 #define R_PX (s_rpx)          // radar radius in pixels: the outer ring IS the edge of the app (glass radius 233 px, leaves room for the 3 px burn-in drift)
-#define CARD_W 290
 static uint32_t s_base_ms = 40;  // wanted frame period for the current mode
 static uint32_t s_cur_ms = 40;   // period set on the frame timer
 static int s_render_ema_us;      // smoothed render time
@@ -43,7 +44,7 @@ static const int ZOOM_LEVELS[] = {5, 10, 25, 50, 100, 150, 250, 500, 1000, 2500}
 #define ZOOM_N 10
 #define FETCH_MAX_NM 250
 static void *s_cbuf;          // canvas pixel buffer (PSRAM): the radar is rendered once per frame
-static lv_obj_t *s_radar, *s_list_box, *s_table, *s_status, *s_card, *s_card_l1, *s_card_l2, *s_card_l3;
+static lv_obj_t *s_radar, *s_list_box, *s_table, *s_status;
 static char s_sel[8];  // hex of the selected aircraft or ""
 static uint32_t s_status_col;  // text color last set on the status label (0 = not set yet)
 static bool s_show_list;
@@ -721,6 +722,8 @@ static void restore_rect(const rect_t *r)
 static void invalidate_rect(const rect_t *r)
 {
     if (r->x2 < r->x1 || r->y2 < r->y1) return;
+    const lv_area_t canvas_rect = {r->x1, r->y1, r->x2, r->y2};
+    bg_image_overlay_changed(&canvas_rect);  // an animated background has the radar composed into it: keep that in step
     lv_area_t ar;
     lv_obj_get_coords(s_radar, &ar);
     // the screensaver drift shifts the object with a style translation; cover both the plain and the shifted position
@@ -1110,6 +1113,7 @@ static void render_radar(void)
     last_tx = tx;
     last_ty = ty;
     if (s_full || moved) {
+        bg_image_overlay_changed(NULL);
         lv_obj_invalidate(s_radar);
     } else {
         invalidate_dirty(s_prev, s_prev_n, cur, cur_n);
@@ -1120,6 +1124,7 @@ static void render_radar(void)
     if (s_dyn_over) {  // too many moving parts to track: repaint the whole canvas next frame
         s_dyn_over = false;
         s_full = true;
+        bg_image_overlay_changed(NULL);
         lv_obj_invalidate(s_radar);
     }
 
@@ -1159,19 +1164,8 @@ static void render_radar(void)
 static void update_card(void)
 {
     const aircraft_t *a = find_sel();
-    if (!a || s_show_list) { lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN); return; }
-    char alt[16], spd[16], dist[16], b[80];
-    flights_fmt_alt(&s_cfg, a, alt, sizeof(alt));
-    flights_fmt_speed(&s_cfg, a->gs_kn, spd, sizeof(spd));
-    flights_fmt_dist(&s_cfg, a->dist_nm, dist, sizeof(dist));
-    snprintf(b, sizeof(b), "%s  %s", a->callsign, a->type[0] ? a->type : "?");
-    lv_label_set_text(s_card_l1, b);
-    const char *vs = a->vs_fpm > 300 ? " " LV_SYMBOL_UP : a->vs_fpm < -300 ? " " LV_SYMBOL_DOWN : "";
-    snprintf(b, sizeof(b), "%s%s  %s  trk %03.0f", alt, vs, spd, a->track);
-    lv_label_set_text(s_card_l2, b);
-    snprintf(b, sizeof(b), "%s  brg %03.0f  %s", dist, a->brg, a->reg);
-    lv_label_set_text(s_card_l3, b);
-    lv_obj_remove_flag(s_card, LV_OBJ_FLAG_HIDDEN);
+    if (s_show_list) a = NULL;
+    flights_card_update(a, &s_cfg);
 }
 
 #define LIST_ROWS 24  // nearest aircraft in the (scrollable) list
@@ -1416,7 +1410,7 @@ static void refresh(lv_timer_t *t)
     if (s_stats_page) stats_update();
     if (s_sel[0] && !find_sel()) s_sel[0] = 0;
     if (s_show_list) update_list();  // the table is only worth updating while it is visible (set_view fills it when it opens)
-    if (s_sel[0] || !lv_obj_has_flag(s_card, LV_OBJ_FLAG_HIDDEN)) update_card();
+    if (s_sel[0] || flights_card_visible()) update_card();
     apply_frame_rate();
     // the radar itself is redrawn by frame_tick
 }
@@ -1427,7 +1421,9 @@ static void set_view(bool list)
     if (list) stats_hide();
     if (list) update_list();
     if (list) { lv_obj_add_flag(s_radar, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_list_box, LV_OBJ_FLAG_HIDDEN); }
-    else { lv_obj_remove_flag(s_radar, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_list_box, LV_OBJ_FLAG_HIDDEN); render_radar(); }
+    else { lv_obj_remove_flag(s_radar, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_list_box, LV_OBJ_FLAG_HIDDEN); }
+    bg_image_overlay_changed(NULL);  // the picture's composite hides / shows with the canvas
+    if (!list) render_radar();
     update_card();
 }
 
@@ -1673,7 +1669,10 @@ static void flights_create(lv_obj_t *scr)
     s_status_col = 0;
 
     s_cbuf = heap_caps_aligned_alloc(64, CANVAS_SIZE * CANVAS_SIZE * 2, MALLOC_CAP_SPIRAM);
+    bg_image_show(scr, BG_SCENE_RADAR);  // background picture: created first, so it lies under the canvas
     s_radar = lv_canvas_create(scr);
+    bg_image_overlay(s_radar);  // the canvas is RGB565 and opaque: over a PNG it blends additively (black = see-through), over a GIF the
+                                // picture composes the radar itself and wants every canvas change reported (bg_image_overlay_changed)
     if (s_cbuf) lv_canvas_set_buffer(s_radar, s_cbuf, CANVAS_SIZE, CANVAS_SIZE, LV_COLOR_FORMAT_RGB565);
     if (!tables_init()) tables_free();
     s_full = true;
@@ -1689,24 +1688,7 @@ static void flights_create(lv_obj_t *scr)
     lv_obj_add_event_cb(s_radar, canvas_deleted, LV_EVENT_DELETE, s_cbuf);
 
     // detail card (hidden until an aircraft is selected)
-    s_card = lv_obj_create(scr);
-    lv_obj_set_size(s_card, CARD_W, 84);
-    lv_obj_align(s_card, LV_ALIGN_CENTER, 0, 100);
-    lv_obj_set_style_bg_color(s_card, lv_color_black(), 0);
-    lv_obj_set_style_bg_opa(s_card, LV_OPA_80, 0);
-    lv_obj_set_style_border_color(s_card, lv_color_hex(0x3a424c), 0);
-    lv_obj_set_style_border_width(s_card, 1, 0);
-    lv_obj_set_style_radius(s_card, 14, 0);
-    lv_obj_set_style_pad_all(s_card, 6, 0);
-    lv_obj_remove_flag(s_card, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_remove_flag(s_card, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_flag(s_card, LV_OBJ_FLAG_HIDDEN);
-    s_card_l1 = mk_label(s_card, &lv_font_montserrat_20, 0xffffff);
-    lv_obj_align(s_card_l1, LV_ALIGN_TOP_MID, 0, 0);
-    s_card_l2 = mk_label(s_card, &lv_font_montserrat_14, 0xe8eaed);
-    lv_obj_align(s_card_l2, LV_ALIGN_TOP_MID, 0, 28);
-    s_card_l3 = mk_label(s_card, &lv_font_montserrat_14, 0x8b929c);
-    lv_obj_align(s_card_l3, LV_ALIGN_TOP_MID, 0, 50);
+    flights_card_create(scr);
 
     // list view
     s_list_box = lv_obj_create(scr);

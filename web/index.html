@@ -106,6 +106,8 @@ h3,h4{display:flex;align-items:center;gap:8px;font:600 12px var(--px);text-trans
 h3::before,h4::before{content:"";width:6px;height:6px;flex:none;background:var(--ok)}
 h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 #undobar{display:none;gap:8px;padding:12px 12px 0;max-width:720px;margin:0 auto}#undobar button{flex:1}
+.bgc{border-top:1px solid var(--bd);padding:6px 0 12px}.bgc h4{margin:12px 0 2px}
+.bgp{background:#000;border:1px solid var(--bd2);margin:8px 0 4px;display:flex;justify-content:center}.bgp img{max-width:100%;max-height:200px;display:block}.bgp img:not([src]){display:none}
 @media(prefers-reduced-motion:reduce){summary::after,#toast{transition:none}header::before{animation:none}}
 </style>
 </head>
@@ -243,7 +245,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label>Starts after</label>
   <select id="saver"><option value="0">Never</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option></select>
   <label>Shows</label>
-  <select id="ui_saver_mode"><option value="0">Flight radar</option><option value="1">Clock</option><option value="2">Auto: radar by day, clock at night</option></select>
+  <select id="ui_saver_mode"><option value="0">Flight radar</option><option value="1">Clock</option><option value="2">Auto: radar by day, clock at night</option><option value="3">Pet</option></select>
   <label>Clock on the screensaver</label>
   <select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select>
   <label>Backlight: <b id="ui_saver_dim_v"></b>% of normal brightness</label>
@@ -259,6 +261,16 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <input id="ui_fit_dy" type="range" min="-20" max="20" step="1">
   <p class="mut">Radar outer ring distance from the edge of the glass. Raise it if the ring or its labels are cut off. On the board: Settings, Display, Screen fit shows a red ring while you adjust. Applies when the radar is opened.</p>
   </details>
+  <details><summary>Background pictures</summary><div id="bgbox">
+  <p class="mut">A PNG or animated GIF behind the radar or the home menu, one for each place. The browser first shrinks the picture to fit the board (PNG up to 466 x 466, GIF up to 240 x 240 and 60 frames) and to the size budget; PNG, JPEG, WebP and GIF are accepted. A static bright picture burns an AMOLED: keep it dim (default 40%). The "home screensaver" slot is also the picture of the clock screensaver.</p>
+  <label class="chk"><input type="checkbox" id="bg_white"> Make the white background transparent (white connected to the edge only)</label>
+  <label>White threshold: <b id="bg_thr_v"></b></label><input id="bg_thr" type="range" min="170" max="254" value="235">
+  <label class="chk"><input type="checkbox" id="bg_black"> Black background (flatten transparency onto black, always opaque)</label>
+  <label class="chk"><input type="checkbox" id="bg_dith"> Dither (smoother gradients, larger file)</label>
+  <label>Size budget per picture: <b id="bg_bud_v"></b> KB</label><input id="bg_bud" type="range" min="20" max="1024" step="10" value="300">
+  <p class="mut" id="bg_quota"></p>
+  <div id="bg_slots"></div>
+  </div></details>
   <details><summary>Night mode</summary>
   <label class="chk"><input type="checkbox" id="ui_night_on"> Dim the screen at night (needs the time, so Wi-Fi)</label>
   <div class="row"><div><label>From (hour)</label><select id="ui_night_start_h"></select></div>
@@ -276,6 +288,8 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <div class="row"><div><label>Start at (hour)</label><select id="ui_pclean_h"></select></div>
   <div><label>Duration: <b id="ui_pclean_min_v"></b> min</label><input id="ui_pclean_min" type="range" min="1" max="10"></div></div>
   <p class="mut">Shows solid red, green, blue and white for a few minutes so all sub-pixels wear evenly. It does not repair existing burn-in. Starts only after a minute without touch and a touch ends it. Needs the time (Wi-Fi).</p>
+  <button class="s" id="pclean_now">Clean screen now</button>
+  <p class="mut">Runs one colour cycle of about 1 minute right away, at any time. Touch the screen to stop it.</p>
   </details>
   <details><summary>Clock</summary>
   <p class="mut" id="clocknow"></p>
@@ -422,7 +436,7 @@ function show(id){if(OLDTAB[id])id=OLDTAB[id];if(!TABS.some(t=>t[0]===id))id='da
   curTab=id;undoUi();
   if(id==='dash')loadDash();
   if(id==='radar'){loadFl();loadFcfg();mapStatus();loadGps()}
-  if(id==='disp'){loadRot();loadUi();loadAlarms();loadFcfg()}  // the screensaver map switches are flight config fields
+  if(id==='disp'){loadRot();loadUi();loadAlarms();loadFcfg();if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
   if(id==='menu')loadMenu();
   if(id==='net'){loadStatus();loadSaved();loadHa();loadCal()}
   if(id==='sys'){loadFw();loadDiag()}}
@@ -469,6 +483,7 @@ async function loadUi(){try{const u=await api('/api/ui');
   const s=await api('/api/status');$('clocknow').textContent=s.time?'Board time now: '+s.time:'The board has no time yet (it is set over the internet after Wi-Fi connects).'}catch(e){}}
 async function saveUi(){const b={};UIF.sel.concat(UIF.rng).forEach(k=>b[k]=+$('ui_'+k).value);UIF.chk.forEach(k=>b[k]=$('ui_'+k).checked?1:0);
   const sm=itemsMask($('ui_saver_items'));if(sm!==null)b.saver_items=sm;  // not rendered: leave the device mask alone
+  if(window.bgUi)Object.assign(b,bgUi());  // background picture switches and dim (second script)
   await api('/api/ui',{...J,body:JSON.stringify(b)})}
 function upd(){$('rv').textContent=$('radius').value;$('rkm').textContent=Math.round($('radius').value*1.852);
   $('fv').textContent=$('refresh').value;$('bv').textContent=$('bright').value}
@@ -599,6 +614,7 @@ async function calSave(){
   [0,1].forEach(i=>{const v=$('cal_url'+i).value.trim();if(v)b['url_'+(i+1)]=v});
   const c=await api('/api/cal',{...J,body:JSON.stringify(b)});[0,1].forEach(i=>$('cal_url'+i).value='');calShow(c);return true}
 $('cal_save').onclick=async()=>{try{if(await calSave())toast('Saved')}catch(e){toast('Save failed')}};
+$('pclean_now').onclick=async()=>{try{await api('/api/pixelclean',{...J,body:'{}'});toast('Cleaning started')}catch(e){toast('Could not start cleaning')}};
 $('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/cal/sync',{...J,body:'{}'});toast('Sync started');setTimeout(loadCal,4000)}catch(e){toast('Sync failed')}};
 $('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stringify({title:'Test notification',text:'Calendar notifications work.'})});toast('Sent to the board')}catch(e){toast('Failed')}};
 $('cal_wipe').onclick=async()=>{if(!confirm('Disable calendar sync and delete the saved links and all calendar data from the board?'))return;
@@ -694,7 +710,7 @@ function owner(el,part){
   if(/^fc_/.test(el.id)||el.closest('#fc_layers')||el.closest('#fc_saver_layers')||el.closest('#fc_radar_items'))return ['fc',saveFc];
   return ['set_'+part,()=>save(part,1,1)]}
 liveBind($('t-radar'),el=>el.id==='gpssim'?null:owner(el,'radar'));
-liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'?null:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));
+liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'||(el.closest('#bgbox')&&!/^ui_/.test(el.id))?null:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));  // the picture converter (bg_*) has its own buttons
 liveBind($('t-menu'),()=>['menu',menuSave]);
 
 // ---- undo / defaults: every setting is snapshotted when the panel opens (the backup file); Undo restores that snapshot ----
@@ -918,6 +934,173 @@ $('bkgo').onclick=async()=>{const f=$('bkfile').files[0];if(!f)return toast('Cho
     $('wsetup').style.display='block';$('wsetup').innerHTML='<b>Wi-Fi setup.</b> Choose your network below and enter its password. This page stays reachable only while you are joined to "Tracker-Setup". If the map or phone location does not work in this window, open http://192.168.4.1 in your normal browser.';
     show('net');$('scan').click();return}
   show(t)})();
+</script>
+<script>
+// Background pictures: the converter runs in the browser (decode, matte, scale, own median-cut quantiser, own indexed-PNG / GIF
+// encoders) so that what reaches the board is a small file inside the firmware limits; the board validates it again.
+(()=>{
+const SL=['Radar, awake','Radar, screensaver','Home menu, awake','Home menu and clock, screensaver'];
+let LIM={png_dim:466,gif_dim:240,gif_frames:60,file_bytes:1048576};
+const S=SL.map(()=>({tok:0})),tick=()=>new Promise(r=>setTimeout(r)),kb=n=>(n/1024).toFixed(n<10240?1:0)+' KB';
+$('bg_slots').innerHTML=SL.map((n,i)=>`<div class="bgc"><h4>${n}</h4><p class="mut" id="bg_st${i}"></p>
+ <label class="chk"><input type="checkbox" id="ui_bg_on${i}"> Show this picture</label>
+ <label>Dim: <b id="ui_bg_dim${i}_v"></b>%</label><input type="range" id="ui_bg_dim${i}" min="0" max="100" step="5">
+ <label>Picture file</label><input type="file" id="bg_file${i}" accept="image/png,image/jpeg,image/webp,image/gif">
+ <div class="bgp"><img id="bg_pv${i}" alt="Preview on black"></div><p class="mut" id="bg_info${i}"></p>
+ <div class="row"><button class="s" id="bg_up${i}" disabled>Upload</button><button class="s" id="bg_raw${i}" disabled>Upload original</button><button class="s" id="bg_del${i}">Delete</button></div></div>`).join('');
+// ---- decode: every frame of an animation (WebCodecs ImageDecoder), else the first frame ----
+async function decode(file){
+  const out={frames:[],note:''},t=file.type,buf=await file.arrayBuffer();
+  if(window.ImageDecoder&&await ImageDecoder.isTypeSupported(t).catch(()=>false)){
+    try{const d=new ImageDecoder({data:buf,type:t});await d.tracks.ready;const n=Math.min(d.tracks.selectedTrack.frameCount,600);
+      for(let i=0;i<n;i++){const {image}=await d.decode({frameIndex:i});
+        out.frames.push({b:await createImageBitmap(image),ms:(image.duration||100000)/1000});out.w=image.displayWidth;out.h=image.displayHeight;image.close();if(!(i&7))await tick()}
+      d.close();return out}
+    catch(e){out.frames=[];out.note='animation could not be read ('+e.message+'): first frame only'}}
+  else if(/gif|webp/.test(t))out.note='this browser cannot read animations (no ImageDecoder): first frame only';
+  const b=await createImageBitmap(file);out.frames=[{b,ms:100}];out.w=b.width;out.h=b.height;return out}
+const pickFrames=(fr,max)=>{if(fr.length<=max)return fr;const o=[];
+  for(let k=0;k<max;k++){let ms=0;const a=Math.floor(k*fr.length/max),z=Math.floor((k+1)*fr.length/max);for(let j=a;j<z;j++)ms+=fr[j].ms;o.push({b:fr[a].b,ms})}return o};
+function render(b,w,h){const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.imageSmoothingQuality='high';x.drawImage(b,0,0,w,h);return x.getImageData(0,0,w,h)}
+// white -> transparent only where the white touches the picture edge (eyes and highlights inside stay), soft edge, colour un-matted;
+// then "black background" flattens alpha; finally alpha is snapped (GIF: on / off, PNG: below 24 = off). Returns whether anything is transparent.
+function matte(im,o,bin){const p=im.data,w=im.width,h=im.height,n=w*h;
+  if(o.white){const T=o.thr,L=T-24,seen=new Uint8Array(n),st=[],m=i=>Math.min(p[4*i],p[4*i+1],p[4*i+2]),
+      push=i=>{if(!seen[i]&&m(i)>=L&&p[4*i+3]>200){seen[i]=1;st.push(i)}};
+    for(let x=0;x<w;x++){push(x);push(n-w+x)}for(let y=0;y<h;y++){push(y*w);push(y*w+w-1)}
+    while(st.length){const i=st.pop(),x=i%w;if(x)push(i-1);if(x<w-1)push(i+1);if(i>=w)push(i-w);if(i<n-w)push(i+w)}
+    for(let i=0;i<n;i++)if(seen[i]){const a=Math.max(0,Math.min(1,(T-m(i))/24));
+      if(a===0)p[4*i+3]=0;else{for(let k=0;k<3;k++)p[4*i+k]=(p[4*i+k]-255*(1-a))/a;p[4*i+3]*=a}}}
+  let t=false;
+  for(let i=0;i<n;i++){const q=4*i;let a=p[q+3];
+    if(o.black){const f=a/255;p[q]*=f;p[q+1]*=f;p[q+2]*=f;a=255}
+    else a=bin?(a<128?0:255):(a<24?0:a);
+    p[q+3]=a;if(!a){t=true;p[q]=p[q+1]=p[q+2]=0}}
+  return t}
+// median cut on a 5/5/5(+3 alpha) bit histogram; entry 0 is the transparent colour when there is any
+function quant(ims,nc,bin){
+  const H=new Uint32Array(1<<18);let hasT=false,tot=0;ims.forEach(m=>{tot+=m.d.length>>2;hasT=hasT||m.t});
+  const st=Math.max(1,Math.floor(tot/300000));
+  for(const {d} of ims)for(let i=0;i<d.length;i+=4*st)if(d[i+3])H[(d[i]>>3)<<13|(d[i+1]>>3)<<8|(d[i+2]>>3)<<3|(bin?7:d[i+3]>>5)]++;
+  const ks=[],cs=[];for(let k=0;k<H.length;k++)if(H[k]){ks.push(k);cs.push(H[k])}
+  if(!ks.length)return[hasT?[0,0,0,0]:[0,0,0,255]];
+  const ch=(k,a)=>a<1?(k>>13)&31:a<2?(k>>8)&31:a<3?(k>>3)&31:(k&7)*4,D=bin?3:4;
+  const info=b=>{const lo=[99,99,99,99],hi=[-1,-1,-1,-1];b.n=0;
+    for(const i of b.ix){b.n+=cs[i];for(let a=0;a<D;a++){const v=ch(ks[i],a);if(v<lo[a])lo[a]=v;if(v>hi[a])hi[a]=v}}
+    let ax=0,r=-1;for(let a=0;a<D;a++)if(hi[a]-lo[a]>r){r=hi[a]-lo[a];ax=a}b.ax=ax;b.sc=b.ix.length>1?r*Math.sqrt(b.n):-1;return b};
+  const boxes=[info({ix:ks.map((_,i)=>i)})],target=Math.max(1,nc-(hasT?1:0));
+  while(boxes.length<target){let bi=0;boxes.forEach((b,i)=>{if(b.sc>boxes[bi].sc)bi=i});const b=boxes[bi];if(b.sc<=0)break;
+    b.ix.sort((i,j)=>ch(ks[i],b.ax)-ch(ks[j],b.ax));let acc=0,cut=1;
+    for(;cut<b.ix.length-1;cut++){acc+=cs[b.ix[cut-1]];if(acc*2>=b.n)break}
+    boxes.splice(bi,1,info({ix:b.ix.slice(0,cut)}),info({ix:b.ix.slice(cut)}))}
+  const pal=hasT?[[0,0,0,0]]:[];
+  for(const b of boxes){let r=0,g=0,bl=0,a=0;for(const i of b.ix){const k=ks[i],c=cs[i];r+=((k>>13)&31)*c;g+=((k>>8)&31)*c;bl+=((k>>3)&31)*c;a+=(k&7)*c}
+    pal.push([Math.round(r/b.n*255/31),Math.round(g/b.n*255/31),Math.round(bl/b.n*255/31),bin?255:Math.round(a/b.n*255/7)])}
+  return pal}
+// nearest palette entry per pixel (cached per histogram cell), optional Floyd-Steinberg dithering
+function mapIdx(m,w,h,pal,dith,bin){
+  const p=m.d,o=new Uint8Array(w*h),cache=new Int16Array(1<<18).fill(-1),s0=m.t?1:0,cl=v=>v<0?0:v>255?255:v;
+  let e0=new Float32Array((w+2)*3),e1=new Float32Array((w+2)*3);
+  for(let y=0;y<h;y++){e1.fill(0);
+    for(let x=0;x<w;x++){const i=y*w+x,q=4*i;if(!p[q+3]){o[i]=0;continue}
+      const j=(x+1)*3,r=cl(p[q]+(dith?e0[j]:0))|0,g=cl(p[q+1]+(dith?e0[j+1]:0))|0,b=cl(p[q+2]+(dith?e0[j+2]:0))|0;
+      const key=(r>>3)<<13|(g>>3)<<8|(b>>3)<<3|(bin?7:p[q+3]>>5);let k=cache[key];
+      if(k<0){let bd=1e9;k=s0;for(let e=s0;e<pal.length;e++){const c=pal[e],da=bin?0:p[q+3]-c[3],dd=(r-c[0])**2+(g-c[1])**2+(b-c[2])**2+da*da;if(dd<bd){bd=dd;k=e}}cache[key]=k}
+      o[i]=k;
+      if(dith){const c=pal[k],er=r-c[0],eg=g-c[1],eb=b-c[2];
+        e0[j+3]+=er*7/16;e0[j+4]+=eg*7/16;e0[j+5]+=eb*7/16;
+        e1[j-3]+=er*3/16;e1[j-2]+=eg*3/16;e1[j-1]+=eb*3/16;e1[j]+=er*5/16;e1[j+1]+=eg*5/16;e1[j+2]+=eb*5/16;e1[j+3]+=er/16;e1[j+4]+=eg/16;e1[j+5]+=eb/16}}
+    [e0,e1]=[e1,e0]}
+  return o}
+// ---- encoders ----
+const CRC=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xedb88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+function chunk(t,d){const o=new Uint8Array(12+d.length),v=new DataView(o.buffer);v.setUint32(0,d.length);for(let i=0;i<4;i++)o[4+i]=t.charCodeAt(i);o.set(d,8);
+  let c=-1;for(let i=4;i<8+d.length;i++)c=CRC[(c^o[i])&255]^(c>>>8);v.setUint32(8+d.length,(c^-1)>>>0);return o}
+async function deflate(u8){const cs=new CompressionStream('deflate'),w=cs.writable.getWriter();w.write(u8);w.close();return new Uint8Array(await new Response(cs.readable).arrayBuffer())}  // zlib stream = what PNG IDAT needs
+async function pngEnc(ix,w,h,pal){
+  const n=pal.length,bd=n<=2?1:n<=4?2:n<=16?4:8,rb=Math.ceil(w*bd/8),raw=new Uint8Array((rb+1)*h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++)raw[y*(rb+1)+1+((x*bd)>>3)]|=ix[y*w+x]<<(8-bd-((x*bd)&7));
+  const hd=new Uint8Array(13),v=new DataView(hd.buffer);v.setUint32(0,w);v.setUint32(4,h);hd[8]=bd;hd[9]=3;
+  const plte=new Uint8Array(n*3);pal.forEach((c,i)=>plte.set(c.slice(0,3),i*3));
+  let last=-1;pal.forEach((c,i)=>{if(c[3]<255)last=i});
+  const parts=[Uint8Array.of(137,80,78,71,13,10,26,10),chunk('IHDR',hd),chunk('PLTE',plte)];
+  if(last>=0)parts.push(chunk('tRNS',Uint8Array.from(pal.slice(0,last+1),c=>c[3])));
+  parts.push(chunk('IDAT',await deflate(raw)),chunk('IEND',new Uint8Array(0)));return new Blob(parts,{type:'image/png'})}
+function lzw(ix,mc){const clear=1<<mc,eoi=clear+1,out=[];let sz=mc+1,nx=eoi+1,cur=0,nb=0,d=new Map();
+  const put=c=>{cur|=c<<nb;nb+=sz;while(nb>=8){out.push(cur&255);cur>>>=8;nb-=8}};
+  put(clear);let pf=ix[0];
+  for(let i=1;i<ix.length;i++){const k=ix[i],key=pf<<8|k,c=d.get(key);
+    if(c===undefined){put(pf);if(nx===4096){put(clear);d=new Map();nx=eoi+1;sz=mc+1}else{if(nx>=(1<<sz))sz++;d.set(key,nx++)}pf=k}else pf=c}
+  put(pf);put(eoi);if(nb)out.push(cur&255);return out}
+function gifEnc(fr,w,h,pal,hasT,ms){let bits=1;while((1<<bits)<pal.length)bits++;
+  const mc=Math.max(2,bits),parts=[];let b=[];const u16=v=>b.push(v&255,v>>8&255),str=s=>{for(const c of s)b.push(c.charCodeAt(0))};
+  str('GIF89a');u16(w);u16(h);b.push(0xf0|(bits-1),0,0);
+  for(let i=0;i<1<<bits;i++){const c=pal[i]||[0,0,0];b.push(c[0],c[1],c[2])}
+  b.push(0x21,0xff,11);str('NETSCAPE2.0');b.push(3,1,0,0,0);
+  fr.forEach((f,k)=>{b.push(0x21,0xf9,4,hasT?9:4);u16(Math.max(2,Math.round(ms[k]/10)));b.push(0,0);  // disposal 2 (to background = black) when transparent
+    b.push(0x2c);u16(0);u16(0);u16(w);u16(h);b.push(0,mc);
+    const d=lzw(f,mc);for(let i=0;i<d.length;i+=255){const n=Math.min(255,d.length-i);b.push(n);for(let j=0;j<n;j++)b.push(d[i+j])}
+    b.push(0);parts.push(Uint8Array.from(b));b=[]});
+  parts.push(Uint8Array.of(0x3b));return new Blob(parts,{type:'image/gif'})}
+// ---- fit to budget: colours 256 -> 16 first, then the size shrinks by 10 % per step; the first result under the budget wins ----
+async function fit(src,o,prog,stale){
+  if(!window.CompressionStream)throw new Error('this browser has no CompressionStream: use "Upload original" or a newer browser');
+  const gif=src.frames.length>1,max=gif?LIM.gif_dim:LIM.png_dim,budget=Math.min(o.bud,LIM.file_bytes),base=Math.min(1,max/Math.max(src.w,src.h));
+  const fr=gif?pickFrames(src.frames,LIM.gif_frames):[src.frames[0]];let best=null;
+  for(let sc=1;sc>=0.2;sc*=0.9){
+    const w=Math.max(8,Math.round(src.w*base*sc)),h=Math.max(8,Math.round(src.h*base*sc));let lastN=0;
+    const ims=fr.map(f=>{const im=render(f.b,w,h);return {d:im.data,t:matte(im,o,gif)}});
+    for(const nc of [256,128,64,32,16]){
+      if(stale())return null;prog(`Trying ${w} x ${h}, ${nc} colours…`);await tick();
+      const pal=quant(ims,nc,gif);if(pal.length===lastN)continue;lastN=pal.length;
+      const hasT=ims.some(m=>m.t),ix=ims.map(m=>mapIdx(m,w,h,pal,o.dith,gif));
+      const blob=gif?gifEnc(ix,w,h,pal,hasT,fr.map(f=>f.ms)):await pngEnc(ix[0],w,h,pal),r={blob,w,h,colors:pal.length,frames:ims.length,gif,ok:blob.size<=budget};
+      if(!best||blob.size<best.blob.size)best=r;
+      if(r.ok)return r}
+    if(w<=48||h<=48)break}
+  return best}
+// ---- panel ----
+const opts=()=>({white:$('bg_white').checked,thr:+$('bg_thr').value,black:$('bg_black').checked,dith:$('bg_dith').checked,bud:$('bg_bud').value*1024});
+const lbl=()=>{$('bg_thr_v').textContent=$('bg_thr').value;$('bg_bud_v').textContent=$('bg_bud').value;SL.forEach((_,i)=>$('ui_bg_dim'+i+'_v').textContent=$('ui_bg_dim'+i).value)};
+async function convert(i){const s=S[i];if(!s.src)return;const my=++s.tok,info=$('bg_info'+i),stale=()=>s.tok!==my;
+  $('bg_up'+i).disabled=true;
+  try{const r=await fit(s.src,opts(),t=>info.textContent=t,stale);if(!r||stale())return;s.res=r;
+    if(s.url)URL.revokeObjectURL(s.url);s.url=URL.createObjectURL(r.blob);$('bg_pv'+i).src=s.url;
+    const a=s.src;info.innerHTML=`Original: ${esc(s.file.name)}, ${kb(s.file.size)}, ${a.w} x ${a.h}${a.frames.length>1?', '+a.frames.length+' frames':''}.<br>Result: <b class="${r.ok?'ok':'warn'}">${r.gif?'GIF':'PNG'} ${kb(r.blob.size)}</b>, ${r.w} x ${r.h}, ${r.colors} colours${r.gif?', '+r.frames+' frames':''}.`
+      +(r.ok?'':' <span class="bad">Could not reach the budget: raise it or pick a smaller picture.</span>')
+      +(a.note?'<br>'+esc(a.note)+'.':'')
+      +(r.gif&&r.frames<a.frames.length?` Frames reduced ${a.frames.length} to ${r.frames}.`:'');
+    $('bg_up'+i).disabled=r.blob.size>LIM.file_bytes}
+  catch(e){info.innerHTML='<span class="bad">'+esc(e.message||e)+'</span>'}}
+async function upload(i,blob){const info=$('bg_info'+i);info.textContent='Uploading '+kb(blob.size)+'…';
+  try{const r=await fetch('/api/bg?slot='+i,{method:'POST',headers:{'X-Tracker':'1','Content-Type':'application/octet-stream'},body:blob});
+    let j={};try{j=await r.json()}catch(e){}
+    if(!r.ok||j.ok===false)throw new Error(j.err||'HTTP '+r.status);
+    toast('Picture stored');info.textContent='Stored on the board.'}
+  catch(e){info.innerHTML='<span class="bad">The board refused it: '+esc(e.message)+'</span>';toast('Rejected: '+e.message)}
+  loadBg()}
+SL.forEach((_,i)=>{
+  $('bg_file'+i).onchange=async e=>{const f=e.target.files[0];if(!f)return;const s=S[i];s.file=f;s.src=null;s.res=null;$('bg_info'+i).textContent='Reading…';
+    try{s.src=await decode(f)}catch(x){$('bg_info'+i).innerHTML='<span class="bad">This file cannot be read as a picture.</span>';return}
+    const gif=f.type==='image/gif',png=f.type==='image/png';  // "as is" only for what the board takes natively and what is within the limits
+    $('bg_raw'+i).disabled=!((gif||png)&&f.size<=LIM.file_bytes&&Math.max(s.src.w,s.src.h)<=(gif?LIM.gif_dim:LIM.png_dim));
+    convert(i)};
+  $('bg_up'+i).onclick=()=>S[i].res&&upload(i,S[i].res.blob);
+  $('bg_raw'+i).onclick=()=>S[i].file&&upload(i,S[i].file);
+  $('bg_del'+i).onclick=async()=>{try{await api('/api/bg?slot='+i,{method:'DELETE',headers:{'X-Tracker':'1'}});toast('Picture deleted')}catch(e){toast('Delete failed')}loadBg()};
+  $('ui_bg_dim'+i).addEventListener('input',lbl)});
+let cvT;['bg_white','bg_thr','bg_black','bg_dith','bg_bud'].forEach(id=>$(id).addEventListener('input',()=>{lbl();clearTimeout(cvT);cvT=setTimeout(()=>SL.forEach((_,i)=>convert(i)),500)}));
+let loaded=false;  // never send the default (empty) controls before the board's values were shown
+window.bgUi=()=>{if(!loaded)return {};const b={bg_on:0};SL.forEach((_,i)=>{if($('ui_bg_on'+i).checked)b.bg_on|=1<<i;b['bg_dim'+i]=+$('ui_bg_dim'+i).value});return b};
+window.loadBg=async function(){
+  try{const [g,u]=await Promise.all([api('/api/bg'),api('/api/ui')]);LIM=g.limits;loaded=true;
+    $('bg_quota').textContent=`Pictures use ${kb(g.quota.used)} of ${kb(g.quota.total)} (${kb(g.quota.free)} can still be added; the map cache shares the same flash).`;
+    g.slots.forEach(s=>{const i=s.slot;
+      $('bg_st'+i).innerHTML=s.present?`On the board: <b class="${s.ok?'ok':'bad'}">${s.kind.toUpperCase()} ${s.w} x ${s.h}${s.frames>1?', '+s.frames+' frames':''}, ${kb(s.bytes)}</b>${s.ok?'':' &mdash; '+esc(s.err)}`:'No picture on the board.';
+      $('ui_bg_on'+i).checked=!!((u.bg_on>>i)&1);$('ui_bg_dim'+i).value=u['bg_dim'+i]});lbl()}
+  catch(e){}};
+lbl();if(curTab==='disp')loadBg();
+})();
 </script>
 <script>
 // Bitmap accent text: 5x7 glyphs (35 cells, row by row) drawn on a canvas and used as a CSS mask, so it takes the element's colour.

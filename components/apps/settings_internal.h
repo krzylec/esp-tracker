@@ -18,7 +18,7 @@
 
 typedef enum {
     P_MAIN, P_DISPLAY, P_CLOCK, P_WIFI, P_SCAN, P_PASS, P_NET, P_CONNECT, P_FLIGHTS, P_MAPDL, P_LOCATION, P_SYSTEM, P_CONFIRM, P_FIT, P_MAPLOOK,
-    P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_COUNT
+    P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_COUNT
 } page_t;
 
 /** Which radar look a P_RADAR / P_MAPLOOK page edits; passed as the NAV() context and flipped by the "Editing" row. */
@@ -34,10 +34,12 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_NIGHT_HOME, SW_NIGHT_SAVCLK, SW_NIGHT_RTEXT, SW_PCLEAN, SW_NIGHT_SIM, SW_FEED_STRICT,
     SW_GPS_SIM, SW_CLOCK_TAP,
     A_CAL_WIPE, SW_CAL_ENABLE, SW_CAL_WAKE, SL_CAL_LEAD, SL_CAL_REFRESH,
-    A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS,
+    A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW,
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit
+    SW_BG0, SW_BG_LAST = SW_BG0 + BG_SLOTS - 1,                // background picture on / off, one per BG_SLOT_*
+    SL_BG0, SL_BG_LAST = SL_BG0 + BG_SLOTS - 1,                // background picture dim
 };
 #define NAV_BASE 100000
 #define NAV(p, ctx) (NAV_BASE + (p) + ((ctx) << 8))

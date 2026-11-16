@@ -207,6 +207,31 @@ void flights_cfg_get(flight_cfg_t *out);
 esp_err_t flights_cfg_set(const flight_cfg_t *in);
 void flights_cfg_defaults(flight_cfg_t *out);
 
+/** flight_route_t.state */
+enum { FLIGHT_ROUTE_NONE = 0, FLIGHT_ROUTE_LOADING, FLIGHT_ROUTE_OK, FLIGHT_ROUTE_FAILED };
+
+/** Origin and destination of a flight (adsb.lol route API; the ADS-B feeds carry none). Codes are IATA, or ICAO when the airport has
+ *  no IATA code; names are the city (or the airport name), plain ASCII, possibly shortened. */
+typedef struct {
+    char from_code[5], to_code[5];
+    char from_name[24], to_name[24];
+    uint8_t state;  // FLIGHT_ROUTE_*; the other fields are valid only when OK
+} flight_route_t;
+
+/** Route of the flight with this callsign. Never blocks: returns the cached result (true only for state OK) and, when the callsign is
+ *  unknown, starts a lookup in the flights task (one request at a time, the latest callsign asked for goes first); ask again later.
+ *  Failures are remembered for a while before the next attempt. Callsign: [A-Za-z0-9], at most 8 characters, else FAILED at once. */
+bool flights_route_get(const char *callsign, flight_route_t *out);
+
+/** Route lookup counters since boot (skipped lookups, e.g. no Wi-Fi, are not counted). */
+typedef struct {
+    uint32_t lookups, ok, unknown, error;
+    int last_status;       // HTTP status of the last lookup, 0 = no reply (connect / TLS error)
+    uint32_t last_ms;      // duration of the last lookup
+} flights_route_stats_t;
+
+void flights_route_stats(flights_route_stats_t *out);
+
 /** AC_CAT_* from the ADS-B emitter category (e.g. "A3"), the ICAO type code and the aircraft flags (FLIGHT_F_*). */
 uint8_t flights_classify(const char *cat, const char *type, uint8_t flags);
 

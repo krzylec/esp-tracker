@@ -9,6 +9,7 @@
 #include "timesync.h"
 #include "calfeed.h"
 #include "maptiles.h"
+#include "bg_image.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
@@ -20,7 +21,7 @@
 
 static const char *CLK_SIZE[] = {"Off", "Small", "Medium", "Large"};
 static const char *const CLOCK_POS[CLOCK_POS_COUNT] = {"Top", "Center", "Bottom"};
-static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)"};
+static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)", "Pet"};
 static const char *ROT_NAME[] = {"0 deg", "90 deg", "180 deg", "270 deg", "Auto"};
 static const char *ALT_NAME[] = {"feet", "FL / ft", "meters"};
 static const char *SPD_NAME[] = {"knots", "km/h", "mph"};
@@ -191,10 +192,34 @@ static void build_display(void)
         row_text("Cleaning starts", b, A_PCLEAN_H);
         row_slider("Cleaning length", SL_PCLEAN_MIN, PCLEAN_MIN_MIN, PCLEAN_MIN_MAX, u.pclean_min);
     }
+    row_text("Clean screen now", ">", NAV(P_PCLEAN_CONFIRM, 0));
     row_text("Rotation", ROT_NAME[s.rotation > 4 ? 0 : s.rotation], A_ROT);
     if (s.rotation == 4) row_info("Auto rotation is calibrated in the web panel (Display tab)", UI_COL_MUTED);
     row_slider("Speaker volume", SL_VOLUME, 0, 100, u.volume);
     row_text("Screen fit", ">", NAV(P_FIT, 0));
+    row_text("Backgrounds", ">", NAV(P_BG, 0));
+}
+
+// Background pictures: on / off and dim per slot, and what is stored. The files are uploaded from the web panel (Display tab).
+static const char *const BG_SLOT_NAME[BG_SLOTS] = {"Radar", "Radar screensaver", "Home", "Home / clock saver"};
+
+static void build_bg(void)
+{
+    char b[96];
+    const ui_cfg_t u = set_cu();
+    row_back();
+    for (int i = 0; i < BG_SLOTS; i++) {
+        bg_info_t bi;
+        bg_image_info(i, &bi);
+        if (!bi.present) snprintf(b, sizeof(b), "No picture: upload it in the web panel");
+        else if (!bi.ok) snprintf(b, sizeof(b), "%.80s", bi.err);
+        else if (bi.frames > 1) snprintf(b, sizeof(b), "GIF %ux%u, %u frames, %u KB", bi.w, bi.h, bi.frames, (unsigned)((bi.bytes + 512) / 1024));
+        else snprintf(b, sizeof(b), "%s %ux%u, %u KB", bi.kind[0] == 'g' ? "GIF" : "PNG", bi.w, bi.h, (unsigned)((bi.bytes + 512) / 1024));
+        row_heading(BG_SLOT_NAME[i]);
+        row_info(b, bi.present && !bi.ok ? UI_COL_AMBER : UI_COL_MUTED);
+        row_switch("Show", SW_BG0 + i, (u.bg_on >> i) & 1);
+        row_slider("Dim", SL_BG0 + i, 0, 100, u.bg_dim[i]);
+    }
 }
 
 // When the screensaver starts, what it shows and how bright. Backlight dims the whole panel; what the radar draws in it
@@ -419,6 +444,13 @@ static void build_cal_confirm(void)
     row_text("Cancel", "", A_BACK);
 }
 
+static void build_pclean_confirm(void)
+{
+    row_info("Starts a colour cycle of about 1 minute. Touch the screen to stop it.", UI_COL_TEXT);
+    row_text("Start", "", A_PCLEAN_NOW);
+    row_text("Back", "", A_BACK);
+}
+
 typedef struct {
     const char *title;
     void (*build)(void);
@@ -431,6 +463,7 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_MAPDL] = {"Map", build_mapdl},          [P_LOCATION] = {"Location", build_location},   [P_SYSTEM] = {"Info", build_system},
     [P_CONFIRM] = {"Restart", build_confirm},  [P_FIT] = {"Screen fit", build_fit},           [P_MAPLOOK] = {"Map look", build_maplook},
     [P_SAVER] = {"Screensaver", build_saver},  [P_CALENDAR] = {"Calendar", build_calendar},   [P_CAL_CONFIRM] = {"Delete", build_cal_confirm},
+    [P_PCLEAN_CONFIRM] = {"Clean screen", build_pclean_confirm}, [P_BG] = {"Backgrounds", build_bg},
     [P_GPS] = {"GPS", build_gps},              [P_RADAR] = {"Radar look", build_radar},
 };
 

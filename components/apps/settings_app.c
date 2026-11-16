@@ -5,8 +5,10 @@
 #include <string.h>
 #include "settings_internal.h"
 #include "alarm.h"
+#include "bg_image.h"
 #include "calfeed.h"
 #include "gps.h"
+#include "launcher.h"
 #include "maptiles.h"
 #include "sound.h"
 #include "esp_system.h"
@@ -111,6 +113,7 @@ static void slider_commit(int id, int v)
         if (g_set.ctx == LOOK_SAVER) { ui_cfg_t u = set_cu(); u.saver_detail = pct; put_u(&u); }
         else { flight_cfg_t f = set_cf(); f.radar_detail = pct; put_f(&f); }
     }
+    else if (id >= SL_BG0 && id <= SL_BG_LAST) { ui_cfg_t u = set_cu(); u.bg_dim[id - SL_BG0] = (uint8_t)v; put_u(&u); bg_image_changed(false); }
     else if (id == SL_VOLUME) { ui_cfg_t u = set_cu(); u.volume = v; put_u(&u); }
     else if (id == SL_NIGHT_BRIGHT) { ui_cfg_t u = set_cu(); u.night_bright = v; put_u(&u); launcher_refresh_brightness(); }
     else if (id == SL_PCLEAN_MIN) { ui_cfg_t u = set_cu(); u.pclean_min = v; put_u(&u); }
@@ -170,6 +173,14 @@ void set_switch_cb(lv_event_t *e)
     if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the layer rows
     if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
     if (id == SW_SAVCITY) { flight_cfg_t f = set_cf(); f.saver_cities = on; put_f(&f); return; }
+    if (id >= SW_BG0 && id <= SW_BG_LAST) {  // background picture of one slot
+        ui_cfg_t u = set_cu();
+        const uint8_t bit = (uint8_t)(1u << (id - SW_BG0));
+        u.bg_on = on ? (u.bg_on | bit) : (u.bg_on & ~bit);
+        put_u(&u);
+        bg_image_changed(false);
+        return;
+    }
     const bool saver_look = g_set.ctx == LOOK_SAVER;
     if (id >= SW_ITEM0 && id <= SW_ITEM_LAST) {  // radar parts of the look being edited
         const uint8_t bit = (uint8_t)(1u << (id - SW_ITEM0));
@@ -226,7 +237,7 @@ static bool act_device(int id)
     case A_SAVER_T: s.saver_s = next_saver(s.saver_s); put_s(&s); return true;
     case A_ROT: s.rotation = (s.rotation + 1) % 5; put_s(&s); return true;
     case A_LOCSRC: s.loc_source = s.loc_source == LOC_GPS ? LOC_MANUAL : LOC_GPS; put_s(&s); flights_refresh_now(); return true;
-    case A_SAVER_MODE: u.saver_mode = (u.saver_mode + 1) % 3; put_u(&u); return true;
+    case A_SAVER_MODE: u.saver_mode = (u.saver_mode + 1) % (SAVER_MODE_PET + 1); put_u(&u); return true;
     case A_SAVER_CLK: u.saver_clock_size = (u.saver_clock_size + 1) % 4; put_u(&u); return true;
     case A_NIGHT_START: u.night_start_h = (u.night_start_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
     case A_NIGHT_END: u.night_end_h = (u.night_end_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
@@ -300,6 +311,10 @@ void set_do_action(int id)
     case A_MAPDL: { int total = 0; maptiles_prefetch_here(&total); set_push(P_MAPDL); return; }
     case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); return;
     case A_SOUND: sound_play_womp(); return;
+    case A_PCLEAN_NOW:
+        (void)launcher_pixel_clean_now();  // refused only over the Wi-Fi setup screen, which Settings never is
+        set_pop();  // the overlay starts on the next idle tick; back to the Display page meanwhile
+        return;
     case A_CAL_WIPE: calfeed_wipe(); set_pop(); return;  // back to the Calendar page, rebuilt with the cleared state
     default: break;
     }

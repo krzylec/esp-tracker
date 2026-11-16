@@ -10,6 +10,7 @@
 // OpenStreetMap tile usage policy (https://operations.osmfoundation.org/policies/tiles/): identify the app with a User-Agent,
 // cache tiles, keep concurrency low and never bulk download. This module fetches one tile at a time, only for the visible
 // area or the small one-time prefetch of the user's own location, and never downloads a stored tile again.
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -275,9 +276,29 @@ static void write_sig(char c)
     s_cache_sig = c;
 }
 
+// Deletes every file of the partition except the background pictures (bg*, owned by the launcher's bg_store): the partition is
+// shared, and a tile source change must not wipe the user's pictures. A pass can skip entries when files vanish under the
+// directory cursor, so it repeats until a pass removes nothing.
+static void wipe_tiles(void)
+{
+    for (int pass = 0; pass < 8; pass++) {
+        DIR *d = opendir("/tiles");
+        if (!d) return;
+        int removed = 0;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            char path[64];
+            if (!strncmp(e->d_name, "bg", 2) || snprintf(path, sizeof(path), "/tiles/%s", e->d_name) >= (int)sizeof(path)) continue;
+            if (remove(path) == 0) removed++;
+        }
+        closedir(d);
+        if (!removed) return;
+    }
+}
+
 static void format_cache(void)
 {
-    esp_spiffs_format("storage");
+    wipe_tiles();
     FILE *m = fopen(FORMAT_MARKER, "wb");
     if (m) fclose(m);
     write_sig(cur_sig());
@@ -483,7 +504,7 @@ static void apply_cfg(void)
 
 esp_err_t maptiles_start(void)
 {
-    esp_vfs_spiffs_conf_t conf = {.base_path = "/tiles", .partition_label = "storage", .max_files = 4,
+    esp_vfs_spiffs_conf_t conf = {.base_path = "/tiles", .partition_label = "storage", .max_files = 6,  // tiles + the background pictures (bg_store)
                                   .format_if_mount_failed = true};
     esp_err_t err = esp_vfs_spiffs_register(&conf);
     if (err != ESP_OK) {
