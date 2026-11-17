@@ -194,6 +194,15 @@ const char *flights_source_name(int src);
 int flights_source_in_use(void);
 /** Number of aircraft feed requests started since boot (to see that nothing is requested during the night simulation). */
 uint32_t flights_request_count(void);
+/** Feed failure history since boot (times are uptime seconds, 0 = never). */
+typedef struct {
+    uint32_t fails;          // failed fetches (also "No Wi-Fi" cycles)
+    uint32_t last_fail_s;
+    uint32_t last_ok_s;
+    char last_reason[48];    // the status text of the last failure
+    char last_source[16];    // the feed that failed
+} flights_fail_stats_t;
+void flights_fail_stats(flights_fail_stats_t *out);
 /** Requests an immediate refresh (e.g. after a settings change). */
 void flights_refresh_now(void);
 /** Radius the radar currently shows, 0 when it is closed. Above 250 nm (the reach of the feeds) the whole view is sampled

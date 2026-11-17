@@ -1,0 +1,90 @@
+// Boot hang guard: the display start has been seen to hang (white screen, no Wi-Fi, nothing on serial) after a reset. The cause is
+// not known yet, so this both recovers (restart) and records where the LVGL task was blocked.
+#include "bootguard.h"
+#include <stdio.h>
+#include <string.h>
+#include "esp_attr.h"
+#include "esp_log.h"
+#include "esp_system.h"
+#include "esp_private/freertos_debug.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+static const char *TAG = "bootguard";
+
+#define GUARD_TIMEOUT_MS 15000   // a normal boot reaches the UI in about 3 s
+#define GUARD_MAX_STREAK 5       // then stop restarting: a persistent fault would only loop (the log stays readable)
+#define GUARD_MAGIC 0xB007600Du
+#define GUARD_STACK 3072         // internal RAM: the task has to run while the system is in a bad state
+#define GUARD_PRIO 5
+#define STACK_SCAN_MAX_WORDS 1024
+#define CODE_LO 0x42000000u      // flash-mapped code (masked: Xtensa return addresses carry the window size in the top bits)
+#define CODE_HI 0x44000000u
+
+static RTC_NOINIT_ATTR struct { uint32_t magic; bootguard_info_t info; } s_rtc;
+static volatile bool s_ui_up;
+
+// Tasks whose stacks are scanned; "lvgl" is the one that has been seen holding the display lock.
+static const char *const WATCHED[] = {"lvgl", "main", "touch"};
+
+static void scan_stack(const char *name, bootguard_info_t *rec)
+{
+    TaskHandle_t t = xTaskGetHandle(name);
+    if (!t) { ESP_LOGW(TAG, "task '%s' does not exist", name); return; }
+    TaskSnapshot_t snap;
+    if (vTaskGetSnapshot(t, &snap) != pdTRUE || snap.pxTopOfStack >= snap.pxEndOfStack) return;
+    // a blocked task is not running, so reading its saved stack without locks is safe enough for a diagnostic
+    uint32_t words = (uint32_t)(snap.pxEndOfStack - snap.pxTopOfStack);
+    if (words > STACK_SCAN_MAX_WORDS) words = STACK_SCAN_MAX_WORDS;
+    char line[16 * 11 + 1];
+    size_t n = 0;
+    uint8_t hits = 0;
+    for (uint32_t i = 0; i < words && hits < BOOTGUARD_BT_MAX; i++) {
+        const uint32_t v = (((const uint32_t *)snap.pxTopOfStack)[i] & 0x3fffffffu) | 0x40000000u;
+        if (v < CODE_LO || v >= CODE_HI) continue;
+        if (rec && rec->bt_count < BOOTGUARD_BT_MAX) rec->bt[rec->bt_count++] = v;
+        n += (size_t)snprintf(line + n, sizeof(line) - n, "0x%08x ", (unsigned)v);
+        hits++;
+    }
+    ESP_LOGE(TAG, "task '%s' state %d, code addresses on its stack: %s", name, (int)eTaskGetState(t), n ? line : "(none)");
+    if (rec) rec->lvgl_state = (uint8_t)eTaskGetState(t);
+}
+
+static void guard_task(void *arg)
+{
+    vTaskDelay(pdMS_TO_TICKS(GUARD_TIMEOUT_MS));
+    if (!s_ui_up) {
+        s_rtc.info.total++;
+        s_rtc.info.streak++;
+        s_rtc.info.last_hang_uptime_ms = GUARD_TIMEOUT_MS;
+        s_rtc.info.bt_count = 0;
+        ESP_LOGE(TAG, "boot hang: the UI is not up after %d ms (hang %u since power-up, %u in a row)", GUARD_TIMEOUT_MS,
+                 (unsigned)s_rtc.info.total, (unsigned)s_rtc.info.streak);
+        for (size_t i = 0; i < sizeof(WATCHED) / sizeof(WATCHED[0]); i++) scan_stack(WATCHED[i], i == 0 ? &s_rtc.info : NULL);
+        if (s_rtc.info.streak <= GUARD_MAX_STREAK) {
+            ESP_LOGE(TAG, "restarting");
+            esp_restart();
+        }
+        ESP_LOGE(TAG, "giving up after %d restarts", GUARD_MAX_STREAK);
+    }
+    vTaskDelete(NULL);
+}
+
+void bootguard_start(void)
+{
+    // RTC memory is random after a power loss: only trust it after a software restart with the magic present
+    if (s_rtc.magic != GUARD_MAGIC || esp_reset_reason() != ESP_RST_SW) {
+        memset(&s_rtc, 0, sizeof(s_rtc));
+        s_rtc.magic = GUARD_MAGIC;
+    }
+    if (xTaskCreate(guard_task, "bootguard", GUARD_STACK, NULL, GUARD_PRIO, NULL) != pdPASS)
+        ESP_LOGE(TAG, "guard task not started: a boot hang will not be detected");
+}
+
+void bootguard_ui_up(void)
+{
+    s_ui_up = true;
+    s_rtc.info.streak = 0;
+}
+
+void bootguard_get_info(bootguard_info_t *out) { *out = s_rtc.info; }

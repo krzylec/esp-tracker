@@ -219,9 +219,29 @@ static volatile uint32_t s_requests;
 
 uint32_t flights_request_count(void) { return s_requests; }
 
+// One W line per new failure reason and one I line when the feed recovers (not one per request: a dead feed retries every cycle).
+static void log_outcome(uint8_t src, int n, uint32_t ms)
+{
+    static char logged[48];
+    static uint32_t streak;
+    if (n >= 0) {
+        if (streak) ESP_LOGI(TAG, "feed %s recovered after %u failed requests", FEEDS[src].name, (unsigned)streak);
+        streak = 0;
+        logged[0] = 0;
+        return;
+    }
+    streak++;
+    flights_fail_stats_t fs;
+    flights_fail_stats(&fs);
+    if (!strcmp(logged, fs.last_reason)) return;
+    strlcpy(logged, fs.last_reason, sizeof(logged));
+    ESP_LOGW(TAG, "feed %s failed: %s (after %u ms, %u in a row)", FEEDS[src].name, fs.last_reason, (unsigned)ms, (unsigned)streak);
+}
+
 int flights_fetch(double plat, double plon, int fetch_nm, double clat, double clon, int view_nm, const flight_cfg_t *c,
                   aircraft_t *out, int max)
 {
+    const int64_t t0_us = esp_timer_get_time();
     s_requests++;
     const uint8_t src = pick_source(c);
     s_in_use = src;
@@ -245,6 +265,7 @@ int flights_fetch(double plat, double plon, int fetch_nm, double clat, double cl
     }
     esp_http_client_close(cl);
     esp_http_client_cleanup(cl);
+    log_outcome(src, n, (uint32_t)((esp_timer_get_time() - t0_us) / 1000));
     note_result(c, src, n >= 0);
     return n;
 }

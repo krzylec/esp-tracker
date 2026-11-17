@@ -11,6 +11,7 @@
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"  // display lock and the panel window offset (debug aid /api/gap)
 #include "power.h"
+#include "bootguard.h"
 #include "orient.h"
 #include "launcher.h"
 #include "bg_image.h"
@@ -458,6 +459,15 @@ static esp_err_t flights_get_h(httpd_req_t *req)
     cJSON_AddBoolToObject(o, "sim", f.sim);
     cJSON_AddNumberToObject(o, "sim_age_s", f.sim_age_s);
     cJSON_AddNumberToObject(o, "requests", flights_request_count());  // aircraft feed requests since boot
+    {   // why "No data" appeared: the status text is overwritten by the next good fetch
+        flights_fail_stats_t fs;
+        flights_fail_stats(&fs);
+        cJSON_AddNumberToObject(o, "fails", fs.fails);
+        cJSON_AddNumberToObject(o, "last_fail_s", fs.last_fail_s);
+        cJSON_AddNumberToObject(o, "last_ok_s", fs.last_ok_s);
+        cJSON_AddStringToObject(o, "last_fail_reason", fs.last_reason);
+        cJSON_AddStringToObject(o, "last_fail_source", fs.last_source);
+    }
     {   // route lookups (origin / destination on the aircraft card): outcome counters to diagnose a missing route
         flights_route_stats_t rs;
         flights_route_stats(&rs);
@@ -1638,6 +1648,20 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
+    {   // boot hang guard: where the LVGL task was blocked when a boot hung and was restarted (addr2line on the ELF of this build)
+        bootguard_info_t bi;
+        bootguard_get_info(&bi);
+        cJSON *bo = cJSON_AddObjectToObject(o, "boot_guard");
+        cJSON_AddNumberToObject(bo, "hangs", bi.total);
+        cJSON_AddNumberToObject(bo, "streak", bi.streak);
+        cJSON_AddNumberToObject(bo, "lvgl_state", bi.lvgl_state);
+        cJSON *bt = cJSON_AddArrayToObject(bo, "lvgl_stack_code");
+        for (uint8_t i = 0; i < bi.bt_count && i < BOOTGUARD_BT_MAX; i++) {
+            char a[12];
+            snprintf(a, sizeof(a), "0x%08x", (unsigned)bi.bt[i]);
+            cJSON_AddItemToArray(bt, cJSON_CreateString(a));
+        }
+    }
     {   // pet_state_diag() writes a `"pet":{...}` fragment; wrap it so cJSON parses it into the object
         char frag[512], wrapped[516];  // the bg_rt block pushed the pet fragment past 256 B
         if (pet_state_diag(frag, sizeof(frag)) > 0 && snprintf(wrapped, sizeof(wrapped), "{%s}", frag) < (int)sizeof(wrapped)) {

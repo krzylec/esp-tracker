@@ -43,6 +43,11 @@ static void *psram_malloc(size_t n)
     return p ? p : malloc(n);
 }
 
+// Failure history: the snapshot status is overwritten by the next good fetch, so "No data" episodes would leave no trace.
+static flights_fail_stats_t s_fail;
+
+static uint32_t uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
 void flights_set_status(bool ok, const char *fmt, ...)
 {
     va_list ap;
@@ -50,8 +55,23 @@ void flights_set_status(bool ok, const char *fmt, ...)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_snap->ok = ok;
     vsnprintf(s_snap->status, sizeof(s_snap->status), fmt, ap);
+    if (ok) {
+        s_fail.last_ok_s = uptime_s();
+    } else {
+        s_fail.fails++;
+        s_fail.last_fail_s = uptime_s();
+        strlcpy(s_fail.last_reason, s_snap->status, sizeof(s_fail.last_reason));
+        strlcpy(s_fail.last_source, flights_source_name(flights_source_in_use()), sizeof(s_fail.last_source));
+    }
     xSemaphoreGive(s_mx);
     va_end(ap);
+}
+
+void flights_fail_stats(flights_fail_stats_t *out)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = s_fail;
+    xSemaphoreGive(s_mx);
 }
 
 // ---------- configuration ----------

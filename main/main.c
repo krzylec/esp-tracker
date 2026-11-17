@@ -20,6 +20,7 @@
 #include "pcmon.h"
 #include "apps.h"
 #include "esp_ota_ops.h"
+#include "bootguard.h"
 #include "esp_timer.h"
 
 static const char *TAG = "tracker";
@@ -38,6 +39,7 @@ static void mark_valid_cb(void *arg)
 
 void app_main(void)
 {
+    bootguard_start();  // before anything that can hang: a stuck display start is recovered by a restart
     ESP_ERROR_CHECK(settings_init());
     settings_t s;
     settings_get(&s);
@@ -49,6 +51,7 @@ void app_main(void)
 
     apps_register_all();
     launcher_start();
+    bootguard_ui_up();
     ESP_LOGI(TAG, "ui ok");
 
     imu_start();  // optional: the game reports "No IMU" if the sensor is missing
