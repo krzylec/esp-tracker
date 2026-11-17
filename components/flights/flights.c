@@ -207,7 +207,7 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->map_kind > MAPK_VECTOR) c->map_kind = MAPK_STREETS;
     c->map_saver = !!c->map_saver;
     c->saver_airports = !!c->saver_airports;
-    if (c->map_style > MAPSTYLE_OSM) c->map_style = MAPSTYLE_ESRI_DARK;
+    if (c->map_style >= MAPSTYLE_COUNT) c->map_style = MAPSTYLE_ESRI_DARK;
     if (c->map_bright < 40 || c->map_bright > 250) c->map_bright = 150;  // also catches the 0 of older blobs
     c->saver_cities = !!c->saver_cities;
     c->wx_mode = !!c->wx_mode;
@@ -839,6 +839,17 @@ void flights_set_paused(bool paused)
 {
     s_paused = paused;
     if (!paused) flights_refresh_now();
+}
+
+static volatile flights_zoom_diag_t s_zoom_diag;  // plain ints written by one task and read by another: a torn read only shows a stale diagnostic
+
+void flights_zoom_diag_set(const flights_zoom_diag_t *d) { s_zoom_diag.view_nm = d->view_nm; s_zoom_diag.auto_active = d->auto_active; s_zoom_diag.auto_steps = d->auto_steps; }
+
+void flights_zoom_diag_get(flights_zoom_diag_t *out)
+{
+    out->view_nm = s_zoom_diag.view_nm;
+    out->auto_active = s_zoom_diag.auto_active;
+    out->auto_steps = s_zoom_diag.auto_steps;
 }
 
 void flights_set_view_nm(int nm)

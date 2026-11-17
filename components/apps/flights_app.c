@@ -43,34 +43,6 @@ static char s_sel[8];  // hex of the selected aircraft or ""
 static uint32_t s_status_col;  // text color last set on the status label (0 = not set yet)
 static bool s_show_list;
 
-// ---------- colors ----------
-static uint32_t alt_color(const aircraft_t *a)
-{
-    if (a->on_ground) return 0x808890;
-    if (a->alt_ft < 0) return 0xb0b8c0;
-    if (a->alt_ft < 5000) return 0x3ddc84;
-    if (a->alt_ft < 15000) return 0xc6e03a;
-    if (a->alt_ft < 25000) return 0xffc247;
-    if (a->alt_ft < 35000) return 0xff8a3d;
-    return 0x4dd0ff;
-}
-
-static uint32_t speed_color(const aircraft_t *a)
-{
-    if (a->gs_kn < 150) return 0x4da3ff;
-    if (a->gs_kn < 300) return 0x3ddc84;
-    if (a->gs_kn < 420) return 0xffc247;
-    return 0xff7a45;
-}
-
-static uint32_t aircraft_color(const aircraft_t *a)
-{
-    if (a->flags & FLIGHT_F_EMERGENCY) return 0xff4d4d;
-    if (s_cfg.color_mode == COLOR_SPEED) return speed_color(a);
-    if (s_cfg.color_mode == COLOR_SINGLE) return 0x3ddc84;
-    return alt_color(a);
-}
-
 // ---------- helpers ----------
 static int view_nm(void) { const int z = zoom_view_nm(); return z > 0 ? z : (s_f.radius_nm > 0 ? s_f.radius_nm : 25); }
 
@@ -156,6 +128,9 @@ static bool sweep_on(void) { return shows(RADAR_I_SWEEP); }
 static int face_pct(void) { return s_in_saver ? s_sv_detail : s_cfg.radar_detail; }  // brightness of the static radar face
 // look values (rings, theme, labels, ...) of the side that is on screen: the awake radar's or the screensaver's own
 static radar_look_t look(void) { return flights_look(&s_cfg, s_in_saver); }
+
+// the radar theme colors the traffic: altitude and speed blend smoothly over the theme's palette
+static uint32_t aircraft_color(const aircraft_t *a) { return flights_aircraft_color(vm_theme_get(*look().theme), s_cfg.color_mode, a); }
 static bool s_map_complete = true;     // all tiles of the last map paint were available
 static uint32_t s_map_try_ms;
 // weather overlay (RainViewer): painted over the map, under the rings. With the loop on, the map layer (basemap + vectors) is cached in
@@ -858,11 +833,11 @@ void flights_render_radar(void)
 {
     if (!s_cbuf || !s_radar || !s_bg || !s_pix || !s_dyn) return;
     int64_t t_start = esp_timer_get_time();
-    int radius = view_nm();
+    const int view = view_nm();  // target radius: the static layer (map, rings) is built for it once the easing has arrived
     uint32_t now0 = lv_tick_get();
     const radar_look_t lk = look();
     uint64_t key = (uint64_t)*lk.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
-    key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && radius > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
+    key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && view > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
     key = key * 1000003u + (uint64_t)(*lk.theme | (*lk.line_bright << 8) | (*lk.line_width << 16)) + ((uint64_t)*lk.map_layers << 24);  // look of map + radar face
     key = key * 1000003u + items_now() + (s_in_saver ? 0x100u : 0) + ((uint64_t)face_pct() << 9);  // radar parts + brightness of the face
     int mv = map_view();
@@ -888,11 +863,11 @@ void flights_render_radar(void)
     }
     const uint64_t wkey = wx ? 1u + ((uint64_t)s_cfg.wx_opacity << 8) + ((uint64_t)weather_frame_time(s_wx_idx) << 16) : 0;
     const uint32_t wgen = wx ? weather_generation() : 0;
-    if (radius != s_seen_radius) { s_seen_radius = radius; s_seen_radius_ms = now0; }
+    if (view != s_seen_radius) { s_seen_radius = view; s_seen_radius_ms = now0; }
     // Rebuilding the static layer (map, rings, labels) is expensive: kind / center / saver changes rebuild at once, a zoom change
     // only after the radius was stable for 150 ms (dragging the arc), and arriving map tiles at most once per second.
     bool rebuild = key != s_static_key;
-    if (!rebuild && radius != s_static_radius && now0 - s_seen_radius_ms >= 150) rebuild = true;
+    if (!rebuild && view != s_static_radius && !zoom_animating() && now0 - s_seen_radius_ms >= 150) rebuild = true;
     if (!rebuild && (mv & MV_TILES)) {
         if (gen != s_static_gen && now0 - s_static_ms >= 1000) rebuild = true;
         else if (!s_map_complete && now0 - s_map_try_ms > 8000) rebuild = true;  // retry missing tiles now and then
@@ -910,8 +885,7 @@ void flights_render_radar(void)
         s_static_gen = gen;
         s_static_wgen = wgen;
         s_static_key = key;
-        s_static_radius = radius;
-        s_static_gen = gen;
+        s_static_radius = view;
         s_static_ms = now0;
         s_full = true;
         s_prev_n = 0;
@@ -934,7 +908,9 @@ void flights_render_radar(void)
     }
 
     int cx = CANVAS_SIZE / 2, cy = CANVAS_SIZE / 2;
-    float scale = (float)R_PX / radius;
+    const float radius_f = zoom_view_nm_f();  // the animated radius: aircraft glide while the static layer waits for the end
+    const int radius = (int)(radius_f + 0.5f);
+    float scale = (float)R_PX / radius_f;
     bool blink = (now / 400) % 2 == 0;
     rect_t *cur = s_cur_rects;
     int cur_n = 0;
@@ -1372,6 +1348,7 @@ void flights_view_refresh(lv_timer_t *t)
     maptiles_set_url(s_cfg.map_url);
     maptiles_set_style(s_cfg.map_style);
     maptiles_set_brightness(s_cfg.map_bright);
+    if (t) zoom_on_cfg(&s_cfg, &s_f, s_show_list || s_sel[0]);  // timer tick only: the zoom code itself calls this function with NULL
     char b[96] = "";
     uint32_t sc = 0;
     if (s_f.alert) {

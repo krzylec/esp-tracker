@@ -90,7 +90,7 @@ static void slider_text(int id, int v, char *b, size_t n)
     switch (id) {
     case SL_SWEEP_S: case SL_REFRESH: snprintf(b, n, "%d s", v); break;
     case SL_RADIUS: snprintf(b, n, "%d nm", v); break;
-    case SL_MAXAC: case SL_DEMOCNT: snprintf(b, n, "%d", v); break;
+    case SL_MAXAC: case SL_DEMOCNT: case SL_AUTO_COUNT: snprintf(b, n, "%d", v); break;
     case SL_PCLEAN_MIN: case SL_CAL_LEAD: case SL_CAL_REFRESH: snprintf(b, n, "%d min", v); break;
     case SL_FIT: snprintf(b, n, "%d px", v); break;
     case SL_FITX: case SL_FITY: snprintf(b, n, "%+d px", v - FIT_SHIFT_MID); break;
@@ -131,6 +131,7 @@ static void slider_commit(int id, int v)
     else if (id == SL_RADIUS) { settings_t s = set_cs(); s.radius_nm = v; put_s(&s); }
     else if (id == SL_REFRESH) { settings_t s = set_cs(); s.refresh_s = v; put_s(&s); }
     else if (id == SL_MAXAC) { flight_cfg_t f = set_cf(); f.max_aircraft = v; put_f(&f); }
+    else if (id == SL_AUTO_COUNT) { flight_cfg_t f = set_cf(); f.auto_zoom_count = (uint8_t)v; put_f(&f); }
     else if (id == SL_DEMOCNT) { flight_cfg_t f = set_cf(); f.demo_count = v; put_f(&f); }
     else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); f.wx_opacity = v; put_f(&f); }
     else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); f.map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
@@ -170,6 +171,7 @@ void set_switch_cb(lv_event_t *e)
         calfeed_set(&c);
         return;
     }
+    if (id == SW_AUTO_ZOOM) { flight_cfg_t f = set_cf(); f.auto_zoom = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the count row
     if (id == SW_WX) { flight_cfg_t f = set_cf(); f.wx_mode = on; put_f(&f); return; }
     if (id == SW_FEED_STRICT) { flight_cfg_t f = set_cf(); f.source_strict = on; put_f(&f); return; }
     if (id == SW_WXANIM) { flight_cfg_t f = set_cf(); f.wx_anim = on; put_f(&f); return; }
@@ -287,7 +289,7 @@ static bool act_flights(int id)
     case A_MAPKIND: f.map_kind = f.map_kind == MAPK_STREETS ? MAPK_TILES : f.map_kind == MAPK_TILES ? MAPK_VECTOR : MAPK_STREETS; break;
     case A_MAPMODE: f.map_mode = (f.map_mode + 1) % 3; break;
     case A_MAPSTYLE: {  // cycles the tile source; the tile cache is replaced, so the download starts at once
-        f.map_style = (uint8_t)((f.map_style + 1) % 3);
+        f.map_style = (uint8_t)((f.map_style + 1) % MAPSTYLE_COUNT);
         put_f(&f);
         maptiles_set_style(f.map_style);
         int total = 0;
@@ -298,6 +300,71 @@ static bool act_flights(int id)
     }
     put_f(&f);
     return true;
+}
+
+// ---------- zoom presets ----------
+static const uint16_t ZOOM_CHOICES_NM[] = {5, 10, 25, 50, 100, 150, 250, 500, 1000, 2500};
+#define ZOOM_CHOICES_N (sizeof(ZOOM_CHOICES_NM) / sizeof(ZOOM_CHOICES_NM[0]))
+static size_t s_zoom_cand;  // index into ZOOM_CHOICES_NM of the value the Add row offers
+
+static bool zoom_has(const flight_cfg_t *f, uint16_t nm)
+{
+    for (int i = 0; i < f->zoom_n && i < FLIGHT_ZOOM_MAX_N; i++) if (f->zoom_nm[i] == nm) return true;
+    return false;
+}
+
+// First table index at or after `from` (wrapping) whose radius is not a preset yet; ZOOM_CHOICES_N when all are used.
+static size_t zoom_free_from(const flight_cfg_t *f, size_t from)
+{
+    for (size_t k = 0; k < ZOOM_CHOICES_N; k++) {
+        const size_t i = (from + k) % ZOOM_CHOICES_N;
+        if (!zoom_has(f, ZOOM_CHOICES_NM[i])) return i;
+    }
+    return ZOOM_CHOICES_N;
+}
+
+int set_zoom_candidate(const flight_cfg_t *f)
+{
+    const size_t i = zoom_free_from(f, s_zoom_cand);
+    return i < ZOOM_CHOICES_N ? ZOOM_CHOICES_NM[i] : -1;
+}
+
+static void zoom_add(void)
+{
+    flight_cfg_t f = set_cf();
+    const size_t i = zoom_free_from(&f, s_zoom_cand);
+    if (f.zoom_n >= FLIGHT_ZOOM_MAX_N || i >= ZOOM_CHOICES_N) return;
+    int pos = f.zoom_n;  // insertion keeps the list ascending
+    while (pos > 0 && f.zoom_nm[pos - 1] > ZOOM_CHOICES_NM[i]) { f.zoom_nm[pos] = f.zoom_nm[pos - 1]; pos--; }
+    f.zoom_nm[pos] = ZOOM_CHOICES_NM[i];
+    f.zoom_n++;
+    s_zoom_cand = (i + 1) % ZOOM_CHOICES_N;
+    put_f(&f);
+}
+
+static void zoom_remove(int idx)
+{
+    flight_cfg_t f = set_cf();
+    if (f.zoom_n <= FLIGHT_ZOOM_MIN_N || idx < 0 || idx >= f.zoom_n) return;
+    for (int i = idx; i < f.zoom_n - 1; i++) f.zoom_nm[i] = f.zoom_nm[i + 1];
+    f.zoom_n--;
+    f.zoom_nm[f.zoom_n] = 0;
+    put_f(&f);
+}
+
+// Zoom preset actions. False when `id` is not one of them.
+static bool act_zoom(int id, int arg)
+{
+    switch (id) {
+    case A_ZOOM_DEL: zoom_remove(arg); return true;
+    case A_ZOOM_ADD: zoom_add(); return true;
+    case A_ZOOM_NEXT: {
+        flight_cfg_t f = set_cf();
+        s_zoom_cand = (zoom_free_from(&f, s_zoom_cand) + 1) % ZOOM_CHOICES_N;
+        return true;
+    }
+    default: return false;
+    }
 }
 
 void set_do_action(int id)
@@ -324,7 +391,7 @@ void set_do_action(int id)
     case A_CAL_WIPE: calfeed_wipe(); set_pop(); return;  // back to the Calendar page, rebuilt with the cleared state
     default: break;
     }
-    if (act_device(id) || act_flights(id)) set_rebuild_async();
+    if (act_device(id) || act_flights(id) || act_zoom(id, arg)) set_rebuild_async();
 }
 
 // ---------- app ----------

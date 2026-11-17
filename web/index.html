@@ -167,7 +167,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <p class="mut" id="vecnote">The vector map is built into the firmware: coastlines, country borders, big cities and airports. No internet needed. Map data: Natural Earth and OurAirports (public domain).</p>
     <div id="tilesopts">
     <label>Map background style</label>
-    <select id="fc_map_style"><option value="0">Esri Dark Gray - no labels (default)</option><option value="1">Esri Light Gray - no labels</option><option value="2">OpenStreetMap - with labels</option></select>
+    <select id="fc_map_style"><option value="0">Esri Dark Gray (default, may show region names)</option><option value="1">Esri Light Gray (may show region names)</option><option value="2">OpenStreetMap - with labels</option><option value="3">Satellite photo - no labels</option></select>
     <label>Map brightness: <b id="fc_map_bright_v"></b>%</label>
     <input id="fc_map_bright" type="range" min="40" max="250" step="10">
     <p class="mut">The no-label styles let the radar draw its own city and airport names. Changing the style clears the stored tiles and downloads the map again for your location.</p>
@@ -228,13 +228,20 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   </div>
   <h3 style="margin:22px 0 4px">Radar look</h3>
   <h4 style="margin:16px 0 2px">Both looks</h4>
-    <div class="row"><div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude</option><option value="1">Speed</option><option value="2">Single color</option></select></div>
+    <div class="row"><div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude (smooth, theme colors)</option><option value="1">Speed (smooth, theme colors)</option><option value="2">Single color (theme accent)</option></select></div>
     <div><label>Label the</label><select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select></div></div>
     <label>Labels on <b id="fc_label_count_v"></b> aircraft</label>
     <input id="fc_label_count" type="range" min="0" max="20" step="1">
     <label>Smooth motion</label>
     <select id="fc_smooth"><option value="0">Off</option><option value="1">Normal</option><option value="2">High</option><option value="3">Max</option></select>
     <p class="mut">Off: aircraft jump at each update. Normal: they glide. High / Max: also smooth turns, fades and a faster redraw (more CPU).</p>
+    <label>Zoom presets</label>
+    <div id="zoom_chips" style="display:flex;flex-wrap:wrap;gap:8px;margin:6px 0"></div>
+    <div class="row" style="align-items:center"><input id="zoom_add_v" type="number" min="1" max="2500" step="1" placeholder="radius in nm (1-2500)"><button class="s" id="zoom_add">Add</button></div>
+    <label class="chk"><input type="checkbox" id="fc_auto_zoom"> Auto zoom</label>
+    <div id="zoom_auto_box"><label>Aircraft to fit: <b id="fc_auto_zoom_count_v"></b></label>
+    <input id="fc_auto_zoom_count" type="range" min="3" max="30" step="1"></div>
+    <p class="mut">The radar slider steps through these radii. Auto zoom picks the radius that fits about N aircraft.</p>
   <h4 style="margin:16px 0 2px">Awake radar</h4>
     <div id="look_awake"></div>
   <h4 style="margin:16px 0 2px">Screensaver radar</h4>
@@ -542,9 +549,24 @@ async function waitReboot(){
 // ---- flights configuration (radar look, filters, units...) ----
 const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','map_style','sweep_style','wx_mode','theme','line_width','smooth',
   'saver_labels','saver_icon_size','saver_trails','saver_rings','saver_sweep_style','saver_theme','saver_line_width'],
- rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright'],chk:['source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
+ rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright','auto_zoom_count'],chk:['auto_zoom','source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
  txt:['callsigns','custom_url','alt_min_ft','alt_max_ft','map_url']};
 function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=k!=='1'?'block':'none';$('mapdlbox').style.display=t?'block':'none'}
+// zoom presets: 2..5 radii in nm, kept ascending and unique; the board validates again
+const ZOOM_MIN_N=2,ZOOM_MAX_N=5,ZOOM_NM_MAX=2500;
+let zoomList=[];
+function zoomUi(){
+  $('zoom_chips').innerHTML=zoomList.map((n,i)=>`<span style="display:inline-flex;align-items:center;gap:6px;padding:4px 4px 4px 10px;border:1px solid var(--bd2);border-radius:2px;background:var(--card2)">${n} nm <span class="mut">${Math.round(n*1.852)} km</span><button class="s" data-i="${i}" style="min-height:28px;padding:0 8px"${zoomList.length<=ZOOM_MIN_N?' disabled':''} aria-label="Remove ${n} nm">x</button></span>`).join('');
+  $('zoom_add').disabled=zoomList.length>=ZOOM_MAX_N;
+  $('zoom_auto_box').style.display=$('fc_auto_zoom').checked?'block':'none'}
+$('zoom_chips').onclick=e=>{const b=e.target.closest('button');if(!b||b.disabled||zoomList.length<=ZOOM_MIN_N)return;
+  zoomList.splice(+b.dataset.i,1);zoomUi();live('fc',saveFc,150)};
+$('zoom_add').onclick=()=>{const v=Math.round(+$('zoom_add_v').value);
+  if(!(v>=1&&v<=ZOOM_NM_MAX)){toast('Radius must be 1-'+ZOOM_NM_MAX+' nm');return}
+  if(zoomList.includes(v)){toast('Already in the list');return}
+  if(zoomList.length>=ZOOM_MAX_N)return;
+  zoomList.push(v);zoomList.sort((a,b)=>a-b);$('zoom_add_v').value='';zoomUi();live('fc',saveFc,150)};
+$('fc_auto_zoom').addEventListener('change',zoomUi);
 function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=$('fc_'+k).value})}
 FCF.rng.forEach(k=>$('fc_'+k).oninput=fcUpd);
 $('fc_map_kind').onchange=mapKindUi;
@@ -558,7 +580,8 @@ async function loadFcfg(){
       document.querySelectorAll('#'+id+' input').forEach(x=>x.checked=!!((c[k]>>x.dataset.bit)&1))});
     FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{$('fc_'+k).value=c[k]});
     FCF.chk.forEach(k=>{$('fc_'+k).checked=!!c[k]});
-    fcUpd();mapKindUi();fcLoaded=true}catch(e){}}
+    if(Array.isArray(c.zoom))zoomList=c.zoom.filter(n=>n>=1&&n<=ZOOM_NM_MAX).slice(0,ZOOM_MAX_N);
+    zoomUi();fcUpd();mapKindUi();fcLoaded=true}catch(e){}}
 let fcLoaded=false;  // the flight form was filled from the board: saving an unloaded form would send blank / unchecked values
 async function saveFc(){
   if(!fcLoaded)return;
@@ -569,6 +592,7 @@ async function saveFc(){
   [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
     const lx=document.querySelectorAll('#'+id+' input');  // no switches loaded: leave the device layers alone
     if(lx.length){b[k]=0;lx.forEach(x=>{if(x.checked)b[k]|=1<<x.dataset.bit})}});
+  if(zoomList.length>=ZOOM_MIN_N)b.zoom=zoomList;
   b.callsigns=$('fc_callsigns').value;b.custom_url=$('fc_custom_url').value.trim();b.map_url=$('fc_map_url').value.trim();
   b.alt_min_ft=+$('fc_alt_min_ft').value||0;b.alt_max_ft=+$('fc_alt_max_ft').value||0;
   await api('/api/flights/config',{...J,body:JSON.stringify(b)})}

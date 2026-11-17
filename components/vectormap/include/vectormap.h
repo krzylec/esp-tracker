@@ -39,6 +39,8 @@ const char *vm_layer_name(int i);
 /** 0xRRGGBB -> RGB565 scaled by pct percent (saturating at 255 per channel). */
 uint16_t vm_col565(uint32_t hex, int pct);
 
+#define VM_PLANE_STOPS 6  // colors in a theme's aircraft palette
+
 /** A color theme for the whole radar (map lines, labels, rings, sweep). Colors are 0xRRGGBB. Table: themes.c (append to add one). */
 typedef struct {
     const char *name;
@@ -46,6 +48,7 @@ typedef struct {
     uint32_t city[4];  // dot color per city rank 0..3
     uint32_t airport, label, label_apt;
     uint32_t ring, axis, ring_text, north, wedge, beam, own, dash;  // radar face: rings, cross, distance text, N mark, sweep, own position, data-edge ring
+    uint32_t plane[VM_PLANE_STOPS];  // aircraft colors from low to high (altitude, speed): the radar blends smoothly between the stops
 } vm_theme_t;
 
 int vm_theme_count(void);

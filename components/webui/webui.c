@@ -459,6 +459,13 @@ static esp_err_t flights_get_h(httpd_req_t *req)
     cJSON_AddBoolToObject(o, "sim", f.sim);
     cJSON_AddNumberToObject(o, "sim_age_s", f.sim_age_s);
     cJSON_AddNumberToObject(o, "requests", flights_request_count());  // aircraft feed requests since boot
+    {   // radar zoom: the view radius and what the auto zoom did
+        flights_zoom_diag_t zd;
+        flights_zoom_diag_get(&zd);
+        cJSON_AddNumberToObject(o, "view_nm", zd.view_nm);
+        cJSON_AddBoolToObject(o, "auto_zoom", zd.auto_active);
+        cJSON_AddNumberToObject(o, "auto_zoom_steps", zd.auto_steps);
+    }
     {   // why "No data" appeared: the status text is overwritten by the next good fetch
         flights_fail_stats_t fs;
         flights_fail_stats(&fs);
@@ -574,6 +581,11 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "saver_theme", c->saver_theme);
     cJSON_AddNumberToObject(o, "saver_line_bright", c->saver_line_bright);
     cJSON_AddNumberToObject(o, "saver_line_width", c->saver_line_width);
+    cJSON_AddBoolToObject(o, "auto_zoom", c->auto_zoom != 0);
+    cJSON_AddNumberToObject(o, "auto_zoom_count", c->auto_zoom_count);
+    cJSON *zoom = cJSON_AddArrayToObject(o, "zoom");
+    if (zoom)
+        for (int i = 0; i < c->zoom_n && i < FLIGHT_ZOOM_MAX_N; i++) cJSON_AddItemToArray(zoom, cJSON_CreateNumber(c->zoom_nm[i]));
     cJSON *names = cJSON_AddArrayToObject(o, "themes");  // read-only: the panel builds its theme list from this
     for (int i = 0; i < vm_theme_count(); i++) cJSON_AddItemToArray(names, cJSON_CreateString(vm_theme_get(i)->name));
     cJSON *items = cJSON_AddArrayToObject(o, "radar_item_names");  // read-only: RADAR_I_* bit order, for radar_items and saver_items
@@ -585,6 +597,34 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
 
 #define FNUM(j, k, field) do { cJSON *v_ = cJSON_GetObjectItem(j, k); if (cJSON_IsNumber(v_)) field = (typeof(field))clampd(v_->valuedouble, sizeof(field) == 1 ? 255.0 : 65535.0); } while (0)
 #define FSTR(j, k, field) do { cJSON *v_ = cJSON_GetObjectItem(j, k); if (cJSON_IsString(v_)) strlcpy(field, v_->valuestring, sizeof(field)); } while (0)
+
+static int cmp_u16(const void *a, const void *b)
+{
+    return (int)*(const uint16_t *)a - (int)*(const uint16_t *)b;
+}
+
+// "zoom": 2..5 radii in nm. A wrong length or any value outside 1..FLIGHT_ZOOM_NM_MAX rejects the whole key; duplicates are dropped
+static void fcfg_apply_zoom(const cJSON *arr, flight_cfg_t *c)
+{
+    if (!cJSON_IsArray(arr)) return;
+    const int n = cJSON_GetArraySize(arr);
+    if (n < FLIGHT_ZOOM_MIN_N || n > FLIGHT_ZOOM_MAX_N) return;
+    uint16_t v[FLIGHT_ZOOM_MAX_N];
+    int i = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, arr) {
+        if (!cJSON_IsNumber(it) || it->valuedouble < 1 || it->valuedouble > FLIGHT_ZOOM_NM_MAX) return;
+        v[i++] = (uint16_t)(it->valuedouble + 0.5);
+    }
+    qsort(v, n, sizeof(v[0]), cmp_u16);
+    int m = 0;
+    for (i = 0; i < n; i++)
+        if (m == 0 || v[i] != v[m - 1]) v[m++] = v[i];
+    if (m < FLIGHT_ZOOM_MIN_N) return;
+    memset(c->zoom_nm, 0, sizeof(c->zoom_nm));
+    memcpy(c->zoom_nm, v, m * sizeof(v[0]));
+    c->zoom_n = (uint8_t)m;
+}
 
 static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
 {
@@ -647,6 +687,13 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "saver_theme", c.saver_theme);
     FNUM(j, "saver_line_bright", c.saver_line_bright);
     FNUM(j, "saver_line_width", c.saver_line_width);
+    {
+        const cJSON *az = cJSON_GetObjectItem(j, "auto_zoom");
+        if (cJSON_IsBool(az)) c.auto_zoom = cJSON_IsTrue(az) ? 1 : 0;
+        else if (cJSON_IsNumber(az)) c.auto_zoom = az->valuedouble != 0 ? 1 : 0;
+    }
+    FNUM(j, "auto_zoom_count", c.auto_zoom_count);  // range is enforced by flights_cfg_set
+    fcfg_apply_zoom(cJSON_GetObjectItem(j, "zoom"), &c);
     if (c.theme >= vm_theme_count()) c.theme = cp->theme;  // unknown theme: keep the current one
     if (c.saver_theme >= vm_theme_count()) c.saver_theme = cp->saver_theme;
     *cp = c;
@@ -1288,6 +1335,21 @@ static esp_err_t map_status_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "done", done);
     cJSON_AddNumberToObject(o, "total", total);
     cJSON_AddBoolToObject(o, "active", done < total);
+    {   // why the map is or is not there: result of the last download run and the state of the flash cache
+        maptiles_stats_t ms;
+        maptiles_get_stats(&ms);
+        cJSON_AddNumberToObject(o, "style", ms.style);
+        cJSON_AddNumberToObject(o, "anchor_lat", ms.anchor_lat);
+        cJSON_AddNumberToObject(o, "anchor_lon", ms.anchor_lon);
+        cJSON_AddNumberToObject(o, "tiles_failed", ms.tiles_failed);
+        cJSON_AddBoolToObject(o, "complete", ms.complete);
+        cJSON_AddBoolToObject(o, "offline_only", ms.offline_only);
+        cJSON_AddNumberToObject(o, "last_http", ms.last_http);
+        cJSON_AddNumberToObject(o, "last_err", ms.last_err);
+        cJSON_AddNumberToObject(o, "last_run_s", ms.last_run_s);
+        cJSON_AddNumberToObject(o, "flash_tiles", ms.flash_tiles);
+        cJSON_AddNumberToObject(o, "flash_free_bytes", ms.flash_free_bytes);
+    }
     return send_json(req, o);
 }
 

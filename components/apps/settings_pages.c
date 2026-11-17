@@ -319,6 +319,9 @@ static void build_clock(void)
 static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
 {
     row_slider("Radar radius", SL_RADIUS, 5, 250, s->radius_nm);
+    row_switch("Auto zoom", SW_AUTO_ZOOM, f->auto_zoom);
+    if (f->auto_zoom) row_slider("Aircraft to fit", SL_AUTO_COUNT, FLIGHT_AUTO_COUNT_MIN, FLIGHT_AUTO_COUNT_MAX, f->auto_zoom_count);
+    row_text("Zoom presets", ">", NAV(P_ZOOM, 0));
     row_slider("Update every", SL_REFRESH, 5, 120, s->refresh_s);
     row_slider("Max aircraft", SL_MAXAC, 5, FLIGHTS_MAX, f->max_aircraft);
     row_text("Data source", flights_source_name(f->source), A_FEED);
@@ -328,13 +331,19 @@ static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
     row_text("Distance", DIST_NAME[f->unit_dist > 2 ? 0 : f->unit_dist], A_UNIT_DIST);
 }
 
+// indexed by MAPSTYLE_*: the satellite photo and the Esri gray styles carry no names; OpenStreetMap does
+static const char *const MAP_STYLE_NAMES[MAPSTYLE_COUNT] = {
+    [MAPSTYLE_ESRI_DARK] = "Esri dark (may show names)", [MAPSTYLE_ESRI_LIGHT] = "Esri light (may show names)",
+    [MAPSTYLE_OSM] = "OpenStreetMap (names)", [MAPSTYLE_ESRI_IMAGERY] = "Satellite photo, no names",
+};
+
 static void build_flights_map(const settings_t *s, const flight_cfg_t *f)
 {
     row_text("Radar look", ">", NAV(P_RADAR, LOOK_AWAKE));
     row_text("Map background", MAP_NAME[f->map_mode > 2 ? 0 : f->map_mode], A_MAPMODE);
     row_text("Map type", f->map_kind == MAPK_TILES ? "Background only" : f->map_kind == MAPK_VECTOR ? "Vector only" : "Vector + background", A_MAPKIND);
     if (f->map_kind != MAPK_VECTOR) {
-        row_text("Map style", f->map_style == MAPSTYLE_OSM ? "OpenStreetMap" : f->map_style == MAPSTYLE_ESRI_LIGHT ? "Esri light, no labels" : "Esri dark, no labels", A_MAPSTYLE);
+        row_text("Map style", MAP_STYLE_NAMES[f->map_style < MAPSTYLE_COUNT ? f->map_style : 0], A_MAPSTYLE);
         row_slider("Map brightness", SL_MAPBRIGHT, 40, 250, f->map_bright < 40 ? 150 : f->map_bright);
         row_text("Download map now", ">", A_MAPDL);
     }
@@ -457,6 +466,29 @@ static void build_pclean_confirm(void)
     row_text("Back", "", A_BACK);
 }
 
+// Radar zoom presets: tap one to remove it (kept at FLIGHT_ZOOM_MIN_N or more), step the candidate, add it.
+static void build_zoom(void)
+{
+    flight_cfg_t f = set_cf();
+    char b[24];
+    row_back();
+    row_heading("Presets (tap to remove)");
+    for (int i = 0; i < f.zoom_n && i < FLIGHT_ZOOM_MAX_N; i++) {
+        snprintf(b, sizeof(b), "%u nm", (unsigned)f.zoom_nm[i]);
+        if (f.zoom_n > FLIGHT_ZOOM_MIN_N) row_text(b, "Remove", A_ZOOM_DEL + (i << 8));
+        else row_text(b, "", 0);
+    }
+    if (f.zoom_n >= FLIGHT_ZOOM_MAX_N) {
+        row_info("Five presets is the maximum. Remove one to add another.", UI_COL_MUTED);
+        return;
+    }
+    const int cand = set_zoom_candidate(&f);
+    if (cand < 0) return;  // every table radius is already a preset
+    snprintf(b, sizeof(b), "%d nm", cand);
+    row_text("Next value", b, A_ZOOM_NEXT);
+    row_text("Add preset", b, A_ZOOM_ADD);
+}
+
 typedef struct {
     const char *title;
     void (*build)(void);
@@ -471,6 +503,7 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_SAVER] = {"Screensaver", build_saver},  [P_CALENDAR] = {"Calendar", build_calendar},   [P_CAL_CONFIRM] = {"Delete", build_cal_confirm},
     [P_PCLEAN_CONFIRM] = {"Clean screen", build_pclean_confirm}, [P_BG] = {"Backgrounds", build_bg},
     [P_GPS] = {"GPS", build_gps},              [P_RADAR] = {"Radar look", build_radar},
+    [P_ZOOM] = {"Zoom presets", build_zoom},
 };
 
 void set_build(page_t p)

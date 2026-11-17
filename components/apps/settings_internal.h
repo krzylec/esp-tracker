@@ -18,7 +18,7 @@
 
 typedef enum {
     P_MAIN, P_DISPLAY, P_CLOCK, P_WIFI, P_SCAN, P_PASS, P_NET, P_CONNECT, P_FLIGHTS, P_MAPDL, P_LOCATION, P_SYSTEM, P_CONFIRM, P_FIT, P_MAPLOOK,
-    P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_COUNT
+    P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_ZOOM, P_COUNT
 } page_t;
 
 /** Which radar look a P_RADAR / P_MAPLOOK page edits; passed as the NAV() context and flipped by the "Editing" row. */
@@ -35,6 +35,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_GPS_SIM, SW_CLOCK_TAP,
     A_CAL_WIPE, SW_CAL_ENABLE, SW_CAL_WAKE, SL_CAL_LEAD, SL_CAL_REFRESH,
     A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW, A_PET_SKIN, A_PET_BG, A_PET_MOTION,
+    A_ZOOM_DEL, A_ZOOM_NEXT, A_ZOOM_ADD, SL_AUTO_COUNT, SW_AUTO_ZOOM,   // A_ZOOM_DEL carries the preset index in the upper bits
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit
@@ -72,6 +73,8 @@ void set_rebuild_async(void);
 void set_title(const char *text, uint32_t col);
 void set_do_action(int id);
 void set_slider_cb(lv_event_t *e);
+/** Radius (nm) the "Add preset" row would add: the current candidate or the next table value not yet a preset; -1 if none. */
+int set_zoom_candidate(const flight_cfg_t *f);
 void set_switch_cb(lv_event_t *e);
 
 // ---------- settings_rows.c ----------
