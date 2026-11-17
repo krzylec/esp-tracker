@@ -89,6 +89,8 @@ static void cfg_copy_look_to_saver(flight_cfg_t *c)
     c->saver_line_width = c->line_width;
 }
 
+static void cfg_zoom_defaults(flight_cfg_t *c);
+
 void flights_cfg_defaults(flight_cfg_t *c)
 {
     memset(c, 0, sizeof(*c));
@@ -131,8 +133,33 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->wx_opacity = 60;
     c->wx_anim = 0;
     c->demo_count = FLIGHT_DEMO_DEF;
+    cfg_zoom_defaults(c);
     c->radar_detail = SAVER_DETAIL_DEF;
     cfg_copy_look_to_saver(c);
+}
+
+static const uint16_t ZOOM_DEFAULT_NM[FLIGHT_ZOOM_MAX_N] = {10, 25, 50, 100, 250};
+
+static void cfg_zoom_defaults(flight_cfg_t *c)
+{
+    c->zoom_n = FLIGHT_ZOOM_MAX_N;
+    c->auto_zoom = 0;
+    c->auto_zoom_count = FLIGHT_AUTO_COUNT_DEF;
+    c->zoom_rsv = 0;
+    memcpy(c->zoom_nm, ZOOM_DEFAULT_NM, sizeof(c->zoom_nm));
+}
+
+// the presets must be usable by the slider: 2..5 of them, strictly ascending, in range; anything else (also the zeros of an older blob) means the defaults
+static void cfg_sanitize_zoom(flight_cfg_t *c)
+{
+    bool ok = c->zoom_n >= FLIGHT_ZOOM_MIN_N && c->zoom_n <= FLIGHT_ZOOM_MAX_N;
+    for (int i = 0; ok && i < c->zoom_n; i++)
+        ok = c->zoom_nm[i] >= 1 && c->zoom_nm[i] <= FLIGHT_ZOOM_NM_MAX && (i == 0 || c->zoom_nm[i] > c->zoom_nm[i - 1]);
+    if (!ok) { const uint8_t keep = c->auto_zoom; cfg_zoom_defaults(c); c->auto_zoom = !!keep; }
+    for (int i = c->zoom_n; i < FLIGHT_ZOOM_MAX_N; i++) c->zoom_nm[i] = 0;  // unused slots stay empty so the blob is stable
+    c->auto_zoom = !!c->auto_zoom;
+    if (c->auto_zoom_count < FLIGHT_AUTO_COUNT_MIN || c->auto_zoom_count > FLIGHT_AUTO_COUNT_MAX) c->auto_zoom_count = FLIGHT_AUTO_COUNT_DEF;
+    c->zoom_rsv = 0;
 }
 
 static void cfg_sanitize(flight_cfg_t *c)
@@ -200,6 +227,7 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->saver_theme >= vm_theme_count()) c->saver_theme = c->theme;
     if (c->saver_line_bright < 20 || c->saver_line_bright > 200) c->saver_line_bright = c->line_bright;
     if (c->saver_line_width < 1 || c->saver_line_width > 3) c->saver_line_width = c->line_width;
+    cfg_sanitize_zoom(c);
 }
 
 static void cfg_load(void)
@@ -214,7 +242,8 @@ static void cfg_load(void)
     // then demo_count (in the former tail padding: older blobs read 0, which cfg_sanitize turns into the default) + source_strict
     // (276-byte blobs keep the pre-filled 0 = feed fallback on), then saver_map_layers (blobs of 278 bytes or less keep the pre-filled all layers)
     // then radar_detail + the saver_* look values (blobs of 280 bytes or less: radar_detail 100, the saver_* copied from the awake values)
-    _Static_assert(sizeof(flight_cfg_t) == 290, "flight_cfg_t size changed: append fields only and extend the migration below");
+    // then zoom_n + auto_zoom + auto_zoom_count + zoom_nm[] (blobs of 290 bytes or less keep the pre-filled default presets, auto zoom off)
+    _Static_assert(sizeof(flight_cfg_t) == 304, "flight_cfg_t size changed: append fields only and extend the migration below");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode) && len <= sizeof(tmp)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode

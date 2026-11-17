@@ -63,6 +63,12 @@ enum { COLOR_ALT = 0, COLOR_SPEED = 1, COLOR_SINGLE = 2 };
 enum { SRC_ADSBLOL = 0, SRC_AIRPLANES_LIVE = 1, SRC_CUSTOM = 2, SRC_ADSBFI = 3, SRC_COUNT };  // stored values: append only
 enum { MAP_OFF = 0, MAP_ON_WAKE = 1, MAP_ALWAYS = 2 };
 enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABELRANK_HIGHEST = 3 };
+#define FLIGHT_ZOOM_MIN_N 2       // zoom presets the user can keep: at least two, at most five
+#define FLIGHT_ZOOM_MAX_N 5
+#define FLIGHT_ZOOM_NM_MAX 2500   // the farthest radar radius (nm)
+#define FLIGHT_AUTO_COUNT_MIN 3   // auto zoom: aircraft the view should hold
+#define FLIGHT_AUTO_COUNT_MAX 30
+#define FLIGHT_AUTO_COUNT_DEF 12
 enum { MAPSTYLE_ESRI_DARK = 0, MAPSTYLE_ESRI_LIGHT = 1, MAPSTYLE_OSM = 2 };  // map_style: where the background tiles come from
 enum { MAPK_STREETS = 0, MAPK_TILES = 1, MAPK_VECTOR = 2 };  // map type: vector + street tiles when zoomed in (default), photo tiles only, vector only (offline)
 enum { SWEEP_SMOOTH = 0, SWEEP_BEAM = 1, SWEEP_DUAL = 2, SWEEP_LONG = 3 };  // beam: no trail, the cheapest; dual: two opposite beams; long: a slowly fading tail
@@ -139,7 +145,13 @@ typedef struct {
     uint8_t saver_theme;     // color theme index
     uint8_t saver_line_bright;  // 20..200 %
     uint8_t saver_line_width;   // 1..3
-} flight_cfg_t;  // 290 bytes: the ten bytes above end on the 2-byte alignment of the struct, so there is no padding
+    // radar zoom presets and auto zoom (appended later; blobs of 290 bytes or less get the defaults: auto zoom off)
+    uint8_t zoom_n;          // number of presets on the zoom slider, FLIGHT_ZOOM_MIN_N..FLIGHT_ZOOM_MAX_N
+    uint8_t auto_zoom;       // 1 = the radar picks the radius so that about auto_zoom_count aircraft fit
+    uint8_t auto_zoom_count; // FLIGHT_AUTO_COUNT_MIN..FLIGHT_AUTO_COUNT_MAX (default FLIGHT_AUTO_COUNT_DEF)
+    uint8_t zoom_rsv;        // keeps zoom_nm on the 2-byte alignment explicitly (always 0)
+    uint16_t zoom_nm[FLIGHT_ZOOM_MAX_N];  // ascending, unique, 1..FLIGHT_ZOOM_NM_MAX nautical miles; the first zoom_n are used
+} flight_cfg_t;  // 304 bytes: all fields are naturally aligned, so there is no padding
 
 /** The look values of one side (awake radar or screensaver): pointers into a flight_cfg_t, so one table of rows / one drawing
  *  path serves both. */
