@@ -10,6 +10,7 @@
 #include "flights.h"
 #include "flights_icons.h"
 #include "flights_card.h"
+#include "flights_view.h"
 #include "settings.h"
 #include "maptiles.h"
 #include "vectormap.h"
@@ -36,13 +37,6 @@ static flights_snapshot_t *s_fp;  // PSRAM (100 aircraft are ~17 KB, internal RA
 static flight_cfg_t s_cfg;
 static uint32_t s_snap_ms;      // lv tick at which the snapshot data was fetched
 static lv_timer_t *s_timer, *s_frame;
-static lv_obj_t *s_zoom;          // rim slider: radar zoom
-static int s_view_nm;             // radius shown on the radar (the zoom); settings hold the fetch radius
-static lv_timer_t *s_zoom_timer;  // debounces saving the zoom to the settings
-static lv_timer_t *s_zoom_hide;   // hides the slider again a few seconds after the last touch
-static const int ZOOM_LEVELS[] = {5, 10, 25, 50, 100, 150, 250, 500, 1000, 2500};  // beyond 250 nm only the map grows: the feeds stop at 250 nm
-#define ZOOM_N 10
-#define FETCH_MAX_NM 250
 static void *s_cbuf;          // canvas pixel buffer (PSRAM): the radar is rendered once per frame
 static lv_obj_t *s_radar, *s_list_box, *s_table, *s_status;
 static char s_sel[8];  // hex of the selected aircraft or ""
@@ -78,7 +72,7 @@ static uint32_t aircraft_color(const aircraft_t *a)
 }
 
 // ---------- helpers ----------
-static int view_nm(void) { return s_view_nm > 0 ? s_view_nm : (s_f.radius_nm > 0 ? s_f.radius_nm : 25); }
+static int view_nm(void) { const int z = zoom_view_nm(); return z > 0 ? z : (s_f.radius_nm > 0 ? s_f.radius_nm : 25); }
 
 static const aircraft_t *find_sel(void)
 {
@@ -144,7 +138,7 @@ static uint8_t s_walpha[WEDGE_N];        // 5-bit alpha of each wedge bucket, [0
 static int s_wlen = WEDGE_N;             // buckets of the wedge that are visible (the faint tail has alpha 0 and is skipped)
 static int s_prev_len;                   // wedge length drawn in the previous frame
 static uint64_t s_static_key = ~0ULL;  // describes the static layer (without the radius and the tile generation); rebuild when it changes
-static int s_static_radius = -1;       // view radius the static layer was built for (a change is debounced, see render_radar)
+static int s_static_radius = -1;       // view radius the static layer was built for (a change is debounced, see flights_render_radar)
 static uint32_t s_static_gen;          // tile generation the static layer was built with
 static uint32_t s_static_ms;           // when the static layer was last built
 static int s_seen_radius = -1;         // radius seen by the last frame and when it changed (zoom debounce)
@@ -860,7 +854,7 @@ static void update_label_set(void)
     }
 }
 
-static void render_radar(void)
+void flights_render_radar(void)
 {
     if (!s_cbuf || !s_radar || !s_bg || !s_pix || !s_dyn) return;
     int64_t t_start = esp_timer_get_time();
@@ -1203,7 +1197,7 @@ static void update_list(void)
 static void frame_tick(lv_timer_t *t)
 {
     if (s_show_list) return;
-    render_radar();
+    flights_render_radar();
     uint32_t want = (uint32_t)(s_render_ema_us * 5 / 2000);
     if (want < s_base_ms) want = s_base_ms;
     if (want > 1000) want = 1000;
@@ -1368,7 +1362,7 @@ static void radar_long(lv_event_t *e)
     stats_open();
 }
 
-static void refresh(lv_timer_t *t)
+void flights_view_refresh(lv_timer_t *t)
 {
     flights_get(&s_f);
     flights_cfg_get(&s_cfg);
@@ -1423,7 +1417,7 @@ static void set_view(bool list)
     if (list) { lv_obj_add_flag(s_radar, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_list_box, LV_OBJ_FLAG_HIDDEN); }
     else { lv_obj_remove_flag(s_radar, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_list_box, LV_OBJ_FLAG_HIDDEN); }
     bg_image_overlay_changed(NULL);  // the picture's composite hides / shows with the canvas
-    if (!list) render_radar();
+    if (!list) flights_render_radar();
     update_card();
 }
 
@@ -1448,7 +1442,7 @@ static void radar_click(lv_event_t *e)
     if (best >= 0 && strcmp(s_sel, s_f.list[best].hex)) strlcpy(s_sel, s_f.list[best].hex, sizeof(s_sel));
     else s_sel[0] = 0;  // tap on empty space or on the selected aircraft clears the selection
     update_card();
-    render_radar();
+    flights_render_radar();
 }
 
 static void table_click(lv_event_t *e)
@@ -1458,12 +1452,11 @@ static void table_click(lv_event_t *e)
     if (row >= 1 && (int)row - 1 < s_f.count) {
         strlcpy(s_sel, s_f.list[row - 1].hex, sizeof(s_sel));
         set_view(false);
-        render_radar();
+        flights_render_radar();
     }
 }
 
-static void zoom_show(void);
-static void zoom_hide(void);
+bool flights_list_shown(void) { return s_show_list; }
 
 static void gesture(lv_event_t *e)
 {
@@ -1487,87 +1480,6 @@ static lv_obj_t *mk_label(lv_obj_t *p, const lv_font_t *f, uint32_t col)
 }
 
 static void canvas_deleted(lv_event_t *e);
-
-static int nearest_level(int nm)
-{
-    int best = 0;
-    for (int i = 1; i < ZOOM_N; i++)
-        if (abs(ZOOM_LEVELS[i] - nm) < abs(ZOOM_LEVELS[best] - nm)) best = i;
-    return best;
-}
-
-// saves the chosen zoom as the radar radius shortly after the finger stops, which also refetches the aircraft for that radius
-static void zoom_commit_cb(lv_timer_t *t)
-{
-    s_zoom_timer = NULL;  // one-shot timers delete themselves
-    settings_t s;
-    settings_get(&s);
-    const int fetch = s_view_nm > FETCH_MAX_NM ? FETCH_MAX_NM : s_view_nm;  // the feeds stop at 250 nm
-    if (s.radius_nm != fetch) {
-        s.radius_nm = (uint16_t)fetch;
-        settings_update(&s);
-    }
-    flights_set_view_nm(s_view_nm);
-    flights_refresh_now();
-}
-
-static lv_timer_t *s_zoom_rt;  // one-shot: redraws the static layer once the zoom arc stopped moving
-static void zoom_render_cb(lv_timer_t *t)
-{
-    s_zoom_rt = NULL;  // one-shot timers delete themselves
-    if (!s_show_list) render_radar();
-}
-
-static void zoom_changed(lv_event_t *e)
-{
-    int idx = ZOOM_N - 1 - lv_arc_get_value(s_zoom);
-    if (idx < 0) idx = 0;
-    if (idx >= ZOOM_N) idx = ZOOM_N - 1;
-    if (ZOOM_LEVELS[idx] == s_view_nm) return;
-    s_view_nm = ZOOM_LEVELS[idx];
-    refresh(NULL);  // new status line right away
-    render_radar();  // aircraft use the new scale at once; the static layer (map, rings) follows after the debounce below
-    if (s_zoom_rt) {
-        lv_timer_reset(s_zoom_rt);
-    } else {
-        s_zoom_rt = lv_timer_create(zoom_render_cb, 170, NULL);
-        lv_timer_set_repeat_count(s_zoom_rt, 1);
-    }
-    if (s_zoom_timer) {
-        lv_timer_reset(s_zoom_timer);
-    } else {
-        s_zoom_timer = lv_timer_create(zoom_commit_cb, 700, NULL);
-        lv_timer_set_repeat_count(s_zoom_timer, 1);
-    }
-}
-
-static void zoom_hide_cb(lv_timer_t *t)
-{
-    s_zoom_hide = NULL;  // one-shot
-    if (s_zoom) lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);
-}
-
-static void zoom_hide(void)
-{
-    if (s_zoom_hide) { lv_timer_delete(s_zoom_hide); s_zoom_hide = NULL; }
-    if (s_zoom) lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);
-}
-
-// shows the slider (or keeps it shown) and schedules it to disappear after 4 s without a touch
-static void zoom_show(void)
-{
-    if (!s_zoom) return;
-    { int fx, fy; launcher_fit_offset(&fx, &fy); lv_obj_set_style_translate_x(s_zoom, fx, 0); lv_obj_set_style_translate_y(s_zoom, fy, 0); }
-    lv_obj_remove_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);
-    if (s_zoom_hide) {
-        lv_timer_reset(s_zoom_hide);
-    } else {
-        s_zoom_hide = lv_timer_create(zoom_hide_cb, 4000, NULL);
-        lv_timer_set_repeat_count(s_zoom_hide, 1);
-    }
-}
-
-static void zoom_touched(lv_event_t *e) { zoom_show(); }  // dragging keeps the slider visible
 
 // screensaver clock: small dim time at the top, center or bottom of the radar (moves with the burn-in drift because it is a child of the screen)
 static lv_obj_t *s_saver_clock;
@@ -1643,13 +1555,7 @@ static void flights_on_saver(bool active)
     if (s_clock_timer) { if (active) lv_timer_resume(s_clock_timer); else lv_timer_pause(s_clock_timer); }  // the clock only ticks in the saver
     saver_clock_tick(NULL);
     apply_frame_rate();
-    zoom_hide();  // hidden while dimmed and after waking up too: swipe right to bring it back
-    if (s_zoom) {
-        int fx, fy;
-        launcher_fit_offset(&fx, &fy);
-        lv_obj_set_style_translate_x(s_zoom, fx, 0);
-        lv_obj_set_style_translate_y(s_zoom, fy, 0);
-    }
+    zoom_on_saver();  // hidden while dimmed and after waking up too: swipe right to bring it back
 }
 
 static void flights_create(lv_obj_t *scr)
@@ -1731,41 +1637,7 @@ static void flights_create(lv_obj_t *scr)
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_align(s_status, LV_ALIGN_CENTER, 0, 190);
 
-    // zoom slider along the LEFT rim of the round screen: drag the knob up to zoom in, down to zoom out
-    {
-        settings_t cs;
-        settings_get(&cs);
-        int idx = nearest_level(cs.radius_nm);
-        s_view_nm = ZOOM_LEVELS[idx];
-        flights_set_view_nm(s_view_nm);
-        s_zoom = lv_arc_create(scr);
-        lv_obj_set_size(s_zoom, 2 * (R_PX - 8), 2 * (R_PX - 8));  // ring radius 218, drawn 20 px wide (198..218): well clear of the glass edge (233 px)
-        lv_obj_center(s_zoom);
-        lv_arc_set_rotation(s_zoom, 0);
-        lv_arc_set_bg_angles(s_zoom, 130, 230);  // left side only, 100 degrees around 9 o'clock: stays clear of the bottom exit strip
-        lv_arc_set_range(s_zoom, 0, ZOOM_N - 1);
-        lv_arc_set_value(s_zoom, ZOOM_N - 1 - idx);  // up = zoom in, down = zoom out
-        lv_obj_set_style_bg_opa(s_zoom, LV_OPA_TRANSP, 0);
-        lv_obj_set_style_border_width(s_zoom, 0, 0);
-        lv_obj_set_style_pad_all(s_zoom, 0, 0);
-        // a thick, translucent track: the width is also the grab zone (a press within two widths of the rim starts the drag)
-        lv_obj_set_style_arc_width(s_zoom, 20, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(s_zoom, lv_color_hex(0x3a424c), LV_PART_MAIN);
-        lv_obj_set_style_arc_opa(s_zoom, LV_OPA_50, LV_PART_MAIN);
-        lv_obj_set_style_arc_width(s_zoom, 20, LV_PART_INDICATOR);
-        lv_obj_set_style_arc_color(s_zoom, lv_color_hex(0x2f8f5a), LV_PART_INDICATOR);
-        lv_obj_set_style_arc_opa(s_zoom, LV_OPA_60, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(s_zoom, lv_color_hex(0xffffff), LV_PART_KNOB);
-        lv_obj_set_style_pad_all(s_zoom, 7, LV_PART_KNOB);  // a big handle (about 34 px) is easy to hit with a thumb
-        // without advanced hit testing the arc swallows every touch inside its square (radar taps and swipes died):
-        // with it only the ring itself (within its angle range) belongs to the slider
-        lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_ADV_HITTEST);
-        lv_obj_set_ext_click_area(s_zoom, 12);
-        lv_obj_remove_flag(s_zoom, LV_OBJ_FLAG_GESTURE_BUBBLE);  // dragging along the rim must not count as a swipe
-        lv_obj_add_event_cb(s_zoom, zoom_changed, LV_EVENT_VALUE_CHANGED, NULL);
-        lv_obj_add_event_cb(s_zoom, zoom_touched, LV_EVENT_PRESSING, NULL);
-        lv_obj_add_flag(s_zoom, LV_OBJ_FLAG_HIDDEN);  // appears on a swipe to the right
-    }
+    zoom_create(scr, R_PX);  // rim slider along the left edge, hidden until a swipe to the right
 
     s_saver_clock = lv_label_create(scr);
     s_clock_sz = -1;
@@ -1778,10 +1650,10 @@ static void flights_create(lv_obj_t *scr)
     lv_timer_pause(s_clock_timer);  // resumed by flights_on_saver(true)
 
     lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, NULL);
-    s_timer = lv_timer_create(refresh, 1000, NULL);
+    s_timer = lv_timer_create(flights_view_refresh, 1000, NULL);
     s_frame = lv_timer_create(frame_tick, FRAME_MS, NULL);
-    refresh(s_timer);
-    render_radar();  // first frame right away (refresh no longer renders)
+    flights_view_refresh(s_timer);
+    flights_render_radar();  // first frame right away (refresh no longer renders)
 }
 
 static void flights_destroy(void)
@@ -1795,10 +1667,7 @@ static void flights_destroy(void)
     s_stats = s_stats_t = s_stats_k = s_stats_v = NULL;  // the objects die with the screen
     s_stats_page = 0;
     s_scr = NULL;
-    if (s_zoom_rt) { lv_timer_delete(s_zoom_rt); s_zoom_rt = NULL; }
-    if (s_zoom_timer) { lv_timer_delete(s_zoom_timer); s_zoom_timer = NULL; }
-    if (s_zoom_hide) { lv_timer_delete(s_zoom_hide); s_zoom_hide = NULL; }
-    s_zoom = NULL;
+    zoom_destroy();
 }
 
 // the canvas outlives destroy() while the screen fades out: free its pixels only when the canvas is deleted
