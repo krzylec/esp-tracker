@@ -20,6 +20,7 @@
 #include "bsp/esp32_s3_touch_amoled_1_75.h"
 #include "bsp_err_check.h"
 #include "bsp_touch_reader.h"
+#include "esp_lv_adapter.h"
 #include "bsp/display.h"
 #include "bsp/touch.h"
 
@@ -365,7 +366,12 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
     lcd_cmd <<= 8;
     lcd_cmd |= 0x02 << 24;
     uint8_t param = brightness;
+    // local patch: the panel IO is not thread-safe. A command sent from app_main while the LVGL task flushes the first frame right after
+    // boot left the SPI transfer waiting forever (white screen, no Wi-Fi). A flush runs synchronously under the adapter lock, so holding
+    // it here keeps the two apart; the lock is recursive (LVGL-thread callers are fine) and fails harmlessly before the adapter exists.
+    const bool locked = esp_lv_adapter_lock(-1) == ESP_OK;
     esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, &param, 1);
+    if (locked) esp_lv_adapter_unlock();
 
     return ESP_OK;
 }

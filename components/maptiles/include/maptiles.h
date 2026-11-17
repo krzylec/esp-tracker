@@ -57,6 +57,9 @@ typedef struct {
     int last_err;               // esp_err_t of the last failed download or decode
     uint32_t last_run_s;        // uptime in seconds when the last prefetch ended (0 = none since boot)
     uint32_t flash_free_bytes;  // free bytes of the tile partition
+    uint32_t write_failures;    // tile writes that failed even after garbage collection (since boot)
+    int gc_err;                 // esp_err_t of the last garbage collection (0 = ok)
+    int gc_wipe_ms;             // duration of the garbage collection that follows a cache wipe
     uint32_t flash_tiles;       // tile files in the flash cache
     bool offline_only;          // the map is complete: tiles are read from flash only, never requested from the network
 } maptiles_stats_t;

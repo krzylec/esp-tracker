@@ -44,11 +44,46 @@ static void gamma_init(void)
     for (int i = 0; i < 256; i++) s_gamma[i] = (uint8_t)(15.0f * powf(i / 255.0f, 0.6f) + 0.5f);
 }
 
+#define PHOTO_BASE 14       // photo gray map: base strength added to the brightness share
+#define PHOTO_NOISE 7       // local contrast below this is JPEG texture, not a road or shore
+#define PHOTO_BRIGHT_GAIN 3 // bright detail (roads, roofs) counts triple, dark detail double
+
 // RGB -> packed 4-bit levels. strength = faint fill + 4 x |local high-pass| (a small noise floor is dropped first, so JPEG noise
 // does not turn into texture while thin roads and outlines get bright). Light source (invert): the fill is the inverted
 // luminance above the land level. Dark source: the fill is the luminance above the (dark) land level itself (water is a bit
 // darker, built-up areas a bit lighter); roads come from the high-pass.
-static uint8_t *rgb_to_packed(const uint8_t *rgb, bool invert)
+typedef int (*strength_fn)(int lum, int hp, bool invert);  // lum 0..255, hp = lum minus the 3x3 mean (signed); returns 0..255
+
+// map sources (roads and outlines are thin and bright/dark against flat land)
+static int strength_map(int lum, int hp, bool invert)
+{
+    int fill;
+    if (invert) {
+        const int inv = 255 - lum;
+        fill = inv > 15 ? ((inv - 15) * 3) >> 3 : 0;
+    } else {
+        fill = lum > 40 ? ((lum - 40) * 3) >> 3 : 0;
+    }
+    int edge = hp < 0 ? -hp : hp;
+    edge = edge > 2 ? edge - 2 : 0;
+    const int st = fill + 4 * edge;
+    return st > 255 ? 255 : st;
+}
+
+// satellite photo as a gray map: a base from the brightness (water stays dark, built-up and bare ground lighter) plus the signed local
+// contrast, so roads, field edges and shores stand out; a photo has no text, so no names come with it
+static int strength_photo(int lum, int hp, bool invert)
+{
+    (void)invert;
+    int detail = 0;
+    if (hp > PHOTO_NOISE) detail = PHOTO_BRIGHT_GAIN * (hp - PHOTO_NOISE);
+    else if (hp < -PHOTO_NOISE) detail = 2 * (hp + PHOTO_NOISE);
+    int st = PHOTO_BASE + lum / 3 + detail;
+    if (st < 0) st = 0;
+    return st > 255 ? 255 : st;
+}
+
+static uint8_t *pack_gray(const uint8_t *rgb, bool invert, strength_fn strength)
 {
     uint8_t *lum = heap_caps_malloc(MT_TILE * MT_TILE, MALLOC_CAP_SPIRAM);
     uint8_t *out = heap_caps_malloc(MT_PACKED, MALLOC_CAP_SPIRAM);
@@ -69,18 +104,7 @@ static uint8_t *rgb_to_packed(const uint8_t *rgb, bool invert)
             const int xm = x ? x - 1 : 0, xp = x < MT_TILE - 1 ? x + 1 : MT_TILE - 1;
             const int sum = r0[xm] + r0[x] + r0[xp] + r1[xm] + r1[x] + r1[xp] + r2[xm] + r2[x] + r2[xp];
             const int hp = r1[x] - ((sum * 57) >> 9);
-            int fill;
-            if (invert) {
-                const int inv = 255 - r1[x];
-                fill = inv > 15 ? ((inv - 15) * 3) >> 3 : 0;
-            } else {
-                fill = r1[x] > 40 ? ((r1[x] - 40) * 3) >> 3 : 0;
-            }
-            int edge = hp < 0 ? -hp : hp;
-            edge = edge > 2 ? edge - 2 : 0;
-            int st = fill + 4 * edge;
-            if (st > 255) st = 255;
-            const uint8_t q = s_gamma[st];
+            const uint8_t q = s_gamma[strength(r1[x], hp, invert)];
             uint8_t *o = &out[(y * MT_TILE + x) >> 1];
             if (x & 1) *o = (uint8_t)((*o & 0x0F) | (q << 4));
             else *o = q;  // even pixel in the low nibble (the odd pixel is added next)
@@ -89,6 +113,9 @@ static uint8_t *rgb_to_packed(const uint8_t *rgb, bool invert)
     heap_caps_free(lum);
     return out;
 }
+
+static uint8_t *rgb_to_packed(const uint8_t *rgb, bool invert) { return pack_gray(rgb, invert, strength_map); }
+static uint8_t *rgb_to_photo_gray(const uint8_t *rgb, bool invert) { return pack_gray(rgb, invert, strength_photo); }
 
 // RGB -> 128x128 RGB565: each stored pixel is the average of a 2x2 block of the photo
 static uint8_t *rgb_to_color(const uint8_t *rgb, bool invert)
@@ -174,9 +201,9 @@ static uint8_t *decode_jpeg(const uint8_t *data, size_t len, conv_fn conv, bool 
 }
 
 // the server sends PNG or JPEG: look at the first bytes
-static uint8_t *decode_tile(const uint8_t *data, size_t len, bool color, bool invert)
+static uint8_t *decode_tile(const uint8_t *data, size_t len, bool color, bool invert, bool photo_gray)
 {
-    const conv_fn conv = color ? rgb_to_color : rgb_to_packed;
+    const conv_fn conv = color ? rgb_to_color : photo_gray ? rgb_to_photo_gray : rgb_to_packed;
     if (len > 4 && data[0] == 0xFF && data[1] == 0xD8) return decode_jpeg(data, len, conv, invert);
     return decode_png(data, len, conv, invert);
 }
@@ -289,7 +316,7 @@ uint8_t *mt_fetch_tile(const mt_req_t *r, uint8_t *netbuf, bool allow_net, mt_fe
     size_t n = 0;
     const char *why = download(r, netbuf, &n, &res->http, &res->err);
     if (why) return fetch_failed(r, res, why);
-    g = decode_tile(netbuf, n, mt_cur_color(), mt_cur_invert());
+    g = decode_tile(netbuf, n, mt_cur_color(), mt_cur_invert(), mt_cur_photo_gray());
     if (!g) return fetch_failed(r, res, "decode failed");
     if (res->sig != mt_cur_sig() || g_mt_sig_wipe) {  // the source was switched while this tile was downloading: it belongs to the old one
         heap_caps_free(g);

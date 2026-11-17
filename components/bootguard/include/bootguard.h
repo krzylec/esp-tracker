@@ -11,6 +11,9 @@ typedef struct {
     uint8_t lvgl_state;               // eTaskState of the "lvgl" task at that moment (1 = ready, 2 = blocked, 3 = suspended)
     uint8_t bt_count;
     uint32_t bt[BOOTGUARD_BT_MAX];    // code addresses found on the LVGL task stack (symbolise with addr2line)
+    uint8_t main_state;               // the same for the "main" task, which runs app_main (launcher_start waits for the display lock there)
+    uint8_t main_bt_count;
+    uint32_t main_bt[BOOTGUARD_BT_MAX];
 } bootguard_info_t;
 
 /** First thing in app_main: starts the watchdog task. If boot_guard_ui_up() is not called in time it logs where the LVGL task is

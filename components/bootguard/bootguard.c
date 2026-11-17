@@ -24,10 +24,8 @@ static const char *TAG = "bootguard";
 static RTC_NOINIT_ATTR struct { uint32_t magic; bootguard_info_t info; } s_rtc;
 static volatile bool s_ui_up;
 
-// Tasks whose stacks are scanned; "lvgl" is the one that has been seen holding the display lock.
-static const char *const WATCHED[] = {"lvgl", "main", "touch"};
 
-static void scan_stack(const char *name, bootguard_info_t *rec)
+static void scan_stack(const char *name, uint8_t *state, uint8_t *count, uint32_t *out)
 {
     TaskHandle_t t = xTaskGetHandle(name);
     if (!t) { ESP_LOGW(TAG, "task '%s' does not exist", name); return; }
@@ -42,12 +40,12 @@ static void scan_stack(const char *name, bootguard_info_t *rec)
     for (uint32_t i = 0; i < words && hits < BOOTGUARD_BT_MAX; i++) {
         const uint32_t v = (((const uint32_t *)snap.pxTopOfStack)[i] & 0x3fffffffu) | 0x40000000u;
         if (v < CODE_LO || v >= CODE_HI) continue;
-        if (rec && rec->bt_count < BOOTGUARD_BT_MAX) rec->bt[rec->bt_count++] = v;
+        if (out && *count < BOOTGUARD_BT_MAX) out[(*count)++] = v;
         n += (size_t)snprintf(line + n, sizeof(line) - n, "0x%08x ", (unsigned)v);
         hits++;
     }
     ESP_LOGE(TAG, "task '%s' state %d, code addresses on its stack: %s", name, (int)eTaskGetState(t), n ? line : "(none)");
-    if (rec) rec->lvgl_state = (uint8_t)eTaskGetState(t);
+    if (state) *state = (uint8_t)eTaskGetState(t);
 }
 
 static void guard_task(void *arg)
@@ -58,9 +56,12 @@ static void guard_task(void *arg)
         s_rtc.info.streak++;
         s_rtc.info.last_hang_uptime_ms = GUARD_TIMEOUT_MS;
         s_rtc.info.bt_count = 0;
+        s_rtc.info.main_bt_count = 0;
         ESP_LOGE(TAG, "boot hang: the UI is not up after %d ms (hang %u since power-up, %u in a row)", GUARD_TIMEOUT_MS,
                  (unsigned)s_rtc.info.total, (unsigned)s_rtc.info.streak);
-        for (size_t i = 0; i < sizeof(WATCHED) / sizeof(WATCHED[0]); i++) scan_stack(WATCHED[i], i == 0 ? &s_rtc.info : NULL);
+        scan_stack("lvgl", &s_rtc.info.lvgl_state, &s_rtc.info.bt_count, s_rtc.info.bt);
+        scan_stack("main", &s_rtc.info.main_state, &s_rtc.info.main_bt_count, s_rtc.info.main_bt);
+        scan_stack("touch", NULL, NULL, NULL);
         if (s_rtc.info.streak <= GUARD_MAX_STREAK) {
             ESP_LOGE(TAG, "restarting");
             esp_restart();

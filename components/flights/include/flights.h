@@ -69,7 +69,7 @@ enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABEL
 #define FLIGHT_AUTO_COUNT_MIN 3   // auto zoom: aircraft the view should hold
 #define FLIGHT_AUTO_COUNT_MAX 30
 #define FLIGHT_AUTO_COUNT_DEF 12
-enum { MAPSTYLE_ESRI_DARK = 0, MAPSTYLE_ESRI_LIGHT = 1, MAPSTYLE_OSM = 2, MAPSTYLE_ESRI_IMAGERY = 3, MAPSTYLE_COUNT };  // map_style: where the background tiles come from (IMAGERY = Esri satellite photo; OSM and the Esri gray maps may show region or street names)
+enum { MAPSTYLE_ESRI_DARK = 0, MAPSTYLE_ESRI_LIGHT = 1, MAPSTYLE_OSM = 2, MAPSTYLE_ESRI_IMAGERY = 3, MAPSTYLE_PHOTO_GRAY = 4, MAPSTYLE_COUNT };  // map_style: where the background tiles come from (IMAGERY = Esri satellite photo, PHOTO_GRAY = the same photo as a readable gray map, neither carries any text; OSM and the Esri gray maps may show region or street names)
 enum { MAPK_STREETS = 0, MAPK_TILES = 1, MAPK_VECTOR = 2 };  // map type: vector + street tiles when zoomed in (default), photo tiles only, vector only (offline)
 enum { SWEEP_SMOOTH = 0, SWEEP_BEAM = 1, SWEEP_DUAL = 2, SWEEP_LONG = 3 };  // beam: no trail, the cheapest; dual: two opposite beams; long: a slowly fading tail
 

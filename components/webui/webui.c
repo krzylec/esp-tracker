@@ -1349,6 +1349,9 @@ static esp_err_t map_status_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "last_run_s", ms.last_run_s);
         cJSON_AddNumberToObject(o, "flash_tiles", ms.flash_tiles);
         cJSON_AddNumberToObject(o, "flash_free_bytes", ms.flash_free_bytes);
+        cJSON_AddNumberToObject(o, "write_failures", ms.write_failures);
+        cJSON_AddNumberToObject(o, "gc_err", ms.gc_err);
+        cJSON_AddNumberToObject(o, "gc_wipe_ms", ms.gc_wipe_ms);
     }
     return send_json(req, o);
 }
@@ -1722,6 +1725,13 @@ static esp_err_t diag_get_h(httpd_req_t *req)
             char a[12];
             snprintf(a, sizeof(a), "0x%08x", (unsigned)bi.bt[i]);
             cJSON_AddItemToArray(bt, cJSON_CreateString(a));
+        }
+        cJSON_AddNumberToObject(bo, "main_state", bi.main_state);
+        cJSON *mbt = cJSON_AddArrayToObject(bo, "main_stack_code");
+        for (uint8_t i = 0; i < bi.main_bt_count && i < BOOTGUARD_BT_MAX; i++) {
+            char a[12];
+            snprintf(a, sizeof(a), "0x%08x", (unsigned)bi.main_bt[i]);
+            cJSON_AddItemToArray(mbt, cJSON_CreateString(a));
         }
     }
     {   // pet_state_diag() writes a `"pet":{...}` fragment; wrap it so cJSON parses it into the object

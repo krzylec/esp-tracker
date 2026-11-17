@@ -32,6 +32,7 @@ static const char *const STYLE_URL[MAPSTYLE_COUNT] = {
     [MAPSTYLE_ESRI_LIGHT] = ESRI_URL "Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
     [MAPSTYLE_OSM] = OSM_URL,
     [MAPSTYLE_ESRI_IMAGERY] = ESRI_URL "World_Imagery/MapServer/tile/{z}/{y}/{x}",
+    [MAPSTYLE_PHOTO_GRAY] = ESRI_URL "World_Imagery/MapServer/tile/{z}/{y}/{x}",  // same tiles, stored as gray (maptiles_fetch.c)
 };
 
 typedef struct { int z, x, y; uint8_t *g; uint32_t used; } ent_t;
@@ -75,6 +76,7 @@ static volatile uint32_t s_last_run_s;
 static bool style_ok(int s) { return s >= MAPSTYLE_ESRI_DARK && s < MAPSTYLE_COUNT; }
 char mt_cur_sig(void) { return s_tmpl[0] ? 'c' : (char)('0' + s_style); }
 bool mt_cur_color(void) { return !s_tmpl[0] && s_style == MAPSTYLE_ESRI_IMAGERY; }
+bool mt_cur_photo_gray(void) { return !s_tmpl[0] && s_style == MAPSTYLE_PHOTO_GRAY; }
 // light sources (and unknown custom ones) are inverted into the night look; the dark gray source already is dark
 bool mt_cur_invert(void) { return s_tmpl[0] || s_style == MAPSTYLE_ESRI_LIGHT || s_style == MAPSTYLE_OSM; }
 int mt_zmax(void) { return (s_tmpl[0] || s_style == MAPSTYLE_OSM) ? 17 : 16; }  // Esri tiles stop at zoom 16 (imagery has 17, kept equal)
@@ -457,7 +459,8 @@ void mt_prefetch_step(uint8_t *netbuf)
     else s_pre_consec = 0;
     if (downloaded && mt_store_full()) {  // no room left: stop instead of downloading tiles that cannot be stored
         ESP_LOGW(TAG, "prefetch stopped: flash cache full after %d of %d tiles", idx + 1, (int)s_pre_n);
-        prefetch_end(true, "flash cache full", idx + 1);
+        s_retries++;  // like a network failure: a later run tries again (the flash may only be fragmented), a few times, then the map counts as done
+        prefetch_end(s_retries >= MAX_RETRIES, "flash cache full", idx + 1);
     } else if (s_pre_consec >= MAX_CONSEC_FAIL) {
         prefetch_end(false, "network or server unavailable", idx + 1);
     } else if (idx + 1 >= s_pre_n) {
@@ -545,6 +548,7 @@ void maptiles_get_stats(maptiles_stats_t *out)
     out->last_err = s_last_err;
     out->last_run_s = s_last_run_s;
     out->flash_free_bytes = mt_store_free_bytes();
+    mt_store_diag(&out->write_failures, &out->gc_err, &out->gc_wipe_ms);
     out->flash_tiles = mt_store_tile_count();
     out->offline_only = g_mt_offline;
 }

@@ -56,6 +56,7 @@ extern bool g_mt_ready;
 
 char mt_cur_sig(void);                // '0'..'3' = style, 'c' = custom URL
 bool mt_cur_color(void);              // the current source is stored as RGB565 (satellite imagery)
+bool mt_cur_photo_gray(void);          // the source is the satellite photo, converted to the gray map levels
 bool mt_cur_invert(void);             // light source: inverted into the night look
 int mt_zmax(void);                    // deepest tile zoom of the current source
 void mt_build_url(char *out, size_t n, const mt_req_t *r);
@@ -81,6 +82,7 @@ bool mt_store_has(const mt_req_t *r);
 uint8_t *mt_store_read(const mt_req_t *r);             // PSRAM buffer of MT_PACKED bytes or NULL
 bool mt_store_write(const mt_req_t *r, const uint8_t *g);
 bool mt_store_full(void);
+void mt_store_diag(uint32_t *write_failures, int *gc_err, int *gc_wipe_ms);  // fragmentation diagnostics for the stats
 uint32_t mt_store_free_bytes(void);
 uint32_t mt_store_tile_count(void);
 bool mt_store_anchor_get(mt_anchor_t *out);            // false = no anchor (cache empty or from an older version)

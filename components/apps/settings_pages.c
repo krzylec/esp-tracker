@@ -334,7 +334,7 @@ static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
 // indexed by MAPSTYLE_*: the satellite photo and the Esri gray styles carry no names; OpenStreetMap does
 static const char *const MAP_STYLE_NAMES[MAPSTYLE_COUNT] = {
     [MAPSTYLE_ESRI_DARK] = "Esri dark (may show names)", [MAPSTYLE_ESRI_LIGHT] = "Esri light (may show names)",
-    [MAPSTYLE_OSM] = "OpenStreetMap (names)", [MAPSTYLE_ESRI_IMAGERY] = "Satellite photo, no names",
+    [MAPSTYLE_OSM] = "OpenStreetMap (names)", [MAPSTYLE_ESRI_IMAGERY] = "Satellite photo, no names", [MAPSTYLE_PHOTO_GRAY] = "Gray map from photo, no names",
 };
 
 static void build_flights_map(const settings_t *s, const flight_cfg_t *f)

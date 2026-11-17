@@ -12,6 +12,7 @@
 #include "maptiles_internal.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "esp_spiffs.h"
 
 static const char *TAG = "maptiles";
@@ -78,6 +79,28 @@ uint32_t mt_store_free_bytes(void)
 }
 
 // Stores a tile if the flash cache has room. Never wipes the cache for a full partition: the tile just stays in RAM.
+// SPIFFS frees deleted pages only when it garbage-collects, which it does lazily: after a wipe a write can fail although the partition
+// is nearly empty. Collecting just enough for this tile (not the whole partition: every erase stalls the flash cache) fixes that.
+static uint32_t s_write_fail;  // diagnostics (see mt_store_diag)
+static int s_gc_err, s_gc_wipe_ms;
+
+void mt_store_diag(uint32_t *write_failures, int *gc_err, int *gc_wipe_ms)
+{
+    *write_failures = s_write_fail;
+    *gc_err = s_gc_err;
+    *gc_wipe_ms = s_gc_wipe_ms;
+}
+
+static bool write_file(const char *path, const uint8_t *g)
+{
+    FILE *f = fopen(path, "wb");
+    const size_t w = f ? fwrite(g, 1, MT_PACKED, f) : 0;
+    if (f) fclose(f);
+    if (w == MT_PACKED) return true;
+    remove(path);  // ran out of space half way through: drop the partial file
+    return false;
+}
+
 bool mt_store_write(const mt_req_t *r, const uint8_t *g)
 {
     size_t total = 0, used = 0;
@@ -89,12 +112,16 @@ bool mt_store_write(const mt_req_t *r, const uint8_t *g)
     char path[40];
     tile_path(path, sizeof(path), r);
     const bool existed = file_exists(path);
-    FILE *f = fopen(path, "wb");
-    size_t w = f ? fwrite(g, 1, MT_PACKED, f) : 0;
-    if (f) fclose(f);
-    if (w != MT_PACKED) {  // ran out of space half way through: drop the partial file
-        remove(path);
-        if (!s_full) ESP_LOGW(TAG, "tile write failed: cache full, new tiles are kept in RAM only");
+    bool ok = write_file(path, g);
+    if (!ok) {  // deleted pages not collected yet? collect enough for one tile and try once more
+        const esp_err_t gc = esp_spiffs_gc("storage", 2 * MT_PACKED);
+        s_gc_err = (int)gc;
+        ok = gc == ESP_OK && write_file(path, g);
+        if (!ok) ESP_LOGW(TAG, "tile write failed after garbage collection (%s)", esp_err_to_name(gc));
+    }
+    if (!ok) {
+        s_write_fail++;
+        if (!s_full) ESP_LOGW(TAG, "tile cache full: new tiles are kept in RAM only");
         s_full = true;
         return false;
     }
@@ -169,6 +196,16 @@ static void wipe_tiles(void)
 void mt_store_format(char sig)
 {
     wipe_tiles();
+    // unlinked files only mark their pages deleted; collect them now so the download that follows has room (a few erase operations, in
+    // the background tile task; only on a tile source change)
+    size_t total = 0, used = 0;
+    if (esp_spiffs_info("storage", &total, &used) == ESP_OK && total > used) {
+        const int64_t t0 = esp_timer_get_time();
+        const esp_err_t gc = esp_spiffs_gc("storage", (total - used) / 4 * 3);
+        s_gc_err = (int)gc;
+        s_gc_wipe_ms = (int)((esp_timer_get_time() - t0) / 1000);
+        ESP_LOGI(TAG, "cache wiped: garbage collection %s, %lld ms", esp_err_to_name(gc), (long long)((esp_timer_get_time() - t0) / 1000));
+    }
     FILE *m = fopen(FORMAT_MARKER, "wb");
     if (m) fclose(m);
     write_sig(sig);
