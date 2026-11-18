@@ -448,7 +448,8 @@ static int map_view(void)
     return sv ? (MV_VECTOR | MV_DIM | sv) : 0;
 }
 
-#define WX_SAVER_OPACITY_PCT 45      // screensaver overlay: share of the awake opacity (dim, the AMOLED stays calm)
+#define NO_DATA_AFTER_MS 45000u      // the status line says "No data" when the last good reply is older than this (3 refreshes of 15 s)
+#define WX_SAVER_OPACITY_PCT 45     // screensaver overlay: share of the awake opacity (dim, the AMOLED stays calm)
 #define WX_SAVER_RETRY_MS 60000u     // missing tiles are retried this rarely in the saver (awake: 8 s)
 
 static bool wx_wanted(void)
@@ -1393,7 +1394,7 @@ void flights_view_refresh(lv_timer_t *t)
         // artificial traffic the radar switched to by itself. Not in the screensaver: the fixed text would sit there for hours.
         snprintf(b, sizeof(b), "%s", s_f.demo_reason == FLIGHT_DEMO_NO_WIFI ? "DEMO - no Wi-Fi" : "DEMO");
         sc = STATUS_COL_NOT_LIVE;
-    } else if (!s_f.ok) {
+    } else if (!s_f.ok && (s_f.age_ms == UINT32_MAX || s_f.age_ms > NO_DATA_AFTER_MS)) {  // one failed request is not "no data" yet
         snprintf(b, sizeof(b), "No data");  // details are in the statistics overlay (long press)
         sc = 0xffc247;
     }

@@ -106,6 +106,7 @@ static const uint8_t PUBLIC_FEEDS[] = {SRC_ADSBLOL, SRC_ADSBFI, SRC_AIRPLANES_LI
 
 #define FALLBACK_AFTER_FAILS 2                  // failed requests in a row before another feed is tried
 #define FALLBACK_RETURN_US (10 * 60 * 1000000LL)  // the configured feed is tried again this long after it was left
+#define FALLBACK_RETURN_LIMIT_US (30 * 60 * 1000000LL)  // a feed that rate-limited us (429) is left alone longer: it answers 429 again
 #define SRC_NONE 0xFF
 
 // Fallback state; flights task only (the in-use value is also read by the web panel: one byte).
@@ -113,6 +114,7 @@ static uint8_t s_wanted = SRC_NONE;  // configured feed the state below belongs 
 static uint8_t s_alt = SRC_NONE;     // feed that took over, SRC_NONE = the configured one is in use
 static uint8_t s_fails;              // failed requests in a row to the feed in use
 static int64_t s_alt_since_us;
+static bool s_left_for_limit;        // the configured feed was left because of HTTP 429
 static volatile uint8_t s_in_use = SRC_ADSBLOL;
 static int s_last_code;              // HTTP status of the last reply, 0 = none (flights task only)
 #define HTTP_TOO_MANY 429
@@ -144,7 +146,7 @@ static uint8_t pick_source(const flight_cfg_t *c)
         s_alt = SRC_NONE;
         s_fails = 0;
     }
-    if (s_alt != SRC_NONE && esp_timer_get_time() - s_alt_since_us >= FALLBACK_RETURN_US) {
+    if (s_alt != SRC_NONE && esp_timer_get_time() - s_alt_since_us >= (s_left_for_limit ? FALLBACK_RETURN_LIMIT_US : FALLBACK_RETURN_US)) {
         s_alt = SRC_NONE;                      // give the configured feed another chance;
         s_fails = FALLBACK_AFTER_FAILS - 1;    // one more failure and the next feed takes over again
     }
@@ -160,7 +162,10 @@ static void note_result(const flight_cfg_t *c, uint8_t src, bool ok)
     if (s_fails < FALLBACK_AFTER_FAILS) return;
     s_fails = 0;
     const uint8_t next = next_public(src);
-    if (s_alt == SRC_NONE) s_alt_since_us = esp_timer_get_time();
+    if (s_alt == SRC_NONE) {
+        s_alt_since_us = esp_timer_get_time();
+        s_left_for_limit = s_last_code == HTTP_TOO_MANY;
+    }
     s_alt = next == s_wanted ? SRC_NONE : next;  // went round: back on the configured feed
     ESP_LOGW(TAG, "feed %s keeps failing: trying %s", FEEDS[src].name, FEEDS[next].name);
 }
@@ -312,8 +317,8 @@ static void log_outcome(uint8_t src, int n, uint32_t ms)
     ESP_LOGW(TAG, "feed %s failed: %s (after %u ms, %u in a row)", FEEDS[src].name, fs.last_reason, (unsigned)ms, (unsigned)streak);
 }
 
-int flights_fetch(double plat, double plon, int fetch_nm, double clat, double clon, int view_nm, const flight_cfg_t *c,
-                  aircraft_t *out, int max)
+static int fetch_once(double plat, double plon, int fetch_nm, double clat, double clon, int view_nm, const flight_cfg_t *c,
+                      aircraft_t *out, int max)
 {
     const int64_t t0_us = esp_timer_get_time();
     s_requests++;
@@ -334,5 +339,15 @@ int flights_fetch(double plat, double plon, int fetch_nm, double clat, double cl
     }
     log_outcome(src, n, (uint32_t)((esp_timer_get_time() - t0_us) / 1000));
     note_result(c, src, n >= 0);
+    return n;
+}
+
+// A rate-limited feed is replaced at once (note_result), so the request is repeated right away on the feed that took over instead of
+// leaving the radar without data for a whole refresh period.
+int flights_fetch(double plat, double plon, int fetch_nm, double clat, double clon, int view_nm, const flight_cfg_t *c,
+                  aircraft_t *out, int max)
+{
+    int n = fetch_once(plat, plon, fetch_nm, clat, clon, view_nm, c, out, max);
+    if (n < 0 && s_last_code == HTTP_TOO_MANY && !c->source_strict) n = fetch_once(plat, plon, fetch_nm, clat, clon, view_nm, c, out, max);
     return n;
 }

@@ -190,15 +190,23 @@ static void schedule(int what, int ms)
     esp_timer_start_once(s_timer, (int64_t)ms * 1000);
 }
 
-static void apply_sta(const net_t *n)
+static void apply_sta(const net_t *n, const wifi_ap_record_t *seen)
 {
     wifi_config_t sta = {0};
     strlcpy((char *)sta.sta.ssid, n->ssid, sizeof(sta.sta.ssid));
     strlcpy((char *)sta.sta.password, n->pass, sizeof(sta.sta.password));
     sta.sta.threshold.authmode = n->pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
     sta.sta.pmf_cfg.capable = true;
-    // known channel: the connect scan listens on that one channel only, which finds a weak AP far more reliably than a sweep of all
-    if (s_last_chan && !strcmp(n->ssid, s_last_ssid)) sta.sta.channel = s_last_chan;
+    // The connect makes its own short scan and misses an AP that our longer scan just heard (reason 201 for minutes at -80 dBm after
+    // a reset). So pin what is known: the channel and BSSID of the scan result, else the channel of the last association. With both
+    // set the stack goes straight to that AP.
+    if (seen) {
+        sta.sta.channel = seen->primary;
+        memcpy(sta.sta.bssid, seen->bssid, sizeof(sta.sta.bssid));
+        sta.sta.bssid_set = true;
+    } else if (s_last_chan && !strcmp(n->ssid, s_last_ssid)) {
+        sta.sta.channel = s_last_chan;
+    }
     esp_wifi_set_config(WIFI_IF_STA, &sta);
 }
 
@@ -267,7 +275,7 @@ static void on_scan_done(void)
     static wifi_ap_record_t rec[SCAN_MAX];  // static: the system event task has a small stack (runs on that task only)
     uint16_t n = SCAN_MAX;
     if (esp_wifi_scan_get_ap_records(&n, rec) != ESP_OK) n = 0;
-    int best = -1, best_rssi = -1000;
+    int best = -1, best_rec = 0, best_rssi = -1000;
     net_t chosen = {0};
     LOCK();
     cache_store(rec, n);
@@ -277,6 +285,7 @@ static void on_scan_done(void)
         if (rec[i].rssi > best_rssi) {
             best_rssi = rec[i].rssi;
             best = k;
+            best_rec = i;
         }
     }
     if (best >= 0) {
@@ -290,7 +299,7 @@ static void on_scan_done(void)
     UNLOCK();
     if (best >= 0) {
         ESP_LOGI(TAG, "connecting to \"%s\" (%d dBm)", chosen.ssid, best_rssi);
-        apply_sta(&chosen);
+        apply_sta(&chosen, &rec[best_rec]);
         esp_wifi_connect();
     } else if (hold_back_setup_ap()) {
         ESP_LOGW(TAG, "known network not seen in the scan - rescanning (setup AP held back)");
@@ -453,7 +462,7 @@ esp_err_t wifi_mgr_add_network(const char *ssid, const char *pass)
     nets_save();
     chosen = s_nets[i];
     UNLOCK();
-    apply_sta(&chosen);
+    apply_sta(&chosen, NULL);
     s_force = true;
     if (esp_wifi_disconnect() == ESP_OK) s_ignore_disc = true;
     schedule(NEXT_CONNECT, 500);
