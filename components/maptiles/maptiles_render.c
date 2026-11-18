@@ -1,8 +1,7 @@
 // Paints stored tiles into the radar canvas.
 //
-// Two stored tile layouts (see maptiles_fetch.c): gray tiles are 256x256 at 4 bits and go through a 16-entry lookup table (dim,
-// slightly blue night map); imagery tiles are 128x128 RGB565 covering the same area, sampled bilinearly (so scaled 2x) and
-// darkened. The painters pick the pixel format through a function table, never per pixel by an if-chain.
+// Tiles in the RAM cache are 256x256 RGB565 (decoded from the stored JPEG by the tile task, see maptiles_fetch.c). The painters
+// sample them bilinearly and darken them by the map brightness, so the dim photo leaves aircraft and the sweep readable on top.
 //
 // Projections: Web Mercator tiles under a radar that is centered on lat/lon. Narrow views map screen pixels linearly. Wide views
 // (>= MT_AZ_MIN_NM) use an azimuthal equidistant projection like the radar and the vector map: each screen pixel is mapped back
@@ -30,8 +29,7 @@ static bool view_for(view_t *v, double lat, double lon, float px_per_nm)
     const double mpp_need = 1852.0 / px_per_nm;  // meters per screen pixel
     int z = (int)lround(log2(156543.03392 * cosl / mpp_need) + 0.25);  // one tile pixel is 0.6 .. 1.2 screen pixels: thin lines are not skipped
     if (z < 2) z = 2;
-    const int zmax = mt_zmax();
-    if (z > zmax) z = zmax;
+    if (z > MT_ZMAX) z = MT_ZMAX;
     const double world = (double)(1 << z) * MT_TILE;
     const double lr = lat * M_PI / 180.0;
     v->z = z;
@@ -133,59 +131,34 @@ int mt_collect_tiles(double lat, double lon, int radius_px, int screen_px, int r
     return n;
 }
 
-// ---------- pixel formats ----------
-typedef struct { uint16_t lut[16]; int gain; } pix_ctx_t;
-// lx, ly: position inside the 256x256 tile area, in tile pixels (0..256)
-typedef uint16_t (*pix_fn)(const pix_ctx_t *c, const uint8_t *tile, float lx, float ly);
-
-static uint16_t pix_gray(const pix_ctx_t *c, const uint8_t *tile, float lx, float ly)
-{
-    const int px = (((int)ly & (MT_TILE - 1)) << 8) + ((int)lx & (MT_TILE - 1));
-    return c->lut[(tile[px >> 1] >> ((px & 1) << 2)) & 15];
-}
-
+// ---------- pixel format ----------
+// Tiles in the RAM cache are 256x256 RGB565 (decoded from the stored JPEG). gain: map brightness in 1/256.
+// lx, ly: position inside the 256x256 tile area, in tile pixels (0..256); bilinear, so a scaled tile stays smooth.
 static int mix4(int a, int b, int c, int d, int w00, int w10, int w01, int w11) { return (a * w00 + b * w10 + c * w01 + d * w11) >> 8; }
 
-static uint16_t pix_color(const pix_ctx_t *c, const uint8_t *tile, float lx, float ly)
+static uint16_t pix_color(int gain, const uint8_t *tile, float lx, float ly)
 {
-    const float max = (float)(MT_COLOR_DIM - 1);
-    float u = lx * 0.5f - 0.5f, v = ly * 0.5f - 0.5f;  // sample centers sit at half pixels
+    const float max = (float)(MT_TILE - 1);
+    float u = lx - 0.5f, v = ly - 0.5f;  // sample centers sit at half pixels
     u = u < 0 ? 0 : u > max ? max : u;
     v = v < 0 ? 0 : v > max ? max : v;
     const int i0 = (int)u, j0 = (int)v;
-    const int i1 = i0 < MT_COLOR_DIM - 1 ? i0 + 1 : i0, j1 = j0 < MT_COLOR_DIM - 1 ? j0 + 1 : j0;
+    const int i1 = i0 < MT_TILE - 1 ? i0 + 1 : i0, j1 = j0 < MT_TILE - 1 ? j0 + 1 : j0;
     const int fu = (int)((u - (float)i0) * 16.0f), fv = (int)((v - (float)j0) * 16.0f);  // 0..15
     const int w00 = (16 - fu) * (16 - fv), w10 = fu * (16 - fv), w01 = (16 - fu) * fv, w11 = fu * fv;  // sum 256
     const uint16_t *t = (const uint16_t *)tile;
-    const uint16_t p00 = t[j0 * MT_COLOR_DIM + i0], p10 = t[j0 * MT_COLOR_DIM + i1];
-    const uint16_t p01 = t[j1 * MT_COLOR_DIM + i0], p11 = t[j1 * MT_COLOR_DIM + i1];
+    const uint16_t p00 = t[j0 * MT_TILE + i0], p10 = t[j0 * MT_TILE + i1];
+    const uint16_t p01 = t[j1 * MT_TILE + i0], p11 = t[j1 * MT_TILE + i1];
     int r = mix4(p00 >> 11, p10 >> 11, p01 >> 11, p11 >> 11, w00, w10, w01, w11);
     int g = mix4((p00 >> 5) & 63, (p10 >> 5) & 63, (p01 >> 5) & 63, (p11 >> 5) & 63, w00, w10, w01, w11);
     int b = mix4(p00 & 31, p10 & 31, p01 & 31, p11 & 31, w00, w10, w01, w11);
-    r = (r * c->gain) >> 8;
-    g = (g * c->gain) >> 8;
-    b = (b * c->gain) >> 8;
+    r = (r * gain) >> 8;
+    g = (g * gain) >> 8;
+    b = (b * gain) >> 8;
     if (r > 31) r = 31;
     if (g > 63) g = 63;
     if (b > 31) b = 31;
     return (uint16_t)((r << 11) | (g << 5) | b);
-}
-
-static const pix_fn PIX_FN[2] = {pix_gray, pix_color};  // index: mt_cur_color()
-
-// 4-bit level -> night-map color: a dim, slightly blue basemap (vectors are drawn brighter on top of it)
-static void ctx_init(pix_ctx_t *c)
-{
-    const int bright = g_mt_bright;
-    for (int i = 0; i < 16; i++) {
-        int g = i * 8 + (i > 9 ? (i - 9) * 10 : 0);  // roads and labels (high levels) pop: up to 180 at 100 %
-        g = g * bright / 100;
-        if (g > 255) g = 255;
-        int r = (g * 3) >> 2, b = g + (g >> 2);
-        if (b > 255) b = 255;
-        c->lut[i] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
-    }
-    c->gain = bright * COLOR_GAIN_256 / 100;
 }
 
 // ---------- painters ----------
@@ -195,8 +168,7 @@ typedef struct {
     double lat, lon;
     float px_per_nm;
     view_t v;
-    pix_ctx_t ctx;
-    pix_fn fn;
+    int gain;     // brightness in 1/256 (see pix_color)
 } paint_t;
 
 // Narrow view: screen pixels map linearly to tile pixels. Returns true when tiles are still missing.
@@ -233,7 +205,7 @@ static bool paint_mercator(const paint_t *p)
                 cur = mt_tile_get(v->z, ((tx % ntiles) + ntiles) % ntiles, ty, &wait);
                 if (!cur && wait) missing = true;
             }
-            if (cur) row[x] = p->fn(&p->ctx, cur, Xp - tx_off * (float)MT_TILE, ly);
+            if (cur) row[x] = pix_color(p->gain, cur, Xp - tx_off * (float)MT_TILE, ly);
         }
     }
     xSemaphoreGive(g_mt_mx);
@@ -278,7 +250,7 @@ static bool az_row(const paint_t *p, const az_t *az, const float *nodes, int ng,
             cur->t = mt_tile_get(p->v.z, tx % ntiles, ty, &wait);
             if (!cur->t && wait) miss = true;
         }
-        if (cur->t) row[x] = p->fn(&p->ctx, cur->t, X - (float)(tx * MT_TILE), Y - (float)(ty * MT_TILE));
+        if (cur->t) row[x] = pix_color(p->gain, cur->t, X - (float)(tx * MT_TILE), Y - (float)(ty * MT_TILE));
     }
     return miss;
 }
@@ -314,8 +286,7 @@ void maptiles_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
     if (complete) *complete = true;
     paint_t p = {.dst = dst, .w = w, .cx = cx, .cy = cy, .radius_px = radius_px, .lat = lat, .lon = lon, .px_per_nm = px_per_nm};
     if (!g_mt_ready || !view_for(&p.v, lat, lon, px_per_nm)) return;
-    ctx_init(&p.ctx);
-    p.fn = PIX_FN[mt_cur_color() ? 1 : 0];
+    p.gain = g_mt_bright * COLOR_GAIN_256 / 100;
     const bool missing = radius_px / px_per_nm >= MT_AZ_MIN_NM ? paint_azimuth(&p) : paint_mercator(&p);
     ESP_LOGD(TAG, "paint z=%d center %.4f,%.4f: %s", p.v.z, lat, lon, missing ? "tiles missing (requested)" : "complete");
     if (complete) *complete = !missing;

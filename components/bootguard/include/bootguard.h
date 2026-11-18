@@ -16,7 +16,7 @@ typedef struct {
     uint32_t main_bt[BOOTGUARD_BT_MAX];
 } bootguard_info_t;
 
-/** First thing in app_main: starts the watchdog task. If boot_guard_ui_up() is not called in time it logs where the LVGL task is
+/** First thing in app_main: starts the watchdog task. If boot_guard_ui_up() is not called in time it logs where the LVGL and main tasks are
  *  blocked, keeps that in RTC memory and restarts the chip (a white screen that never recovers). */
 void bootguard_start(void);
 /** The UI is running: stop watching and clear the restart streak. */

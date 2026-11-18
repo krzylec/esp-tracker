@@ -1,5 +1,6 @@
-// Boot hang guard: the display start has been seen to hang (white screen, no Wi-Fi, nothing on serial) after a reset. The cause is
-// not known yet, so this both recovers (restart) and records where the LVGL task was blocked.
+// Boot hang guard: the display start has been seen to hang (white screen, no Wi-Fi, nothing on serial) after a reset. 0.41.0 found one
+// cause (a brightness command racing the first LVGL flush, see third_party/README.md); the guard stays to recover (restart) from
+// any other and to record where the LVGL and main tasks were blocked.
 #include "bootguard.h"
 #include <stdio.h>
 #include <string.h>
@@ -14,7 +15,7 @@ static const char *TAG = "bootguard";
 
 #define GUARD_TIMEOUT_MS 15000   // a normal boot reaches the UI in about 3 s
 #define GUARD_MAX_STREAK 5       // then stop restarting: a persistent fault would only loop (the log stays readable)
-#define GUARD_MAGIC 0xB007600Du
+#define GUARD_MAGIC 0xB007600Eu  // change it whenever bootguard_info_t changes: an OTA restart keeps RTC memory of the old layout
 #define GUARD_STACK 3072         // internal RAM: the task has to run while the system is in a bad state
 #define GUARD_PRIO 5
 #define STACK_SCAN_MAX_WORDS 1024
@@ -23,7 +24,6 @@ static const char *TAG = "bootguard";
 
 static RTC_NOINIT_ATTR struct { uint32_t magic; bootguard_info_t info; } s_rtc;
 static volatile bool s_ui_up;
-
 
 static void scan_stack(const char *name, uint8_t *state, uint8_t *count, uint32_t *out)
 {

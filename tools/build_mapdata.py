@@ -4,7 +4,7 @@ major roads), OurAirports. Usage: python build_mapdata.py [scratch_dir]
 
 VMP2 layout (little endian):
   header   u32 magic 0x32504D56 ('VMP2'), u32 nrec[8] (records per kind), u32 ncity, u32 napt          (44 bytes)
-  records  grouped by kind in this order: 0 coast, 1 country border, 2 admin-1 border, 3 river, 4 road, 5 lake ring, 6 urban ring (unused, empty), 7 runway
+  records  grouped by kind in this order: 0 coast, 1 country border, 2 admin-1 border, 3 river, 4 road, 5 lake ring, 6 urban ring, 7 runway
            (a runway is a normal 2-point record: its two ends; length and direction come from the geometry)
            each: u16 npts, int16 bbox minlon,minlat,maxlon,maxlat (centi-degrees, rounded outwards),
                  int32 lon0_e4, int32 lat0_e4 (first point, 1e-4 degree), (npts-1) x (int16 dlon, int16 dlat) in 1e-4 degree
@@ -22,14 +22,16 @@ PAVED = ("ASP", "CON", "PEM", "BIT", "TAR", "PAV", "MAC")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "components", "vectormap", "data", "world.bin")
 MAGIC = 0x32504D56
-BUDGET = 2700 * 1024
-MIN_POP_EU = 15000      # towns: place names come from here because the map tiles carry no labels
-MIN_POP_WORLD = 50000
+RING_MAX = 1500          # keep in sync with RING_MAX in components/vectormap/vectormap.c
+BUDGET = 2950 * 1024     # app OTA slot is 6 MB: keep >= 600 KB free with the rest of the firmware
+MIN_POP_EU = 10000     # towns: place names come from here because the map tiles carry no labels
+MIN_POP_WORLD = 30000
 EU_BOX = (-25.0, 45.0, 34.0, 72.0)  # lon min/max, lat min/max
 
 # per layer: Douglas-Peucker tolerance in degrees (scaled together when the budget is exceeded)
-TOL = {"coast": 0.002, "border": 0.004, "admin1": 0.006, "river": 0.005, "road": 0.006, "lake": 0.004, "urban": 0.005}
-URBAN_MIN_KM2 = 30.0
+TOL = {"coast": 0.002, "border": 0.004, "admin1": 0.006, "river": 0.005, "road": 0.006, "lake": 0.004, "urban": 0.012}
+URBAN_KEEP = 3500        # largest built-up areas kept (smaller ones are invisible at radar scales)
+URBAN_MAX_SPAN = 1.2     # degrees: a ring wider or taller than this is a blob, not a city
 
 
 def fetch(name, urls, scratch):
@@ -134,6 +136,18 @@ def rings_from(geo, accept=None, min_area=0.0):
     return res
 
 
+def urban_rings(geo):
+    """Largest ne_10m_urban_areas exterior rings; oversized rings are skipped (the encoder simplifies them strongly)."""
+    cand = []
+    for ring in rings_from(geo):
+        xs = [p[0] for p in ring]; ys = [p[1] for p in ring]
+        if max(xs) - min(xs) > URBAN_MAX_SPAN or max(ys) - min(ys) > URBAN_MAX_SPAN: continue
+        area = abs(sum(ring[i - 1][0] * ring[i][1] - ring[i][0] * ring[i - 1][1] for i in range(len(ring)))) / 2
+        cand.append((area, ring))
+    cand.sort(key=lambda c: -c[0])
+    return [r for _, r in cand[:URBAN_KEEP]]
+
+
 def chain(segs):
     """Joins polylines that share end points into longer ones (Natural Earth ships many tiny pieces; every record costs
     18 bytes of header, so fewer and longer records are smaller and faster to cull)."""
@@ -170,7 +184,7 @@ def chain(segs):
 
 def load_layers(scratch):
     """Parses the Natural Earth files once (cached as a pickle: parsing 100 MB of GeoJSON is slow)."""
-    cache = os.path.join(scratch, "layers_v4.pkl")
+    cache = os.path.join(scratch, "layers_v5.pkl")
     if os.path.exists(cache):
         return pickle.load(open(cache, "rb"))
     def js(name):
@@ -186,7 +200,7 @@ def load_layers(scratch):
     L["river"] = chain(L["river"])
     L["road"] = chain(lines_from(js("ne_10m_roads"), lambda p: p.get("featurecla") == "Road" and p.get("scalerank", 99) <= 4))
     L["lake"] = rings_from(js("ne_10m_lakes"), lambda p: p.get("scalerank", 99) <= 8, 0.0004)
-    L["urban"] = []  # urban-area fills are no longer drawn: the layer is left empty (the format keeps its slot)
+    L["urban"] = urban_rings(js("ne_10m_urban_areas"))
     pickle.dump(L, open(cache, "wb"))
     return L
 
@@ -205,6 +219,7 @@ def encode_layer(name, raw, tol):
             seg = dp(seg, tol)
         q = quantize(seg)
         if len(q) < (3 if name in CLOSED else 2): continue
+        if name in CLOSED and len(q) > RING_MAX: continue  # the firmware's ring buffer holds RING_MAX vertices
         if name not in CLOSED and max(abs(q[-1][0] - q[0][0]), abs(q[-1][1] - q[0][1])) < 30 and len(q) < 4: continue  # < 3 km stub
         # split very long polylines (uint16 point count)
         step = 60000
@@ -322,7 +337,6 @@ if __name__ == "__main__":
     scratch = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "mapdata")
     os.makedirs(scratch, exist_ok=True)
     L = load_layers(scratch)
-    L["urban"] = []  # cached layers may still hold the old urban rings
     cities, airports = cities_and_airports(scratch)
     runways = runways_from_csv(scratch, airports)
     print("runways: %d" % len(runways))

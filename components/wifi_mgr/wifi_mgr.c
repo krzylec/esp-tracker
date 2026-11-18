@@ -26,6 +26,16 @@ void dns_server_start(void);
 #define TRIES_PER_NETWORK 3
 #define RESCAN_MS 30000
 #define SETUP_AP_TIMEOUT_MS (5 * 60 * 1000)
+// After a link that worked is lost, keep rescanning for this long before the setup AP comes up: on a weak signal (about -80 dBm)
+// a short dropout fails a few reconnects in a row, and the AP would pull the radio away and look like "asks to connect again".
+#define LINK_LOSS_GRACE_US (3 * 60 * 1000000LL)
+#define LOST_RESCAN_MS 4000
+#define STA_INACTIVE_S 20      // seconds without a beacon before the link counts as lost
+#define SCAN_DWELL_MIN_MS 150  // per channel, active scan (13 channels: a scan takes about 2-5 s)
+#define SCAN_DWELL_MAX_MS 400
+// The first scan after a reset often misses a weak network (and the router may still hold the old association): the same hold-back
+// applies to the first minute after boot, so a saved network is retried before the setup AP appears.
+#define BOOT_GRACE_US (60 * 1000000LL)
 
 typedef struct {
     char ssid[33];
@@ -53,6 +63,11 @@ static bool s_connected, s_ap, s_user_setup, s_failed;
 static bool s_my_scan, s_panel_scan, s_force, s_ignore_disc;
 static int s_next;
 static int s_ap_clients;
+static char s_last_ssid[33];       // network of the last association and its channel (0 = unknown), see apply_sta
+static uint8_t s_last_chan;
+static bool s_had_link;            // an IP was obtained since boot
+static int64_t s_lost_us;          // when the last working link dropped
+static uint32_t s_drops;           // link losses since boot (diagnostics)
 static char s_ip[16];
 static bool s_mdns_up;
 static char s_ap_pw[16];
@@ -182,6 +197,8 @@ static void apply_sta(const net_t *n)
     strlcpy((char *)sta.sta.password, n->pass, sizeof(sta.sta.password));
     sta.sta.threshold.authmode = n->pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
     sta.sta.pmf_cfg.capable = true;
+    // known channel: the connect scan listens on that one channel only, which finds a weak AP far more reliably than a sweep of all
+    if (s_last_chan && !strcmp(n->ssid, s_last_ssid)) sta.sta.channel = s_last_chan;
     esp_wifi_set_config(WIFI_IF_STA, &sta);
 }
 
@@ -195,7 +212,8 @@ static void start_scan(void)
         schedule(NEXT_SCAN, 8000);
         return;
     }
-    wifi_scan_config_t sc = {0};
+    // the default dwell (about 120 ms per channel) misses an AP at -80 dBm or weaker; a longer one hears its beacons / probe responses
+    wifi_scan_config_t sc = {.scan_time.active = {.min = SCAN_DWELL_MIN_MS, .max = SCAN_DWELL_MAX_MS}};
     s_my_scan = true;
     if (esp_wifi_scan_start(&sc, false) != ESP_OK) {
         s_my_scan = false;
@@ -232,6 +250,16 @@ static void cache_store(const wifi_ap_record_t *rec, int n)  // caller holds the
     }
 }
 
+// A network that was good before (or a fresh boot) is more likely a missed scan than a changed environment, so the setup AP waits:
+// the AP would pull the radio off the channel and the user sees "asks to connect again". The scan itself dwells longer per channel
+// (see start_scan), which is the actual fix for a weak signal; this only covers what it still misses.
+static bool hold_back_setup_ap(void)
+{
+    if (s_ap) return false;
+    const int64_t now = esp_timer_get_time();
+    return now < BOOT_GRACE_US || (s_had_link && now - s_lost_us < LINK_LOSS_GRACE_US);
+}
+
 static void on_scan_done(void)
 {
     if (!s_my_scan) return;  // a scan started from the panel is handled by wifi_mgr_scan()
@@ -264,6 +292,9 @@ static void on_scan_done(void)
         ESP_LOGI(TAG, "connecting to \"%s\" (%d dBm)", chosen.ssid, best_rssi);
         apply_sta(&chosen);
         esp_wifi_connect();
+    } else if (hold_back_setup_ap()) {
+        ESP_LOGW(TAG, "known network not seen in the scan - rescanning (setup AP held back)");
+        schedule(NEXT_SCAN, LOST_RESCAN_MS);
     } else {
         ESP_LOGW(TAG, "no usable known network in range -> setup AP");
         start_ap();
@@ -273,7 +304,11 @@ static void on_scan_done(void)
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
+    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
+        const wifi_event_sta_connected_t *c = data;
+        strlcpy(s_last_ssid, (const char *)c->ssid, sizeof(s_last_ssid));
+        s_last_chan = c->channel;
+    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         if (s_n > 0) schedule(NEXT_SCAN, 200);
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
         on_scan_done();
@@ -282,6 +317,14 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
         if (s_ap_clients > 0) s_ap_clients--;
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        const wifi_event_sta_disconnected_t *d = data;
+        if (s_connected) {
+            s_lost_us = esp_timer_get_time();
+            s_drops++;
+            ESP_LOGW(TAG, "link lost (reason %d, rssi %d, drop #%u)", d->reason, d->rssi, (unsigned)s_drops);
+        } else {
+            ESP_LOGW(TAG, "connect attempt failed (reason %d)", d->reason);
+        }
         s_connected = false;
         s_ip[0] = 0;
         if (s_ignore_disc) {  // we disconnected on purpose to switch network
@@ -302,6 +345,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             s_cur = -1;
             s_failed = true;
             UNLOCK();
+            s_last_chan = 0;  // the router may have moved to another channel: the next connect scans them all
             ESP_LOGW(TAG, "giving up on \"%s\" for now", s_target);
             schedule(NEXT_SCAN, 1000);
         }
@@ -309,6 +353,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         ip_event_got_ip_t *e = data;
         snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
         s_connected = true;
+        s_had_link = true;
         LOCK();
         if (s_cur >= 0) s_fail[s_cur] = 0;
         s_failed = false;
@@ -351,6 +396,12 @@ esp_err_t wifi_mgr_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    // Mains-powered and the signal is weak: modem sleep misses beacons (bcn_timeout) and drops the link, so keep the radio awake.
+    if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK) ESP_LOGW(TAG, "could not disable Wi-Fi power save");
+    // Weak signal: 20 MHz channels hear further, and a few missed beacons must not end the link (default timeout is 6 s: the
+    // "link lost, reason 200 (beacon timeout)" drops seen at about -75 dBm).
+    if (esp_wifi_set_bandwidth(WIFI_IF_STA, WIFI_BW_HT20) != ESP_OK) ESP_LOGW(TAG, "could not set 20 MHz bandwidth");
+    if (esp_wifi_set_inactive_time(WIFI_IF_STA, STA_INACTIVE_S) != ESP_OK) ESP_LOGW(TAG, "could not set the beacon timeout");
     if (s_n == 0) start_ap();  // nothing saved: straight to setup
     ESP_LOGI(TAG, "%d saved network(s)", s_n);
     return ESP_OK;

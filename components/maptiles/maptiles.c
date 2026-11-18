@@ -1,8 +1,8 @@
-// Map tiles for the radar background: public API, tile source state, RAM tile cache and the prefetch ("load the map once").
+// Satellite photo tiles for the radar background: public API, RAM tile cache and the prefetch ("load the map once").
 //
-// Files of the component: maptiles_store.c (flash cache), maptiles_fetch.c (download, decode, tile task), maptiles_render.c
-// (projections, painters), this file. The map of the user's place is downloaded once: maptiles_follow_location() (run by the
-// tile task every minute) starts a prefetch of all radar zoom levels when the place, the tile source or the zoom presets changed.
+// Files of the component: maptiles_store.c (flash cache of JPEGs), maptiles_fetch.c (download, JPEG decode, tile task),
+// maptiles_render.c (projections, painters), this file. The map of the user's place is downloaded once: maptiles_follow_location()
+// (run by the tile task every minute) starts a prefetch of all radar zoom levels when the place or the zoom presets changed.
 // After a prefetch completed, tiles are only read from flash and never requested from the network (offline mode); a user "Download
 // the map" always starts a fresh run. Until the first completed prefetch, tiles are also fetched on demand for the visible area.
 #include <math.h>
@@ -23,17 +23,8 @@ static const char *TAG = "maptiles";
 #define MAX_ABSENT 32
 #define MAX_CONSEC_FAIL 5             // a prefetch gives up after this many failed tiles in a row (network down)
 #define MAX_RETRIES 3                 // runs that ended with failed tiles before the missing tiles are given up
-#define OSM_URL "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
-#define ESRI_URL "https://server.arcgisonline.com/ArcGIS/rest/services/"
-// Tile sources (map_style in the flights config). Esri tiles carry no labels (the radar draws city names itself), need no key and
-// are JPEG; zoom 16 is the deepest level they have. A non-empty custom URL (map_url) overrides the style.
-static const char *const STYLE_URL[MAPSTYLE_COUNT] = {
-    [MAPSTYLE_ESRI_DARK] = ESRI_URL "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
-    [MAPSTYLE_ESRI_LIGHT] = ESRI_URL "Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}",
-    [MAPSTYLE_OSM] = OSM_URL,
-    [MAPSTYLE_ESRI_IMAGERY] = ESRI_URL "World_Imagery/MapServer/tile/{z}/{y}/{x}",
-    [MAPSTYLE_PHOTO_GRAY] = ESRI_URL "World_Imagery/MapServer/tile/{z}/{y}/{x}",  // same tiles, stored as gray (maptiles_fetch.c)
-};
+#define STATS_LOCK_MS 200             // how long the status handler waits for the RAM cache (a painter holds it while it draws)
+#define DECODE_LOG_EVERY 25          // one I line per this many decoded tiles (count, average and last decode time)
 
 typedef struct { int z, x, y; uint8_t *g; uint32_t used; } ent_t;
 
@@ -42,7 +33,6 @@ QueueHandle_t g_mt_q;
 volatile uint32_t g_mt_gen;
 volatile int g_mt_bright = 150;       // map background brightness in percent (applied when painting: no re-download needed)
 volatile bool g_mt_offline;
-volatile bool g_mt_sig_wipe;
 volatile int64_t g_mt_fail_until_us;
 bool g_mt_ready;
 
@@ -52,8 +42,6 @@ static int s_npending;
 static mt_req_t s_absent[MAX_ABSENT];     // tiles known to be neither in RAM nor in flash (offline mode: they are not requested again)
 static int s_nabsent, s_absent_next;
 static uint32_t s_clock;
-static char s_tmpl[128] = "";             // custom URL template (empty = use the style's)
-static int s_style;                       // MAPSTYLE_*
 
 // prefetch state: the list is written by a caller while idle, then worked off by the tile task
 static mt_req_t s_pre[MT_PREFETCH_MAX];
@@ -71,28 +59,9 @@ static uint32_t s_empty_hash;
 // diagnostics
 static volatile int s_last_http, s_last_err;
 static volatile uint32_t s_last_run_s;
-
-// ---------- tile source ----------
-static bool style_ok(int s) { return s >= MAPSTYLE_ESRI_DARK && s < MAPSTYLE_COUNT; }
-char mt_cur_sig(void) { return s_tmpl[0] ? 'c' : (char)('0' + s_style); }
-bool mt_cur_color(void) { return !s_tmpl[0] && s_style == MAPSTYLE_ESRI_IMAGERY; }
-bool mt_cur_photo_gray(void) { return !s_tmpl[0] && s_style == MAPSTYLE_PHOTO_GRAY; }
-// light sources (and unknown custom ones) are inverted into the night look; the dark gray source already is dark
-bool mt_cur_invert(void) { return s_tmpl[0] || s_style == MAPSTYLE_ESRI_LIGHT || s_style == MAPSTYLE_OSM; }
-int mt_zmax(void) { return (s_tmpl[0] || s_style == MAPSTYLE_OSM) ? 17 : 16; }  // Esri tiles stop at zoom 16 (imagery has 17, kept equal)
-
-void mt_build_url(char *out, size_t n, const mt_req_t *r)
-{
-    const char *t = s_tmpl[0] ? s_tmpl : STYLE_URL[style_ok(s_style) ? s_style : MAPSTYLE_ESRI_DARK];
-    size_t o = 0;
-    while (*t && o + 12 < n) {
-        if (!strncmp(t, "{z}", 3)) { o += snprintf(out + o, n - o, "%d", r->z); t += 3; }
-        else if (!strncmp(t, "{x}", 3)) { o += snprintf(out + o, n - o, "%d", r->x); t += 3; }
-        else if (!strncmp(t, "{y}", 3)) { o += snprintf(out + o, n - o, "%d", r->y); t += 3; }
-        else out[o++] = *t++;
-    }
-    out[o] = 0;
-}
+static volatile int s_dec_last_ms, s_dec_max_ms, s_dec_last_err;
+static volatile uint32_t s_dec_ok, s_dec_fail;
+static uint32_t s_dec_total_ms;           // written by the tile task only
 
 // ---------- RAM cache (call with g_mt_mx held, except the mt_* functions that take it themselves) ----------
 static const uint8_t *cache_find(int z, int x, int y)
@@ -183,79 +152,36 @@ void mt_stats_note_failure(int http, esp_err_t err)
     s_last_err = (int)err;
 }
 
-// ---------- tile source changes ----------
-// Another tile source makes the cached tiles (different look, different server) useless: drop the RAM tiles at once and let the
-// tile task wipe the flash cache. Called by the setters below, from any thread.
-static void source_changed_check(void)
+// Called by the tile task after each decode attempt (jpeg_err 0 = ok). The decode time is the cost the radar waits for when a zoom
+// level is shown for the first time after the tile left the RAM cache.
+void mt_stats_note_decode(int ms, int jpeg_err)
 {
-    if (!g_mt_ready || mt_cur_sig() == mt_store_sig() || g_mt_sig_wipe) return;
-    xSemaphoreTake(g_mt_mx, portMAX_DELAY);
-    for (int i = 0; i < MT_RAM_TILES; i++) {
-        heap_caps_free(s_ent[i].g);
-        s_ent[i] = (ent_t){0};
+    s_dec_last_err = jpeg_err;
+    if (jpeg_err) {
+        s_dec_fail++;
+        return;
     }
-    absent_clear_locked();
-    xSemaphoreGive(g_mt_mx);
-    s_pre_run++;                 // a running prefetch would fetch the old source's tiles
-    s_pre_done = s_pre_n;
-    g_mt_offline = false;
-    g_mt_sig_wipe = true;
-    mt_req_t wake = {-1, 0, 0};
-    xQueueSend(g_mt_q, &wake, 0);
-    g_mt_gen++;
-}
-
-void mt_handle_wipe(void)
-{
-    if (!g_mt_sig_wipe) return;
-    ESP_LOGI(TAG, "tile source changed: clearing the tile cache (the follow check downloads the map again)");
-    mt_store_format(mt_cur_sig());
-    absent_clear();
-    g_mt_sig_wipe = false;
-    g_mt_gen++;
-}
-
-void maptiles_set_url(const char *tmpl)
-{
-    char t[sizeof(s_tmpl)];
-    strlcpy(t, tmpl ? tmpl : "", sizeof(t));  // empty: the style's own server
-    if (strcmp(t, s_tmpl)) {
-        strlcpy(s_tmpl, t, sizeof(s_tmpl));
-        g_mt_fail_until_us = 0;
-        source_changed_check();
-    }
-}
-
-void maptiles_set_style(int style)
-{
-    if (!style_ok(style)) style = MAPSTYLE_ESRI_DARK;
-    if (style != s_style) {
-        s_style = style;
-        g_mt_fail_until_us = 0;
-        source_changed_check();
-    }
+    s_dec_last_ms = ms;
+    if (ms > s_dec_max_ms) s_dec_max_ms = ms;
+    s_dec_total_ms += (uint32_t)ms;
+    if (++s_dec_ok % DECODE_LOG_EVERY == 0)
+        ESP_LOGI(TAG, "%u tiles decoded: average %u ms, last %d ms, max %d ms, %u failed, internal free %u largest %u", (unsigned)s_dec_ok,
+                 (unsigned)(s_dec_total_ms / s_dec_ok), ms, s_dec_max_ms, (unsigned)s_dec_fail,
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 }
 
 void maptiles_set_brightness(int pct) { g_mt_bright = pct < 40 ? 40 : pct > 250 ? 250 : pct; }
 uint32_t maptiles_generation(void) { return g_mt_gen; }
 
 // ---------- start ----------
-static void apply_cfg(void)
-{
-    flight_cfg_t c;
-    flights_cfg_get(&c);
-    s_style = style_ok(c.map_style) ? c.map_style : MAPSTYLE_ESRI_DARK;
-    strlcpy(s_tmpl, c.map_url, sizeof(s_tmpl));
-}
-
 esp_err_t maptiles_start(void)
 {
     esp_err_t err = mt_store_mount();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "tile cache not mounted (%s): tiles will be fetched every time", esp_err_to_name(err));
     } else {
-        apply_cfg();  // the tile source (style / custom URL) comes from the flights config, which is loaded before this runs
-        mt_store_open(mt_cur_sig());
+        mt_store_open();
     }
     g_mt_mx = xSemaphoreCreateMutex();
     g_mt_q = xQueueCreate(MT_MAX_PENDING, sizeof(mt_req_t));
@@ -297,13 +223,10 @@ static int zoom_count(const flight_cfg_t *c)
     return c->zoom_n < 1 ? 1 : c->zoom_n > FLIGHT_ZOOM_MAX_N ? FLIGHT_ZOOM_MAX_N : c->zoom_n;
 }
 
-// What the downloaded map depends on: the tile source and the zoom presets (the place is compared separately).
+// What the downloaded map depends on: the zoom presets (the place is compared separately).
 static uint32_t cfg_hash(const flight_cfg_t *c)
 {
     uint32_t h = 2166136261u;
-    const uint8_t style = c->map_url[0] ? 0xFF : (uint8_t)(style_ok(c->map_style) ? c->map_style : MAPSTYLE_ESRI_DARK);
-    h = fnv(h, &style, 1);
-    h = fnv(h, c->map_url, strnlen(c->map_url, sizeof(c->map_url)));
     const int n = zoom_count(c);
     for (int i = 0; i < n; i++) h = fnv(h, &c->zoom_nm[i], sizeof(c->zoom_nm[i]));
     return h;
@@ -375,8 +298,6 @@ esp_err_t maptiles_prefetch_here(int *total)
 {
     flight_cfg_t c;
     flights_cfg_get(&c);
-    maptiles_set_url(c.map_url);  // make sure the tile source follows the saved config even when the radar was never opened
-    maptiles_set_style(c.map_style);
     double lat, lon;
     const char *src;
     location_get(&lat, &lon, &src);
@@ -404,7 +325,7 @@ static void prefetch_begin_run(void)
     const bool moved = have && dist_km(s_pre_lat, s_pre_lon, a.lat, a.lon) > MT_ANCHOR_KM;
     if (moved || (!have && mt_store_tile_count() > 0)) {  // tiles of another place (or of an unknown one) would only fill the flash
         ESP_LOGI(TAG, "%s: clearing the tile cache", moved ? "new location" : "no anchor for the stored tiles");
-        mt_store_format(mt_cur_sig());
+        mt_store_format();
         absent_clear();
         g_mt_gen++;
     }
@@ -413,7 +334,7 @@ static void prefetch_begin_run(void)
     mt_store_anchor_save(&running);
     s_pre_t0_us = esp_timer_get_time();
     s_pre_started = true;
-    ESP_LOGI(TAG, "prefetch start: %d tiles around %.4f,%.4f, source %c%s", (int)s_pre_n, s_pre_lat, s_pre_lon, mt_cur_sig(),
+    ESP_LOGI(TAG, "prefetch start: %d tiles around %.4f,%.4f%s", (int)s_pre_n, s_pre_lat, s_pre_lon,
              s_pre_forced ? " (user request)" : "");
 }
 
@@ -440,24 +361,25 @@ void mt_prefetch_step(uint8_t *netbuf)
     const int idx = s_pre_done;
     if (idx >= s_pre_n) return;
     const mt_req_t p = s_pre[idx];
-    bool failed = false, downloaded = false;
+    bool failed = false, downloaded = false, unstored = false;
     if (!mt_store_has(&p)) {
         mt_fetch_res_t res;
-        heap_caps_free(mt_fetch_tile(&p, netbuf, true, &res));
-        if (res.st == MT_FETCH_RETRY) {  // back-off after a failure, or a wipe is pending: try this tile again
+        mt_fetch_tile(&p, netbuf, true, false, &res);  // stores the JPEG; decoding waits until the radar needs the tile
+        if (res.st == MT_FETCH_RETRY) {  // back-off after a failure: try this tile again
             vTaskDelay(pdMS_TO_TICKS(200));
             return;
         }
         if (res.st == MT_FETCH_ABSENT) mt_stats_note_failure(0, ESP_ERR_NO_MEM);  // no download buffer
         failed = res.st == MT_FETCH_FAILED || res.st == MT_FETCH_ABSENT;
         downloaded = res.st == MT_FETCH_NET;
+        unstored = downloaded && !res.stored;
         if (failed) vTaskDelay(pdMS_TO_TICKS(1500));  // network trouble: slow down
     }
     vTaskDelay(pdMS_TO_TICKS(30));
-    if (run != s_pre_run) return;  // cancelled meanwhile (tile source changed)
+    if (run != s_pre_run) return;  // cancelled meanwhile (a new run replaced it)
     if (failed) { s_pre_failed++; s_pre_consec++; }
     else s_pre_consec = 0;
-    if (downloaded && mt_store_full()) {  // no room left: stop instead of downloading tiles that cannot be stored
+    if (unstored) {  // the JPEG did not reach the flash: no room left: stop instead of downloading tiles that cannot be stored
         ESP_LOGW(TAG, "prefetch stopped: flash cache full after %d of %d tiles", idx + 1, (int)s_pre_n);
         s_retries++;  // like a network failure: a later run tries again (the flash may only be fragmented), a few times, then the map counts as done
         prefetch_end(s_retries >= MAX_RETRIES, "flash cache full", idx + 1);
@@ -479,7 +401,7 @@ void mt_prefetch_step(uint8_t *netbuf)
 static const char *follow_reason(const mt_anchor_t *a, uint32_t hash, double lat, double lon)
 {
     if (!a) return "no anchor (cache empty or from an older version)";
-    if (a->hash != hash) return "tile source or zoom presets changed";
+    if (a->hash != hash) return "zoom presets changed";
     if (dist_km(lat, lon, a->lat, a->lon) > MT_ANCHOR_KM) return "moved more than 20 km";
     if (!a->complete) return "previous prefetch incomplete";
     return NULL;
@@ -491,8 +413,6 @@ esp_err_t maptiles_follow_location(void)
     flight_cfg_t c;
     flights_cfg_get(&c);
     if (c.map_kind == MAPK_VECTOR || c.map_mode == MAP_OFF) return ESP_OK;
-    maptiles_set_url(c.map_url);
-    maptiles_set_style(c.map_style);
     if (mt_prefetch_active()) return ESP_OK;
     double lat, lon;
     const char *src;
@@ -533,7 +453,19 @@ void maptiles_get_stats(maptiles_stats_t *out)
 {
     if (!out) return;
     memset(out, 0, sizeof(*out));
-    out->style = s_tmpl[0] ? -1 : s_style;
+    out->tiles_ram = -1;  // unknown when the painter holds the cache for a long time
+    if (g_mt_mx && xSemaphoreTake(g_mt_mx, pdMS_TO_TICKS(STATS_LOCK_MS)) == pdTRUE) {
+        out->tiles_ram = 0;
+        for (int i = 0; i < MT_RAM_TILES; i++)
+            if (s_ent[i].g) out->tiles_ram++;
+        xSemaphoreGive(g_mt_mx);
+    }
+    out->decode_ok = s_dec_ok;
+    out->decode_failures = s_dec_fail;
+    out->decode_last_ms = s_dec_last_ms;
+    out->decode_max_ms = s_dec_max_ms;
+    out->decode_avg_ms = s_dec_ok ? (int)(s_dec_total_ms / s_dec_ok) : 0;
+    out->decode_last_err = s_dec_last_err;
     mt_anchor_t a;
     if (mt_store_anchor_get(&a)) {
         out->anchor_lat = a.lat;

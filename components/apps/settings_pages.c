@@ -32,6 +32,29 @@ static const char *DIST_NAME[] = {"nm", "km", "miles"};
 static const char *LABEL_NAME[] = {"None", "Callsign", "Type", "Altitude", "Call + alt"};
 static const char *LABELRANK_NAME[] = {"Nearest", "Lowest", "Fastest", "Highest"};
 static const char *MAP_NAME[] = {"Off", "After wake", "Always"};
+static const char *WX_NAME[] = {"Off", "Awake", "Awake+saver"};  // indexed by WX_*
+
+const wx_color_preset_t WX_COLOR_PRESETS[] = {
+    {"Radar colours", WX_COLOR_RAINVIEWER, {0, 0, 0}},
+    {"Gray", WX_COLOR_GRAY, {0, 0, 0}},
+    {"White", WX_COLOR_CUSTOM, {0xF0, 0xF0, 0xF0}},
+    {"Cyan", WX_COLOR_CUSTOM, {0x30, 0xD0, 0xE8}},
+    {"Blue", WX_COLOR_CUSTOM, {0x40, 0x70, 0xFF}},
+    {"Orange", WX_COLOR_CUSTOM, {0xFF, 0x98, 0x20}},
+    {"Green", WX_COLOR_CUSTOM, {0x40, 0xE0, 0x60}},
+    {"Pink", WX_COLOR_CUSTOM, {0xFF, 0x70, 0xB8}},
+};
+const int WX_COLOR_PRESET_N = (int)(sizeof(WX_COLOR_PRESETS) / sizeof(WX_COLOR_PRESETS[0]));
+
+int wx_color_preset_find(const flight_cfg_t *f)
+{
+    for (int i = 0; i < WX_COLOR_PRESET_N; i++) {
+        const wx_color_preset_t *p = &WX_COLOR_PRESETS[i];
+        if (p->mode != f->wx_color_mode) continue;
+        if (p->mode != WX_COLOR_CUSTOM || memcmp(p->rgb, f->wx_color_rgb, sizeof(p->rgb)) == 0) return i;
+    }
+    return -1;
+}
 static const char *SWEEP_NAME[] = {"Smooth trail", "Beam only", "Dual beam", "Long tail"};
 static const char *SMOOTH_NAME[FLIGHT_SMOOTH_COUNT] = {"Off", "Normal", "High", "Max"};
 
@@ -331,23 +354,20 @@ static void build_flights_feed(const settings_t *s, const flight_cfg_t *f)
     row_text("Distance", DIST_NAME[f->unit_dist > 2 ? 0 : f->unit_dist], A_UNIT_DIST);
 }
 
-// indexed by MAPSTYLE_*: the satellite photo and the Esri gray styles carry no names; OpenStreetMap does
-static const char *const MAP_STYLE_NAMES[MAPSTYLE_COUNT] = {
-    [MAPSTYLE_ESRI_DARK] = "Esri dark (may show names)", [MAPSTYLE_ESRI_LIGHT] = "Esri light (may show names)",
-    [MAPSTYLE_OSM] = "OpenStreetMap (names)", [MAPSTYLE_ESRI_IMAGERY] = "Satellite photo, no names", [MAPSTYLE_PHOTO_GRAY] = "Gray map from photo, no names",
-};
-
 static void build_flights_map(const settings_t *s, const flight_cfg_t *f)
 {
     row_text("Radar look", ">", NAV(P_RADAR, LOOK_AWAKE));
     row_text("Map background", MAP_NAME[f->map_mode > 2 ? 0 : f->map_mode], A_MAPMODE);
-    row_text("Map type", f->map_kind == MAPK_TILES ? "Background only" : f->map_kind == MAPK_VECTOR ? "Vector only" : "Vector + background", A_MAPKIND);
+    row_text("Map type", f->map_kind == MAPK_TILES ? "Satellite" : "Vector", A_MAPKIND);
     if (f->map_kind != MAPK_VECTOR) {
-        row_text("Map style", MAP_STYLE_NAMES[f->map_style < MAPSTYLE_COUNT ? f->map_style : 0], A_MAPSTYLE);
         row_slider("Map brightness", SL_MAPBRIGHT, 40, 250, f->map_bright < 40 ? 150 : f->map_bright);
         row_text("Download map now", ">", A_MAPDL);
     }
-    row_switch("Weather radar", SW_WX, f->wx_mode != 0);
+    row_text("Weather radar", WX_NAME[f->wx_mode > WX_AWAKE_SAVER ? WX_OFF : f->wx_mode], A_WXMODE);
+    {
+        const int ci = wx_color_preset_find(f);
+        row_text("Weather colour", ci >= 0 ? WX_COLOR_PRESETS[ci].name : "Custom", A_WXCOLOR);
+    }
     row_slider("Weather opacity", SL_WXOP, 20, 100, f->wx_opacity < 20 ? 60 : f->wx_opacity);
     row_switch("Animate weather", SW_WXANIM, f->wx_anim);
     row_switch("Demo data", SW_DEMO, s->flights_demo);

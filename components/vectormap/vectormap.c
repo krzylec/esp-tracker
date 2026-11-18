@@ -1,6 +1,6 @@
 // Offline vector map from an embedded binary (Natural Earth 10m layers, OurAirports airports). Format VMP2, little endian:
 //   header  u32 magic 0x32504D56, u32 nrec[8], u32 ncity, u32 napt  (44 bytes)
-//   records grouped by kind: 0 coast, 1 country border, 2 admin-1 border, 3 river, 4 road, 5 lake ring, 6 urban ring (empty), 7 runway (2-point records);
+//   records grouped by kind: 0 coast, 1 country border, 2 admin-1 border, 3 river, 4 road, 5 lake ring, 6 urban ring, 7 runway (2-point records);
 //           each {u16 npts, int16 bbox minlon,minlat,maxlon,maxlat (centi-deg), int32 lon0_e4, int32 lat0_e4,
 //           (npts-1) x (int16 dlon, int16 dlat) in 1e-4 degree}; rings (5, 6) are closed implicitly
 //   cities  {int16 lon, int16 lat (centi-deg), u8 rank, u8 namelen, name};  airports {int32 lon_e5, int32 lat_e5, u8 kind, char icao[4]}
@@ -13,8 +13,22 @@
 #include "vectormap.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
 
 static const char *TAG = "vectormap";
+static vm_stats_t s_stats;
+static int64_t s_last_log_us;
+
+static portMUX_TYPE s_stats_mux = portMUX_INITIALIZER_UNLOCKED;  // the web server reads what the LVGL thread writes
+
+void vectormap_get_stats(vm_stats_t *out)
+{
+    if (!out) return;
+    portENTER_CRITICAL(&s_stats_mux);
+    *out = s_stats;
+    portEXIT_CRITICAL(&s_stats_mux);
+}
 
 extern const uint8_t world_start[] asm("_binary_world_bin_start");
 extern const uint8_t world_end[] asm("_binary_world_bin_end");
@@ -25,7 +39,14 @@ extern const uint8_t world_end[] asm("_binary_world_bin_end");
 #define N_KINDS 8
 #define HDR_BYTES 44
 #define REC_HDR 18
-#define RING_MAX 1500
+#define RING_MAX 1500  // keep in sync with tools/build_mapdata.py
+#define URBAN_MAX_NM 250     // built-up areas are drawn up to this view radius
+#define URBAN_FILL_ALPHA 9   // 0..32
+#define LAKE_FILL_ALPHA 22
+#define LABEL_BIG_H 22       // box height of the large (rank 0-1) city labels, montserrat 20
+#define LABEL_BIG_CHAR_W 10
+#define LABEL_SMALL_CHAR_W 7
+#define STATS_LOG_MIN_US 3000000LL  // the view-change log is rate limited
 
 enum { K_COAST, K_BORDER, K_ADMIN1, K_RIVER, K_ROAD, K_LAKE, K_URBAN, K_RUNWAY };
 
@@ -240,9 +261,9 @@ static bool rec_visible(const view_t *v, const uint8_t *r)
     return lon_overlap(v, rd16(r + 2) * 0.01f * DEG, rd16(r + 6) * 0.01f * DEG);
 }
 
-enum { ST_COAST, ST_BORDER, ST_ADMIN, ST_RIVER, ST_ROAD, ST_LAKE_OUT, ST_COAST_DIM, ST_BORDER_DIM };
+enum { ST_COAST, ST_BORDER, ST_ADMIN, ST_RIVER, ST_ROAD, ST_LAKE_OUT, ST_COAST_DIM, ST_BORDER_DIM, ST_URBAN_OUT, ST_COUNT };
 
-typedef struct { uint16_t col[8]; } palette_t;
+typedef struct { uint16_t col[ST_COUNT]; } palette_t;
 
 static void draw_seg(const view_t *v, int style, const palette_t *pal, int x0, int y0, int x1, int y1)
 {
@@ -267,7 +288,8 @@ static void draw_seg(const view_t *v, int style, const palette_t *pal, int x0, i
             else line_aa(v, x0, y0 + 1, x1, y1 + 1, pal->col[style], 16);
         }
         break;
-    case ST_LAKE_OUT: line_aa(v, x0, y0, x1, y1, pal->col[style], 22); break;
+    case ST_LAKE_OUT: line_aa(v, x0, y0, x1, y1, pal->col[style], 26); break;
+    case ST_URBAN_OUT: line_aa(v, x0, y0, x1, y1, pal->col[style], 24); break;
     case ST_BORDER:  line(v, x0, y0, x1, y1, pal->col[style], v->wd >= 3 ? 8 : 4); break;
     case ST_ADMIN:   line(v, x0, y0, x1, y1, pal->col[style], v->wd >= 3 ? 4 : 2); break;
     case ST_BORDER_DIM: line(v, x0, y0, x1, y1, pal->col[style], 3); break;
@@ -395,16 +417,17 @@ static bool box_in_disk(const view_t *v, const box_t *c)
 }
 
 static void add_label(const view_t *v, vm_label_t *labels, box_t *boxes, int *n, int max, int px, int py, const char *name,
-                      int len, bool airport, int rank)
+                      int len, bool airport, int rank, bool big)
 {
     if (*n >= max) return;
     if (len > 15) len = 15;
-    box_t c = {px + 5, py - 7, px + 5 + len * 7 + 2, py + 7};
+    const int half_h = big ? LABEL_BIG_H / 2 : 7, char_w = big ? LABEL_BIG_CHAR_W : LABEL_SMALL_CHAR_W;
+    box_t c = {px + 5, py - half_h, px + 5 + len * char_w + 2, py + half_h};
     if (c.x1 - v->cx < 30 && c.x2 - v->cx > -30 && abs(py - v->cy) < 30) return;  // keep the center (own position) clear
     if (!box_in_disk(v, &c) || !box_free(boxes, *n, &c)) return;
     boxes[*n] = c;
     labels[*n].x = (int16_t)c.x1;
-    labels[*n].y = (int16_t)(py - 8);
+    labels[*n].y = (int16_t)(big ? py - half_h : py - 8);
     labels[*n].airport = airport;
     labels[*n].rank = (uint8_t)rank;
     memcpy(labels[*n].text, name, len);
@@ -456,9 +479,10 @@ static void draw_runways(const view_t *v, int view_nm, const vm_theme_t *th)
     }
 }
 
-// all records of one ring kind: soft fill and optional outline
-static void draw_rings(const view_t *v, int kind, uint16_t fill, int alpha, int outline_style, const palette_t *pal)
+// all records of one ring kind: soft fill and optional outline; returns the number of rings drawn
+static int draw_rings(const view_t *v, int kind, uint16_t fill, int alpha, int outline_style, const palette_t *pal)
 {
+    int drawn = 0;
     for (uint32_t i = s_first[kind]; i < s_first[kind + 1]; i++) {
         const uint8_t *r = world_start + s_off[i];
         if (!rec_visible(v, r)) continue;
@@ -468,13 +492,17 @@ static void draw_rings(const view_t *v, int kind, uint16_t fill, int alpha, int 
         int n = ring_collect(v, r);
         if (n >= 3) fill_ring(v, n, fill, alpha);
         if (outline_style >= 0) draw_poly(v, r, outline_style, pal, true);
+        drawn++;
     }
+    return drawn;
 }
 
 int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double lat, double lon, float px_per_nm,
                      int view_nm, unsigned flags, vm_label_t *labels, int max_labels)
 {
     if (!dst || !map_init()) return 0;
+    const int64_t t_start_us = esp_timer_get_time();
+    int urban_drawn = 0;
     const bool dim = (flags & VM_F_DIM) != 0;
     if (max_labels > VM_MAX_LABELS) max_labels = VM_MAX_LABELS;
     if (!labels) max_labels = 0;
@@ -506,6 +534,7 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
     pal.col[ST_RIVER] = vm_col565(th->river, bp);
     pal.col[ST_ROAD] = vm_col565(th->road, bp);
     pal.col[ST_LAKE_OUT] = vm_col565(th->lake, bp);
+    pal.col[ST_URBAN_OUT] = vm_col565(th->urban, bp);
     const int sp = s_saver_pct;  // screensaver: very faint lines only, scaled by the saver detail level
     pal.col[ST_COAST_DIM] = vm_col565(th->coast, 25 * sp / 100);
     pal.col[ST_BORDER_DIM] = vm_col565(th->border, 18 * sp / 100);
@@ -517,8 +546,11 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
         }
     } else {
         // level of detail by view radius; fills first, then lines from faint to bright; each layer can be switched off
-        // urban-area fills are off: they were too large and blobby, the OSM tiles already show built-up areas
-        if ((s_layers & VM_L_LAKE) && view_nm <= 250) draw_rings(&v, K_LAKE, vm_col565(th->lake_fill, 100), 15, ST_LAKE_OUT, &pal);
+        // built-up areas (simplified, size-limited rings from the data builder) belong to the city layer; water is drawn over them
+        if ((s_layers & VM_L_CITY) && view_nm <= URBAN_MAX_NM)
+            urban_drawn = draw_rings(&v, K_URBAN, vm_col565(th->urban_fill, 100), URBAN_FILL_ALPHA, ST_URBAN_OUT, &pal);
+        if ((s_layers & VM_L_LAKE) && view_nm <= 250)
+            draw_rings(&v, K_LAKE, vm_col565(th->lake_fill, 100), LAKE_FILL_ALPHA, ST_LAKE_OUT, &pal);
         if ((s_layers & VM_L_RIVER) && view_nm <= 250) draw_kind(&v, K_RIVER, ST_RIVER, &pal);
         if ((s_layers & VM_L_ROAD) && view_nm <= 100) draw_kind(&v, K_ROAD, ST_ROAD, &pal);
         if ((s_layers & VM_L_ADMIN) && view_nm <= 500) draw_kind(&v, K_ADMIN1, ST_ADMIN, &pal);
@@ -534,8 +566,8 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
     const bool want_cities = dim ? (flags & VM_F_CITIES) != 0 : (s_layers & VM_L_CITY) != 0;
     const bool want_apts = dim ? (flags & VM_F_AIRPORTS) != 0 : (s_layers & VM_L_AIRPORT) != 0;
     // Level of detail by view radius. Saver: rank 0 always, rank 1 up to 250 nm, never the small ones.
-    // Awake (the tiles carry no names, so places come from here): rank 0 always, 1 to 500 nm, 2 to 250 nm, 3 to 60 nm.
-    const int max_rank = dim ? (view_nm <= 250 ? 1 : 0) : (view_nm <= 60 ? 3 : view_nm <= 250 ? 2 : view_nm <= 500 ? 1 : 0);
+    // Awake (the map carries no raster names, so places come from here): rank 0 always, 1 to 1000 nm, 2 to 500 nm, 3 to 120 nm.
+    const int max_rank = dim ? (view_nm <= 250 ? 1 : 0) : (view_nm <= 120 ? 3 : view_nm <= 500 ? 2 : view_nm <= 1000 ? 1 : 0);
     // dot color / size per rank (index 0..3)
     const int dp = dim ? 32 * sp / 100 : 100;  // screensaver: dimmed
     const uint16_t dot_col[4] = {vm_col565(th->city[0], dp), vm_col565(th->city[1], dp), vm_col565(th->city[2], dp), vm_col565(th->city[3], dp)};
@@ -573,17 +605,18 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
             const uint8_t *cq = cand[k].q;
             const int px = cand[k].px, py = cand[k].py, nl = cq[5];
             const uint16_t col = dot_col[pass];
-            if (pass == 0) {  // largest cities: a ring around the dot
-                for (int a = -2; a <= 2; a++)
-                    for (int b = -2; b <= 2; b++)
-                        if (abs(a) + abs(b) <= 3) put(&v, px + a, py + b, col);
-            } else if (pass <= 2) {
+            if (pass <= 1) {  // large cities: a filled disc, radius 3 (rank 0) or 2 (rank 1)
+                const int rr = pass == 0 ? 3 : 2;
+                for (int a = -rr; a <= rr; a++)
+                    for (int b = -rr; b <= rr; b++)
+                        if (a * a + b * b <= rr * rr + 1) put(&v, px + a, py + b, col);
+            } else if (pass == 2) {
                 for (int a = -1; a <= 1; a++)
                     for (int b = -1; b <= 1; b++) put(&v, px + a, py + b, col);
             } else {
                 put(&v, px, py, col); put(&v, px + 1, py, col); put(&v, px, py + 1, col); put(&v, px + 1, py + 1, col);
             }
-            add_label(&v, labels, boxes, &n, max_labels, px, py, (const char *)cq + 6, nl, false, pass);
+            add_label(&v, labels, boxes, &n, max_labels, px, py, (const char *)cq + 6, nl, false, pass, !dim && pass <= 1);
         }
     }
     const int max_kind = !want_apts ? -1 : view_nm <= 60 ? 1 : view_nm <= 250 ? 0 : -1;  // no airports on the continental views
@@ -599,8 +632,17 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
             if (dx * dx + dy * dy > (radius_px - 5) * (radius_px - 5)) continue;
             static const int8_t RING[8][2] = {{-2, 0}, {2, 0}, {0, -2}, {0, 2}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
             for (int k = 0; k < 8; k++) put(&v, px + RING[k][0], py + RING[k][1], apt_col);
-            add_label(&v, labels, boxes, &n, max_labels, px, py, (const char *)q + 9, 4, true, 0);
+            add_label(&v, labels, boxes, &n, max_labels, px, py, (const char *)q + 9, 4, true, 0, false);
         }
+    }
+    const int64_t now_us = esp_timer_get_time();
+    portENTER_CRITICAL(&s_stats_mux);
+    s_stats = (vm_stats_t){.urban_rings = (uint16_t)urban_drawn, .labels = (uint16_t)n, .render_ms = (uint32_t)((now_us - t_start_us) / 1000)};
+    portEXIT_CRITICAL(&s_stats_mux);
+    if (now_us - s_last_log_us >= STATS_LOG_MIN_US) {  // rate limited: renders happen on view changes only
+        s_last_log_us = now_us;
+        ESP_LOGI(TAG, "render %d nm: %u urban rings, %u labels, %u ms%s", view_nm, (unsigned)s_stats.urban_rings, (unsigned)s_stats.labels,
+                 (unsigned)s_stats.render_ms, dim ? " (dim)" : "");
     }
     return n;
 }

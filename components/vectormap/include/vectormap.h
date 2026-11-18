@@ -45,11 +45,21 @@ uint16_t vm_col565(uint32_t hex, int pct);
 typedef struct {
     const char *name;
     uint32_t coast, border, admin, river, lake, lake_fill, road, runway, runway_edge;
+    uint32_t urban, urban_fill;  // built-up area outline and its faint fill (stands out from roads and water)
     uint32_t city[4];  // dot color per city rank 0..3
     uint32_t airport, label, label_apt;
     uint32_t ring, axis, ring_text, north, wedge, beam, own, dash;  // radar face: rings, cross, distance text, N mark, sweep, own position, data-edge ring
     uint32_t plane[VM_PLANE_STOPS];  // aircraft colors from low to high (altitude, speed): the radar blends smoothly between the stops
 } vm_theme_t;
+
+/** Counters of the last vectormap_render call (diagnostics). */
+typedef struct {
+    uint16_t urban_rings;  // built-up area rings drawn
+    uint16_t labels;       // labels placed (cities + airports)
+    uint32_t render_ms;
+} vm_stats_t;
+
+void vectormap_get_stats(vm_stats_t *out);
 
 int vm_theme_count(void);
 /** Theme by index; an out-of-range index returns theme 0 (Classic). */

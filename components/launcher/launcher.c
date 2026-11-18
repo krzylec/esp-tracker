@@ -19,6 +19,7 @@ static const char *TAG = "launcher";
 #define HOME_ANIM_MS 60
 #define WAKE_MS 600          // touch newer than this wakes the screensaver
 #define DRIFT_STEP_MS 30000  // OLED burn-in protection: the whole picture moves by one pixel this often (too slow to notice)
+#define BRIGHTNESS_LOCK_MS 500  // longest wait for the display lock when another task changes the brightness
 
 static const app_t *s_apps[LAUNCHER_MAX_APPS];
 static int s_n;
@@ -228,17 +229,23 @@ static void apply_brightness(void)
         s_preview_on = false;
     }
     int t = target_brightness();
-    if (t != s_applied_bright) {
-        s_applied_bright = t;
-        bsp_display_brightness_set(t);
-    }
+    if (t != s_applied_bright && bsp_display_brightness_set(t) == ESP_OK) s_applied_bright = t;  // a failed set is retried by idle_tick
 }
 
+// Called from the LVGL thread and from other tasks (web server, settings listener). The display lock keeps the brightness state and
+// the panel command consistent with the LVGL thread; it is bounded so a busy or stuck LVGL thread cannot hang a web request, and if
+// it times out idle_tick applies the new value on its next run (s_applied_bright = -1 forces that).
 void launcher_refresh_brightness(void)
 {
+    const bool locked = bsp_display_lock(BRIGHTNESS_LOCK_MS) == ESP_OK;
     s_preview_on = false;
     s_applied_bright = -1;
+    if (!locked) {
+        ESP_LOGW(TAG, "brightness refresh: display lock timeout after %d ms, left to the idle tick", BRIGHTNESS_LOCK_MS);
+        return;
+    }
     apply_brightness();
+    bsp_display_unlock();
 }
 
 void launcher_fit_changed(void)

@@ -26,10 +26,10 @@ enum { LOOK_AWAKE = 0, LOOK_SAVER = 1 };
 
 enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NAV_BASE are navigation: base + page + (ctx << 8)
     A_BACK = 1, A_SAVER_T, A_SAVER_MODE, A_NIGHT_START, A_NIGHT_END, A_ROT, A_TZ, A_STYLE, A_LOCSRC,
-    A_UNIT_ALT, A_UNIT_SPD, A_UNIT_DIST, A_SMOOTH, A_SWEEP_STYLE, A_LABELS, A_LABELRANK, A_RINGS, A_TRAILS, A_MAPMODE, A_MAPKIND, A_MAPSTYLE, A_MAPDL, A_THEME, A_LINEWIDTH,
+    A_UNIT_ALT, A_UNIT_SPD, A_UNIT_DIST, A_SMOOTH, A_SWEEP_STYLE, A_LABELS, A_LABELRANK, A_RINGS, A_TRAILS, A_MAPMODE, A_MAPKIND, A_MAPDL, A_WXMODE, A_WXCOLOR, A_THEME, A_LINEWIDTH,
     A_SCAN, A_PHONE, A_PICK, A_CONNECT_SAVED, A_FORGET, A_RESTART, A_SAVER_CLK, A_SOUND, A_PCLEAN_H, A_FEED,
     SL_BRIGHT, SL_SAVER_DIM, SL_NIGHT_BRIGHT, SL_SWEEP_S, SL_RADIUS, SL_REFRESH, SL_VOLUME, SL_FIT, SL_FITX, SL_FITY,
-    SW_NIGHT, SW_24H, SW_SECONDS, SW_HOMECLK, SW_MAPSAVER, SW_SAVAPT, SW_SAVCITY, SW_DEMO, SL_MAXAC, SW_WX, SW_WXANIM, SL_WXOP, SL_MAPBRIGHT, SL_LINEBRIGHT,
+    SW_NIGHT, SW_24H, SW_SECONDS, SW_HOMECLK, SW_MAPSAVER, SW_SAVAPT, SW_SAVCITY, SW_DEMO, SL_MAXAC, SW_WXANIM, SL_WXOP, SL_MAPBRIGHT, SL_LINEBRIGHT,
     SL_DETAIL, SL_PCLEAN_MIN, SL_DEMOCNT,
     SW_NIGHT_HOME, SW_NIGHT_SAVCLK, SW_NIGHT_RTEXT, SW_PCLEAN, SW_NIGHT_SIM, SW_FEED_STRICT,
     SW_GPS_SIM, SW_CLOCK_TAP,
@@ -44,6 +44,17 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
 };
 #define NAV_BASE 100000
 #define NAV(p, ctx) (NAV_BASE + (p) + ((ctx) << 8))
+
+/** Weather overlay colour presets cycled by the A_WXCOLOR row (touch colour picking is too heavy; the panel has a free picker). */
+typedef struct {
+    const char *name;
+    uint8_t mode;     // WX_COLOR_*
+    uint8_t rgb[3];   // tint for WX_COLOR_CUSTOM, unused otherwise
+} wx_color_preset_t;
+extern const wx_color_preset_t WX_COLOR_PRESETS[];
+extern const int WX_COLOR_PRESET_N;
+/** Index of the preset matching the config, or -1 (a colour picked in the panel). */
+int wx_color_preset_find(const flight_cfg_t *f);
 
 /** Widgets of the open Settings screen (NULL while the app is closed). */
 typedef struct {

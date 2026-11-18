@@ -1,29 +1,30 @@
 // Flash cache of the map tiles: files in the SPIFFS partition "storage" mounted at /tiles.
 //
-// Files: g<z>_<x>_<y> (one 32 KB tile each), format5 (cache format marker), style (one character: the tile source the tiles came
-// from), anchor (place and settings of the last prefetch). The partition is shared with the launcher's background pictures (bg*),
-// which a wipe never touches.
+// Files: g<z>_<x>_<y> (one JPEG exactly as the server sent it, about 20 KB), format6 (cache format marker), anchor (place and
+// settings of the last prefetch). The partition is shared with the launcher's background pictures (bg*), which a wipe never touches.
 //
-// Cache format: format4 caches (gray tiles only) stay valid for the gray sources and are upgraded in place to format5, which adds
-// the RGB565 imagery tiles. The source character tells which of the two tile layouts the files use.
+// Cache format: format6 holds JPEG files. Older caches (format4/5: 32 KB gray or 128x128 tiles, a "style" file) are not readable
+// as JPEG, so a cache without the format6 marker is wiped on the first start and downloaded again.
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
 #include "maptiles_internal.h"
-#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_spiffs.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "maptiles";
 
-#define FORMAT_MARKER "/tiles/format5"
-#define LEGACY_MARKER "/tiles/format4"   // gray-only cache of the previous firmware
-#define STYLE_FILE "/tiles/style"
+#define FORMAT_MARKER "/tiles/format6"
 #define ANCHOR_FILE "/tiles/anchor"
-#define MIN_FREE_BYTES (MT_PACKED + MT_PACKED / 8 + 3 * 4096)  // SPIFFS needs free blocks to write and garbage collect
+#define SPIFFS_BLOCK 4096                // SPIFFS needs free blocks to write and garbage collect
+#define WIPE_GC_BYTES (4 * MT_JPEG_MAX)  // collected right after a wipe: room for the first tiles of the download
+#define GC_BUDGET_US (3 * 1000000LL)     // one collection attempt stops after this long (a call is about 10 block erases)
+#define GC_RETRY_US (10 * 1000000LL)     // a full cache tries to collect again this rarely
+#define GC_PAUSE_MS 20
 
-static char s_sig;                       // source of the tiles in the flash cache, 0 = unknown
 static volatile bool s_full;             // no room for another tile: prefetch stops, on-demand tiles stay in RAM
 static uint32_t s_tiles;                 // tile files in the cache
 static mt_anchor_t s_anchor;
@@ -53,19 +54,25 @@ bool mt_store_has(const mt_req_t *r)
     return file_exists(path);
 }
 
-uint8_t *mt_store_read(const mt_req_t *r)
+// Reads the stored JPEG into buf (cap bytes). A file that fills the whole buffer is treated as invalid (a tile is never that big).
+bool mt_store_read(const mt_req_t *r, uint8_t *buf, size_t cap, size_t *len)
 {
     char path[40];
     tile_path(path, sizeof(path), r);
     FILE *f = fopen(path, "rb");
-    if (!f) return NULL;
-    uint8_t *g = heap_caps_malloc(MT_PACKED, MALLOC_CAP_SPIRAM);
-    if (g && fread(g, 1, MT_PACKED, f) != MT_PACKED) {
-        heap_caps_free(g);
-        g = NULL;
-    }
+    if (!f) return false;
+    const size_t n = fread(buf, 1, cap, f);
     fclose(f);
-    return g;
+    if (n == 0 || n >= cap) return false;
+    *len = n;
+    return true;
+}
+
+void mt_store_remove(const mt_req_t *r)
+{
+    char path[40];
+    tile_path(path, sizeof(path), r);
+    if (remove(path) == 0 && s_tiles) s_tiles--;
 }
 
 bool mt_store_full(void) { return s_full; }
@@ -81,8 +88,10 @@ uint32_t mt_store_free_bytes(void)
 // Stores a tile if the flash cache has room. Never wipes the cache for a full partition: the tile just stays in RAM.
 // SPIFFS frees deleted pages only when it garbage-collects, which it does lazily: after a wipe a write can fail although the partition
 // is nearly empty. Collecting just enough for this tile (not the whole partition: every erase stalls the flash cache) fixes that.
+// s_full is cleared by the next write that goes through, so a prefetch retry continues once the flash has room again.
 static uint32_t s_write_fail;  // diagnostics (see mt_store_diag)
 static int s_gc_err, s_gc_wipe_ms;
+static int64_t s_gc_try_us;  // last collection attempt of mt_store_write
 
 void mt_store_diag(uint32_t *write_failures, int *gc_err, int *gc_wipe_ms)
 {
@@ -91,20 +100,38 @@ void mt_store_diag(uint32_t *write_failures, int *gc_err, int *gc_wipe_ms)
     *gc_wipe_ms = s_gc_wipe_ms;
 }
 
-static bool write_file(const char *path, const uint8_t *g)
+// CONFIG_SPIFFS_GC_MAX_RUNS limits one esp_spiffs_gc() call to a few block erases and it then returns ESP_ERR_NOT_FINISHED although it
+// made progress (a wiped cache leaves hundreds of deleted pages). Calling again finishes the job; the pause lets the idle task feed the
+// watchdog between the long flash erases (the tiles task runs at a higher priority and would otherwise starve it).
+// Bounded by a time budget: the SPIFFS lock is held during each call, so a long collection would block every other SPIFFS user (the
+// launcher's background pictures). What is not done stays done: the next attempt continues from the erased blocks.
+static esp_err_t gc_until_done(size_t bytes)
+{
+    const int64_t t0 = esp_timer_get_time();
+    esp_err_t err = ESP_FAIL;
+    do {
+        err = esp_spiffs_gc("storage", bytes);
+        if (err != ESP_ERR_NOT_FINISHED) break;
+        vTaskDelay(pdMS_TO_TICKS(GC_PAUSE_MS));
+    } while (esp_timer_get_time() - t0 < GC_BUDGET_US);
+    return err;
+}
+
+static bool write_file(const char *path, const uint8_t *data, size_t len)
 {
     FILE *f = fopen(path, "wb");
-    const size_t w = f ? fwrite(g, 1, MT_PACKED, f) : 0;
+    const size_t w = f ? fwrite(data, 1, len, f) : 0;
     if (f) fclose(f);
-    if (w == MT_PACKED) return true;
+    if (w == len) return true;
     remove(path);  // ran out of space half way through: drop the partial file
     return false;
 }
 
-bool mt_store_write(const mt_req_t *r, const uint8_t *g)
+bool mt_store_write(const mt_req_t *r, const uint8_t *jpeg, size_t len)
 {
     size_t total = 0, used = 0;
-    if (esp_spiffs_info("storage", &total, &used) != ESP_OK || total < used + MIN_FREE_BYTES) {
+    const size_t reserve = len + len / 8 + 3 * SPIFFS_BLOCK;
+    if (esp_spiffs_info("storage", &total, &used) != ESP_OK || total < used + reserve) {
         if (!s_full) ESP_LOGW(TAG, "tile cache full (%u of %u KB used): new tiles are kept in RAM only", (unsigned)(used / 1024), (unsigned)(total / 1024));
         s_full = true;
         return false;
@@ -112,19 +139,26 @@ bool mt_store_write(const mt_req_t *r, const uint8_t *g)
     char path[40];
     tile_path(path, sizeof(path), r);
     const bool existed = file_exists(path);
-    bool ok = write_file(path, g);
-    if (!ok) {  // deleted pages not collected yet? collect enough for one tile and try once more
-        const esp_err_t gc = esp_spiffs_gc("storage", 2 * MT_PACKED);
+    bool ok = write_file(path, jpeg, len);
+    // deleted pages not collected yet? collect enough for one tile and try once more. Once the cache is known to be full this happens
+    // at most every GC_RETRY_US: every further on-demand tile would otherwise pay for erases that already did not help
+    const int64_t now_us = esp_timer_get_time();
+    if (!ok && (!s_full || now_us - s_gc_try_us >= GC_RETRY_US)) {
+        s_gc_try_us = now_us;
+        const esp_err_t gc = gc_until_done(2 * len);
         s_gc_err = (int)gc;
-        ok = gc == ESP_OK && write_file(path, g);
+        ok = (gc == ESP_OK || gc == ESP_ERR_NOT_FINISHED) && write_file(path, jpeg, len);  // a partial collection may already have made room
         if (!ok) ESP_LOGW(TAG, "tile write failed after garbage collection (%s)", esp_err_to_name(gc));
     }
     if (!ok) {
         s_write_fail++;
+        if (existed && s_tiles) s_tiles--;  // the failed write truncated and removed the stored copy
         if (!s_full) ESP_LOGW(TAG, "tile cache full: new tiles are kept in RAM only");
         s_full = true;
         return false;
     }
+    if (s_full) ESP_LOGI(TAG, "tile cache accepts writes again");
+    s_full = false;  // a write went through: the prefetch may continue (the earlier failure was fragmentation, not a full partition)
     if (!existed) s_tiles++;
     return true;
 }
@@ -163,18 +197,9 @@ static void anchor_load(void)
     portEXIT_CRITICAL(&s_anchor_mux);
 }
 
-// ---------- markers, wipe ----------
-char mt_store_sig(void) { return s_sig; }
-
-static void write_sig(char c)
-{
-    FILE *f = fopen(STYLE_FILE, "wb");
-    if (f) { fwrite(&c, 1, 1, f); fclose(f); }
-    s_sig = c;
-}
-
+// ---------- marker, wipe ----------
 // Deletes every file of the partition except the background pictures (bg*, owned by the launcher's bg_store): the partition is
-// shared, and a tile source change must not wipe the user's pictures. A pass can skip entries when files vanish under the
+// shared, and a format change must not wipe the user's pictures. A pass can skip entries when files vanish under the
 // directory cursor, so it repeats until a pass removes nothing.
 static void wipe_tiles(void)
 {
@@ -193,22 +218,23 @@ static void wipe_tiles(void)
     }
 }
 
-void mt_store_format(char sig)
+void mt_store_format(void)
 {
     wipe_tiles();
-    // unlinked files only mark their pages deleted; collect them now so the download that follows has room (a few erase operations, in
-    // the background tile task; only on a tile source change)
+    // unlinked files only mark their pages deleted; collect room for the first few tiles now. Bounded: each erase stalls the flash cache
+    // and holds the SPIFFS lock, and mt_store_write collects the rest on demand, one tile at a time
     size_t total = 0, used = 0;
     if (esp_spiffs_info("storage", &total, &used) == ESP_OK && total > used) {
+        const size_t want = total - used < WIPE_GC_BYTES ? total - used : WIPE_GC_BYTES;
         const int64_t t0 = esp_timer_get_time();
-        const esp_err_t gc = esp_spiffs_gc("storage", (total - used) / 4 * 3);
+        const esp_err_t gc = gc_until_done(want);
         s_gc_err = (int)gc;
         s_gc_wipe_ms = (int)((esp_timer_get_time() - t0) / 1000);
-        ESP_LOGI(TAG, "cache wiped: garbage collection %s, %lld ms", esp_err_to_name(gc), (long long)((esp_timer_get_time() - t0) / 1000));
+        ESP_LOGI(TAG, "cache wiped: garbage collection of %u KB %s, %d ms", (unsigned)(want / 1024), esp_err_to_name(gc), s_gc_wipe_ms);
     }
     FILE *m = fopen(FORMAT_MARKER, "wb");
     if (m) fclose(m);
-    write_sig(sig);
+    else ESP_LOGW(TAG, "format marker not written: the cache will be wiped again at the next boot");
     s_full = false;
     s_tiles = 0;
     portENTER_CRITICAL(&s_anchor_mux);
@@ -228,29 +254,14 @@ static uint32_t count_tiles(void)
     return n;
 }
 
-void mt_store_open(char sig)
+void mt_store_open(void)
 {
-    const bool v5 = file_exists(FORMAT_MARKER);
-    const bool v4 = !v5 && file_exists(LEGACY_MARKER);
-    if (!v5 && !v4) {  // first start: drop anything an older version stored
-        ESP_LOGI(TAG, "formatting the tile cache (format 5, source %c)", sig);
-        mt_store_format(sig);
+    if (!file_exists(FORMAT_MARKER)) {  // first start, or tiles of an older format: they are not JPEG, drop them
+        ESP_LOGI(TAG, "formatting the tile cache (format 6: JPEG tiles); older tiles are dropped");
+        mt_store_format();
         return;
-    }
-    char c = 0;
-    FILE *sf = fopen(STYLE_FILE, "rb");
-    if (sf) { if (fread(&c, 1, 1, sf) != 1) c = 0; fclose(sf); }
-    s_sig = c;
-    if (c != sig) {
-        ESP_LOGI(TAG, "tile source changed: clearing the tile cache (press Download the map again)");
-        mt_store_format(sig);
-        return;
-    }
-    if (v4) {  // gray tiles keep their layout: upgrade the marker only
-        FILE *m = fopen(FORMAT_MARKER, "wb");
-        if (m) { fclose(m); remove(LEGACY_MARKER); }
-        ESP_LOGI(TAG, "tile cache upgraded from format 4 (source %c kept)", sig);
     }
     s_tiles = count_tiles();
     anchor_load();
+    ESP_LOGI(TAG, "tile cache: %u JPEG tiles, %u KB free", (unsigned)s_tiles, (unsigned)(mt_store_free_bytes() / 1024));
 }

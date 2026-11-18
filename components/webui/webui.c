@@ -496,7 +496,11 @@ static esp_err_t flights_get_h(httpd_req_t *req)
         cJSON_AddStringToObject(o, "source", flights_source_name(flights_source_in_use()));  // may be the fallback feed
         cJSON_AddNumberToObject(o, "wx_frames", weather_frame_count());
         cJSON_AddNumberToObject(o, "wx_time", weather_frame_count() > 0 ? (double)weather_frame_time(weather_frame_count() - 1) : 0);
-        cJSON_AddBoolToObject(o, "wx_on", fc.wx_mode != 0);
+        cJSON_AddBoolToObject(o, "wx_on", fc.wx_mode != WX_OFF);
+        cJSON_AddNumberToObject(o, "wx_mode", fc.wx_mode);
+        cJSON_AddNumberToObject(o, "wx_color_mode", fc.wx_color_mode);
+        // the dimmed newest-frame overlay is painted by the radar while the screensaver runs in mode 2 (needs a frame to show)
+        cJSON_AddBoolToObject(o, "wx_saver_active", fc.wx_mode == WX_AWAKE_SAVER && launcher_saver_active() && weather_frame_count() > 0);
     }
     char bv[4] = "";
     char qs[24];
@@ -555,17 +559,21 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "demo_count", c->demo_count);
     cJSON_AddStringToObject(o, "custom_url", c->custom_url);
     cJSON_AddNumberToObject(o, "map_mode", c->map_mode);
-    cJSON_AddStringToObject(o, "map_url", c->map_url);
     cJSON_AddNumberToObject(o, "sweep_style", c->sweep_style);
     cJSON_AddNumberToObject(o, "map_kind", c->map_kind);
     cJSON_AddNumberToObject(o, "map_saver", c->map_saver);
-    cJSON_AddNumberToObject(o, "map_style", c->map_style);
     cJSON_AddNumberToObject(o, "map_bright", c->map_bright);
     cJSON_AddNumberToObject(o, "saver_airports", c->saver_airports);
     cJSON_AddNumberToObject(o, "saver_cities", c->saver_cities);
     cJSON_AddNumberToObject(o, "wx_mode", c->wx_mode);
     cJSON_AddNumberToObject(o, "wx_opacity", c->wx_opacity);
     cJSON_AddNumberToObject(o, "wx_anim", c->wx_anim);
+    cJSON_AddNumberToObject(o, "wx_color_mode", c->wx_color_mode);
+    {
+        char hex[8];
+        snprintf(hex, sizeof(hex), "#%02x%02x%02x", c->wx_color_rgb[0], c->wx_color_rgb[1], c->wx_color_rgb[2]);
+        cJSON_AddStringToObject(o, "wx_color", hex);
+    }
     cJSON_AddNumberToObject(o, "theme", c->theme);
     cJSON_AddNumberToObject(o, "line_bright", c->line_bright);
     cJSON_AddNumberToObject(o, "line_width", c->line_width);
@@ -626,6 +634,32 @@ static void fcfg_apply_zoom(const cJSON *arr, flight_cfg_t *c)
     c->zoom_n = (uint8_t)m;
 }
 
+// "#rrggbb" (what the panel's colour input sends and GET returns) or an array of three 0..255 numbers; anything else keeps rgb
+static void fcfg_apply_color(const cJSON *it, uint8_t rgb[3])
+{
+    uint8_t v[3];
+    if (cJSON_IsString(it)) {
+        const char *s = it->valuestring;
+        if (!s || s[0] != '#' || strlen(s) != 7) return;
+        for (int i = 0; i < 3; i++) {
+            char pair[3] = {s[1 + 2 * i], s[2 + 2 * i], 0};
+            char *end = NULL;
+            const long n = strtol(pair, &end, 16);
+            if (end != pair + 2) return;  // not two hex digits (also rejects a sign or a space)
+            v[i] = (uint8_t)n;
+        }
+    } else if (cJSON_IsArray(it) && cJSON_GetArraySize(it) == 3) {
+        for (int i = 0; i < 3; i++) {
+            const cJSON *e = cJSON_GetArrayItem(it, i);
+            if (!cJSON_IsNumber(e) || e->valuedouble < 0 || e->valuedouble > 255) return;
+            v[i] = (uint8_t)(e->valuedouble + 0.5);
+        }
+    } else {
+        return;
+    }
+    memcpy(rgb, v, sizeof(v));
+}
+
 static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
 {
     flight_cfg_t c = *cp;
@@ -661,17 +695,17 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "demo_count", c.demo_count);
     FSTR(j, "custom_url", c.custom_url);
     FNUM(j, "map_mode", c.map_mode);
-    FSTR(j, "map_url", c.map_url);
     FNUM(j, "sweep_style", c.sweep_style);
     FNUM(j, "map_kind", c.map_kind);
     FNUM(j, "map_saver", c.map_saver);
-    FNUM(j, "map_style", c.map_style);
     FNUM(j, "map_bright", c.map_bright);
     FNUM(j, "saver_airports", c.saver_airports);
     FNUM(j, "saver_cities", c.saver_cities);
     FNUM(j, "wx_mode", c.wx_mode);
     FNUM(j, "wx_opacity", c.wx_opacity);
     FNUM(j, "wx_anim", c.wx_anim);
+    FNUM(j, "wx_color_mode", c.wx_color_mode);  // range is enforced by flights_cfg_set
+    fcfg_apply_color(cJSON_GetObjectItem(j, "wx_color"), c.wx_color_rgb);
     FNUM(j, "theme", c.theme);
     FNUM(j, "line_bright", c.line_bright);
     FNUM(j, "line_width", c.line_width);
@@ -699,16 +733,14 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     *cp = c;
 }
 
-// after a flight config change: another tile source (style or URL) drops the cached tiles, so fetch the new ones
-static void tiles_follow_cfg(uint8_t old_style, const char *old_url)
+// after a flight config change: switching to the satellite map downloads it at once (the follow check would do it within a minute)
+static void tiles_follow_cfg(uint8_t old_kind)
 {
     flight_cfg_t c;
     flights_cfg_get(&c);
-    if (c.map_style == old_style && !strcmp(c.map_url, old_url)) return;
-    maptiles_set_url(c.map_url);
-    maptiles_set_style(c.map_style);
+    if (c.map_kind == old_kind || c.map_kind != MAPK_TILES || c.map_mode == MAP_OFF) return;
     int total = 0;
-    if (c.map_mode != MAP_OFF && c.map_kind != MAPK_VECTOR) map_prefetch_now(&total);
+    map_prefetch_now(&total);
 }
 
 static esp_err_t fcfg_get_h(httpd_req_t *req)
@@ -726,13 +758,11 @@ static esp_err_t fcfg_post_h(httpd_req_t *req)
     if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
     flight_cfg_t c;
     flights_cfg_get(&c);
-    const uint8_t old_style = c.map_style;  // a new tile source drops the cached tiles (tiles_follow_cfg)
-    char old_url[sizeof(c.map_url)];
-    strlcpy(old_url, c.map_url, sizeof(old_url));
+    const uint8_t old_kind = c.map_kind;  // switching to the satellite map starts its download (tiles_follow_cfg)
     fcfg_apply_json(j, &c);
     cJSON_Delete(j);
     if (flights_cfg_set(&c) != ESP_OK) return httpd_resp_send_500(req);
-    tiles_follow_cfg(old_style, old_url);
+    tiles_follow_cfg(old_kind);
     flights_cfg_get(&c);  // values after validation
     return send_json(req, fcfg_to_json(&c));
 }
@@ -1338,7 +1368,6 @@ static esp_err_t map_status_get_h(httpd_req_t *req)
     {   // why the map is or is not there: result of the last download run and the state of the flash cache
         maptiles_stats_t ms;
         maptiles_get_stats(&ms);
-        cJSON_AddNumberToObject(o, "style", ms.style);
         cJSON_AddNumberToObject(o, "anchor_lat", ms.anchor_lat);
         cJSON_AddNumberToObject(o, "anchor_lon", ms.anchor_lon);
         cJSON_AddNumberToObject(o, "tiles_failed", ms.tiles_failed);
@@ -1352,6 +1381,13 @@ static esp_err_t map_status_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "write_failures", ms.write_failures);
         cJSON_AddNumberToObject(o, "gc_err", ms.gc_err);
         cJSON_AddNumberToObject(o, "gc_wipe_ms", ms.gc_wipe_ms);
+        cJSON_AddNumberToObject(o, "tiles_ram", ms.tiles_ram);
+        cJSON_AddNumberToObject(o, "decode_ok", ms.decode_ok);
+        cJSON_AddNumberToObject(o, "decode_failures", ms.decode_failures);
+        cJSON_AddNumberToObject(o, "decode_last_ms", ms.decode_last_ms);
+        cJSON_AddNumberToObject(o, "decode_avg_ms", ms.decode_avg_ms);
+        cJSON_AddNumberToObject(o, "decode_max_ms", ms.decode_max_ms);
+        cJSON_AddNumberToObject(o, "decode_last_err", ms.decode_last_err);
     }
     return send_json(req, o);
 }
@@ -1713,6 +1749,14 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
+    {   // last vector map render: how heavy the urban layer and labels are at the current view
+        vm_stats_t vs;
+        vectormap_get_stats(&vs);
+        cJSON *vo = cJSON_AddObjectToObject(o, "vector_map");
+        cJSON_AddNumberToObject(vo, "urban_rings", vs.urban_rings);
+        cJSON_AddNumberToObject(vo, "labels", vs.labels);
+        cJSON_AddNumberToObject(vo, "render_ms", vs.render_ms);
+    }
     {   // boot hang guard: where the LVGL task was blocked when a boot hung and was restarted (addr2line on the ELF of this build)
         bootguard_info_t bi;
         bootguard_get_info(&bi);
@@ -1907,7 +1951,7 @@ static void defaults_radar(void)
     flights_cfg_get(&old);
     flights_cfg_defaults(&fc);
     flights_cfg_set(&fc);
-    tiles_follow_cfg(old.map_style, old.map_url);
+    tiles_follow_cfg(old.map_kind);
     settings_t d, s;
     settings_defaults(&d);
     settings_get(&s);

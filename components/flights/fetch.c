@@ -114,6 +114,8 @@ static uint8_t s_alt = SRC_NONE;     // feed that took over, SRC_NONE = the conf
 static uint8_t s_fails;              // failed requests in a row to the feed in use
 static int64_t s_alt_since_us;
 static volatile uint8_t s_in_use = SRC_ADSBLOL;
+static int s_last_code;              // HTTP status of the last reply, 0 = none (flights task only)
+#define HTTP_TOO_MANY 429
 
 const char *flights_source_name(int src) { return src >= 0 && src < SRC_COUNT ? FEEDS[src].name : "?"; }
 
@@ -152,7 +154,10 @@ static uint8_t pick_source(const flight_cfg_t *c)
 static void note_result(const flight_cfg_t *c, uint8_t src, bool ok)
 {
     if (ok) { s_fails = 0; return; }
-    if (c->source_strict || ++s_fails < FALLBACK_AFTER_FAILS) return;
+    if (c->source_strict) return;
+    // a rate limit (429) will not clear by retrying the same feed: the next one takes over at once
+    s_fails = s_last_code == HTTP_TOO_MANY ? FALLBACK_AFTER_FAILS : (uint8_t)(s_fails + 1);
+    if (s_fails < FALLBACK_AFTER_FAILS) return;
     s_fails = 0;
     const uint8_t next = next_public(src);
     if (s_alt == SRC_NONE) s_alt_since_us = esp_timer_get_time();
@@ -185,6 +190,7 @@ static char *read_body(esp_http_client_handle_t cl)
 {
     int clen = esp_http_client_fetch_headers(cl);
     int code = esp_http_client_get_status_code(cl);
+    s_last_code = code;
     if (code != 200) {
         flights_set_status(false, code == 429 ? "Rate limited (HTTP 429)" : "HTTP error %d", code);
         return NULL;
@@ -213,6 +219,74 @@ static char *read_body(esp_http_client_handle_t cl)
     }
     heap_caps_free(buf);
     return NULL;
+}
+
+// ---------- connection reuse ----------
+// One TLS handshake costs seconds and several KB of internal RAM on a weak Wi-Fi link and was repeated for every refresh. The client
+// stays open between requests to the same server (HTTP keep-alive); when the server has closed it meanwhile, the first request on it
+// fails fast and is repeated once on a fresh connection.
+#define ORIGIN_MAX 64
+static esp_http_client_handle_t s_cl;
+static char s_origin[ORIGIN_MAX];
+static uint32_t s_conn_new, s_conn_reused;
+
+static void conn_drop(void)
+{
+    if (!s_cl) return;
+    esp_http_client_close(s_cl);
+    esp_http_client_cleanup(s_cl);
+    s_cl = NULL;
+    s_origin[0] = 0;
+}
+
+// "https://host" of a URL (up to the first '/' after the scheme); false when it does not fit
+static bool url_origin(const char *url, char out[ORIGIN_MAX])
+{
+    const char *p = strstr(url, "://");
+    p = p ? p + 3 : url;
+    const char *end = strchr(p, '/');
+    const size_t n = end ? (size_t)(end - url) : strlen(url);
+    if (n >= ORIGIN_MAX) return false;
+    memcpy(out, url, n);
+    out[n] = 0;
+    return true;
+}
+
+static esp_http_client_handle_t conn_new(const char *url, const char *origin)
+{
+    esp_http_client_config_t cfg = {.url = url, .timeout_ms = 12000, .crt_bundle_attach = esp_crt_bundle_attach,
+                                    .buffer_size = 2048, .user_agent = "esp-tracker/1.0", .keep_alive_enable = true};
+    s_cl = esp_http_client_init(&cfg);
+    if (!s_cl) { flights_set_status(false, "HTTP init failed"); return NULL; }
+    strlcpy(s_origin, origin, sizeof(s_origin));
+    s_conn_new++;
+    return s_cl;
+}
+
+// The opened client for url (request sent, headers not read yet), or NULL after setting an error status.
+static esp_http_client_handle_t conn_open(const char *url)
+{
+    char origin[ORIGIN_MAX];
+    const bool known = url_origin(url, origin);
+    bool reused = false;
+    if (s_cl && known && !strcmp(origin, s_origin) && esp_http_client_set_url(s_cl, url) == ESP_OK) reused = true;
+    else conn_drop();
+    if (!s_cl && !conn_new(url, known ? origin : "")) return NULL;
+    esp_err_t err = esp_http_client_open(s_cl, 0);
+    if (err != ESP_OK && reused) {  // stale keep-alive connection: once more on a fresh one
+        conn_drop();
+        if (!conn_new(url, origin)) return NULL;
+        reused = false;
+        err = esp_http_client_open(s_cl, 0);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "open failed: %s (%u new / %u reused connections)", esp_err_to_name(err), (unsigned)s_conn_new, (unsigned)s_conn_reused);
+        flights_set_status(false, "Network error");
+        conn_drop();
+        return NULL;
+    }
+    if (reused) s_conn_reused++;
+    return s_cl;
 }
 
 static volatile uint32_t s_requests;
@@ -247,24 +321,17 @@ int flights_fetch(double plat, double plon, int fetch_nm, double clat, double cl
     s_in_use = src;
     char url[200];
     build_url(url, sizeof(url), c, src, plat, plon, fetch_nm);
-    esp_http_client_config_t cfg = {.url = url, .timeout_ms = 12000, .crt_bundle_attach = esp_crt_bundle_attach,
-                                    .buffer_size = 2048, .user_agent = "esp-tracker/1.0"};
-    esp_http_client_handle_t cl = esp_http_client_init(&cfg);
-    if (!cl) { flights_set_status(false, "HTTP init failed"); return -1; }
+    s_last_code = 0;
     int n = -1;
-    esp_err_t err = esp_http_client_open(cl, 0);
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "open failed: %s", esp_err_to_name(err));
-        flights_set_status(false, "Network error");
-    } else {
+    esp_http_client_handle_t cl = conn_open(url);
+    if (cl) {
         char *body = read_body(cl);
         if (body) {
             n = parse_body(body, clat, clon, view_nm, out, max);
             heap_caps_free(body);
         }
+        if (n < 0) conn_drop();  // a failed exchange leaves the connection in an unknown state
     }
-    esp_http_client_close(cl);
-    esp_http_client_cleanup(cl);
     log_outcome(src, n, (uint32_t)((esp_timer_get_time() - t0_us) / 1000));
     note_result(c, src, n >= 0);
     return n;

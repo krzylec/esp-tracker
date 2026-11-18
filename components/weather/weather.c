@@ -434,6 +434,35 @@ static void az_node(const az_t *a, float dx, float dy, float *oX, float *oY)
 
 // intensity -> overlay colour: faint teal, rain green -> yellow-green, heavy yellow -> orange -> red. fg is spread into the
 // 0x07E0F81F layout, al is a 5-bit alpha (0..32) already scaled by the user's opacity.
+static uint8_t s_color_mode;  // weather_set_color(); the setter and weather_render() both run on the LVGL thread
+static uint8_t s_color_rgb[3];
+
+void weather_set_color(int mode, const uint8_t rgb[3])
+{
+    const uint8_t m = (uint8_t)(mode == WEATHER_COLOR_GRAY || mode == WEATHER_COLOR_CUSTOM ? mode : WEATHER_COLOR_RAINVIEWER);
+    if (m == s_color_mode && (m != WEATHER_COLOR_CUSTOM || memcmp(rgb, s_color_rgb, sizeof(s_color_rgb)) == 0)) return;
+    s_color_mode = m;
+    if (rgb) memcpy(s_color_rgb, rgb, sizeof(s_color_rgb));
+    ESP_LOGI(TAG, "overlay colour: mode %u, tint #%02X%02X%02X", (unsigned)m, s_color_rgb[0], s_color_rgb[1], s_color_rgb[2]);
+}
+
+int weather_color_mode(void) { return s_color_mode; }
+
+// Tint modes keep the alpha curve of the palette and replace only the colour: the echo strength (LUT index) scales the brightness,
+// so heavy rain is lighter (gray: towards white) and faint echoes darker.
+static void tint_rgb(int i, float *r, float *g, float *b)
+{
+    const float t = i / 255.0f;
+    if (s_color_mode == WEATHER_COLOR_GRAY) {
+        *r = *g = *b = 110.0f + 145.0f * t;
+        return;
+    }
+    const float k = 0.55f + 0.45f * t;
+    *r = s_color_rgb[0] * k;
+    *g = s_color_rgb[1] * k;
+    *b = s_color_rgb[2] * k;
+}
+
 static void build_lut(uint32_t fg[256], uint8_t al[256], int opacity)
 {
     if (opacity < 20) opacity = 20;
@@ -461,6 +490,7 @@ static void build_lut(uint32_t fg[256], uint8_t al[256], int opacity)
             }
             a = 0.55f + 0.30f * t;
         }
+        if (s_color_mode != WEATHER_COLOR_RAINVIEWER) tint_rgb(i, &r, &g, &b);
         a *= opacity / 100.0f;
         int ai = (int)(a * 32.0f + 0.5f);
         if (ai < 1) ai = 1;

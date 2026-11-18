@@ -163,24 +163,23 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <label>Show the map under the aircraft</label>
     <select id="fc_map_mode"><option value="0">Off</option><option value="1">After I wake the screen (default)</option><option value="2">Always</option></select>
     <label>Map type</label>
-    <select id="fc_map_kind"><option value="2">Vector only (default, offline, no download)</option><option value="0">Vector + background tiles</option><option value="1">Background only (map tiles)</option></select>
+    <select id="fc_map_kind"><option value="2">Vector (default, offline, no download)</option><option value="1">Satellite photo (downloaded once)</option></select>
     <p class="mut" id="vecnote">The vector map is built into the firmware: coastlines, country borders, big cities and airports. No internet needed. Map data: Natural Earth and OurAirports (public domain).</p>
     <div id="tilesopts">
-    <label>Map background style</label>
-    <select id="fc_map_style"><option value="0">Esri Dark Gray (default, may show region names)</option><option value="1">Esri Light Gray (may show region names)</option><option value="2">OpenStreetMap - with labels</option><option value="3">Satellite photo - no labels</option><option value="4">Gray map from photo - no labels</option></select>
     <label>Map brightness: <b id="fc_map_bright_v"></b>%</label>
     <input id="fc_map_bright" type="range" min="40" max="250" step="10">
-    <p class="mut">The no-label styles let the radar draw its own city and airport names. Changing the style clears the stored tiles and downloads the map again for your location.</p>
-    <label>Custom tile URL (empty = the style above)</label>
-    <input id="fc_map_url" placeholder="https://tile.openstreetmap.org/{z}/{x}/{y}.png" maxlength="95">
-    <p class="mut">Tiles are downloaded one at a time, only for the visible area, and stored in the board's flash, so a view you have seen before appears instantly and offline. Colors are inverted and dimmed for the AMOLED. Tiles: Esri, HERE, Garmin, OpenStreetMap contributors (Esri styles) or (c) OpenStreetMap contributors (OSM style); follow the tile server's usage policy if you use a custom provider.</p>
+    <p class="mut">The photo carries no text, so the radar draws its own city and airport names on it. Switching to it downloads the map for your location once (about 90 tiles, 2 MB of the board flash).</p>
+    <p class="mut">Tiles are downloaded one at a time, only for the visible area, and stored in the board's flash, so a view you have seen before appears instantly and offline. The photo is kept in color and dimmed by the brightness slider for the AMOLED. Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community.</p>
     </div>
     <h4 style="margin:16px 0 4px">Weather radar overlay</h4>
     <label>Show rain radar on the map</label>
-    <select id="fc_wx_mode"><option value="0">Off</option><option value="1">On (while the screen is awake)</option></select>
+    <select id="fc_wx_mode"><option value="0">Off</option><option value="1">On (while the screen is awake)</option><option value="2">Awake and screensaver</option></select>
     <label>Opacity: <b id="fc_wx_opacity_v"></b>%</label>
     <input id="fc_wx_opacity" type="range" min="20" max="100" step="5">
     <label class="chk"><input type="checkbox" id="fc_wx_anim"> Animate the last hour</label>
+    <label>Overlay colour</label>
+    <select id="fc_wx_color_mode"><option value="0">Radar colours</option><option value="1">Gray</option><option value="2">Custom</option></select>
+    <div id="wx_color_box" style="display:none"><label>Custom colour</label><input type="color" id="fc_wx_color" value="#a0a8b8"></div>
     <p class="mut">Weather data by <a href="https://www.rainviewer.com" target="_blank" rel="noopener">RainViewer</a> (rainviewer.com), free for personal use; the board downloads a few small tiles every 10 minutes while the overlay is on.</p>
   </details>
 
@@ -547,11 +546,11 @@ async function waitReboot(){
 
 
 // ---- flights configuration (radar look, filters, units...) ----
-const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','map_style','sweep_style','wx_mode','theme','line_width','smooth',
+const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','sweep_style','wx_mode','wx_color_mode','theme','line_width','smooth',
   'saver_labels','saver_icon_size','saver_trails','saver_rings','saver_sweep_style','saver_theme','saver_line_width'],
  rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright','auto_zoom_count'],chk:['auto_zoom','source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
- txt:['callsigns','custom_url','alt_min_ft','alt_max_ft','map_url']};
-function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=k!=='1'?'block':'none';$('mapdlbox').style.display=t?'block':'none'}
+ txt:['callsigns','custom_url','alt_min_ft','alt_max_ft']};
+function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=t?'none':'block';$('mapdlbox').style.display=t?'block':'none'}
 // zoom presets: 2..5 radii in nm, kept ascending and unique; the board validates again
 const ZOOM_MIN_N=2,ZOOM_MAX_N=5,ZOOM_NM_MAX=2500;
 let zoomList=[];
@@ -567,6 +566,8 @@ $('zoom_add').onclick=()=>{const v=Math.round(+$('zoom_add_v').value);
   if(zoomList.length>=ZOOM_MAX_N)return;
   zoomList.push(v);zoomList.sort((a,b)=>a-b);$('zoom_add_v').value='';zoomUi();live('fc',saveFc,150)};
 $('fc_auto_zoom').addEventListener('change',zoomUi);
+function wxColorUi(){$('wx_color_box').style.display=$('fc_wx_color_mode').value==='2'?'block':'none'}
+$('fc_wx_color_mode').addEventListener('change',wxColorUi);
 function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=$('fc_'+k).value})}
 FCF.rng.forEach(k=>$('fc_'+k).oninput=fcUpd);
 $('fc_map_kind').onchange=mapKindUi;
@@ -581,7 +582,8 @@ async function loadFcfg(){
     FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{$('fc_'+k).value=c[k]});
     FCF.chk.forEach(k=>{$('fc_'+k).checked=!!c[k]});
     if(Array.isArray(c.zoom))zoomList=c.zoom.filter(n=>n>=1&&n<=ZOOM_NM_MAX).slice(0,ZOOM_MAX_N);
-    zoomUi();fcUpd();mapKindUi();fcLoaded=true}catch(e){}}
+    if(/^#[0-9a-f]{6}$/i.test(c.wx_color))$('fc_wx_color').value=c.wx_color;
+    wxColorUi();zoomUi();fcUpd();mapKindUi();fcLoaded=true}catch(e){}}
 let fcLoaded=false;  // the flight form was filled from the board: saving an unloaded form would send blank / unchecked values
 async function saveFc(){
   if(!fcLoaded)return;
@@ -592,8 +594,9 @@ async function saveFc(){
   [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
     const lx=document.querySelectorAll('#'+id+' input');  // no switches loaded: leave the device layers alone
     if(lx.length){b[k]=0;lx.forEach(x=>{if(x.checked)b[k]|=1<<x.dataset.bit})}});
+  b.wx_color=$('fc_wx_color').value;
   if(zoomList.length>=ZOOM_MIN_N)b.zoom=zoomList;
-  b.callsigns=$('fc_callsigns').value;b.custom_url=$('fc_custom_url').value.trim();b.map_url=$('fc_map_url').value.trim();
+  b.callsigns=$('fc_callsigns').value;b.custom_url=$('fc_custom_url').value.trim();
   b.alt_min_ft=+$('fc_alt_min_ft').value||0;b.alt_max_ft=+$('fc_alt_max_ft').value||0;
   await api('/api/flights/config',{...J,body:JSON.stringify(b)})}
 

@@ -172,7 +172,6 @@ void set_switch_cb(lv_event_t *e)
         return;
     }
     if (id == SW_AUTO_ZOOM) { flight_cfg_t f = set_cf(); f.auto_zoom = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the count row
-    if (id == SW_WX) { flight_cfg_t f = set_cf(); f.wx_mode = on; put_f(&f); return; }
     if (id == SW_FEED_STRICT) { flight_cfg_t f = set_cf(); f.source_strict = on; put_f(&f); return; }
     if (id == SW_WXANIM) { flight_cfg_t f = set_cf(); f.wx_anim = on; put_f(&f); return; }
     if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the layer rows
@@ -286,15 +285,21 @@ static bool act_flights(int id)
     case A_RINGS: *lk.rings = *lk.rings >= 4 ? 1 : *lk.rings + 1; break;
     case A_TRAILS: *lk.trails = next_trail(*lk.trails); break;
     case A_ICON_SIZE: *lk.icon_size = *lk.icon_size >= 3 || *lk.icon_size < 1 ? 1 : *lk.icon_size + 1; break;
-    case A_MAPKIND: f.map_kind = f.map_kind == MAPK_STREETS ? MAPK_TILES : f.map_kind == MAPK_TILES ? MAPK_VECTOR : MAPK_STREETS; break;
-    case A_MAPMODE: f.map_mode = (f.map_mode + 1) % 3; break;
-    case A_MAPSTYLE: {  // cycles the tile source; the tile cache is replaced, so the download starts at once
-        f.map_style = (uint8_t)((f.map_style + 1) % MAPSTYLE_COUNT);
+    case A_MAPKIND: {  // vector <-> satellite photo; the photo is downloaded at once
+        f.map_kind = f.map_kind == MAPK_TILES ? MAPK_VECTOR : MAPK_TILES;
+        if (f.map_kind != MAPK_TILES || f.map_mode == MAP_OFF) break;
         put_f(&f);
-        maptiles_set_style(f.map_style);
         int total = 0;
-        if (f.map_mode != MAP_OFF) maptiles_prefetch_here(&total);
+        maptiles_prefetch_here(&total);
         return true;
+    }
+    case A_MAPMODE: f.map_mode = (f.map_mode + 1) % 3; break;
+    case A_WXMODE: f.wx_mode = (f.wx_mode + 1) % (WX_AWAKE_SAVER + 1); break;
+    case A_WXCOLOR: {
+        const wx_color_preset_t *p = &WX_COLOR_PRESETS[(wx_color_preset_find(&f) + 1) % WX_COLOR_PRESET_N];  // a panel colour (-1) restarts at the first
+        f.wx_color_mode = p->mode;
+        if (p->mode == WX_COLOR_CUSTOM) memcpy(f.wx_color_rgb, p->rgb, sizeof(f.wx_color_rgb));
+        break;
     }
     default: return false;
     }

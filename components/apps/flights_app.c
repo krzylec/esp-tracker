@@ -142,7 +142,8 @@ static vm_label_t s_vl[VM_MAX_LABELS];
 static int s_wx_idx;                   // radar frame shown now
 static uint32_t s_wx_step_ms;          // when the loop last advanced
 static uint32_t s_static_wgen;         // weather generation the static layer was built with
-static uint64_t s_wx_key = ~0ULL;      // overlay state of the static layer (on, opacity, frame time)
+static uint32_t s_wx_ckey;             // overlay colour setting of the static layer
+static uint64_t s_wx_key = ~0ULL;     // overlay state of the static layer (on, opacity, frame time)
 static bool s_wx_complete = true;      // all overlay tiles of the last paint were available
 static uint32_t s_wx_try_ms;
 static bool s_wx_started;
@@ -437,7 +438,7 @@ static int map_view(void)
 {
     if (s_cfg.map_mode == MAP_OFF) return 0;
     if (!s_in_saver)
-        return s_cfg.map_kind == MAPK_TILES ? MV_TILES : s_cfg.map_kind == MAPK_VECTOR ? MV_VECTOR : (MV_TILES | MV_VECTOR);
+        return s_cfg.map_kind == MAPK_TILES ? MV_TILES : MV_VECTOR;
     if (s_cfg.map_kind == MAPK_TILES) return s_cfg.map_mode == MAP_ALWAYS ? MV_TILES : 0;
     // screensaver: dim vector items, each switchable (lines, airports, cities); none selected = no map
     int sv = 0;
@@ -447,9 +448,29 @@ static int map_view(void)
     return sv ? (MV_VECTOR | MV_DIM | sv) : 0;
 }
 
+#define WX_SAVER_OPACITY_PCT 45      // screensaver overlay: share of the awake opacity (dim, the AMOLED stays calm)
+#define WX_SAVER_RETRY_MS 60000u     // missing tiles are retried this rarely in the saver (awake: 8 s)
+
 static bool wx_wanted(void)
 {
-    return s_cfg.wx_mode != 0 && !s_in_saver && (s_f.center_lat != 0 || s_f.center_lon != 0);
+    const bool mode_ok = s_cfg.wx_mode == WX_AWAKE_SAVER || (s_cfg.wx_mode == WX_AWAKE && !s_in_saver);
+    return mode_ok && (s_f.center_lat != 0 || s_f.center_lon != 0);
+}
+
+// the simplified overlay: newest frame only, no loop, dimmed
+static bool wx_saver_view(void) { return s_in_saver && wx_wanted(); }
+
+static int wx_opacity_now(void)
+{
+    const int op = s_in_saver ? s_cfg.wx_opacity * WX_SAVER_OPACITY_PCT / 100 : s_cfg.wx_opacity;
+    return op < 1 ? 1 : op;
+}
+
+// the overlay colour setting as repaint key bits: mode in the top 2 bits of 26, the tint's r, g, b in the lower 24 (no collisions)
+static uint32_t wx_color_key(void)
+{
+    const uint8_t *c = s_cfg.wx_color_rgb;
+    return ((uint32_t)s_cfg.wx_color_mode << 24) | ((uint32_t)c[0] << 16) | ((uint32_t)c[1] << 8) | c[2];
 }
 
 // reuse_map: only the weather frame changed, so the cached map layer (basemap + vectors) is copied instead of rebuilt
@@ -488,7 +509,7 @@ static void draw_static_layer(bool reuse_map)
         }
         s_nvl = nvl;
         s_bgmap_valid = false;
-        if (wx && s_cfg.wx_anim) {  // keep the map layer for the loop (only while it runs; allocated on demand)
+        if (wx && s_cfg.wx_anim && !s_in_saver) {  // keep the map layer for the loop (only while it runs; allocated on demand)
             if (!s_bgmap) s_bgmap = heap_caps_aligned_alloc(64, CANVAS_SIZE * CANVAS_SIZE * 2, MALLOC_CAP_SPIRAM);
             if (s_bgmap) {
                 memcpy(s_bgmap, s_cbuf, CANVAS_SIZE * CANVAS_SIZE * 2);
@@ -498,9 +519,13 @@ static void draw_static_layer(bool reuse_map)
     }
     s_wx_complete = true;
     if (wx) {
+        weather_set_color(s_cfg.wx_color_mode, s_cfg.wx_color_rgb);
         weather_render((uint16_t *)s_cbuf, CANVAS_SIZE, CANVAS_SIZE / 2, CANVAS_SIZE / 2, R_PX, s_f.center_lat, s_f.center_lon, ppn,
-                       s_wx_idx, s_cfg.wx_opacity, &s_wx_complete);
+                       s_wx_idx, wx_opacity_now(), &s_wx_complete);
         s_wx_try_ms = lv_tick_get();
+        if (s_in_saver)  // rare: once per frame arrival / retry, never per redraw of the radar
+            ESP_LOGI("radar", "saver weather overlay painted: frame %u, opacity %d%%, complete %d", (unsigned)weather_frame_time(s_wx_idx),
+                     wx_opacity_now(), (int)s_wx_complete);
     }
     lv_canvas_init_layer(s_radar, &layer_s);
     for (int i = 0; i < nvl; i++) {
@@ -508,9 +533,11 @@ static void draw_static_layer(bool reuse_map)
         uint32_t col = s_vl[i].airport ? th->label_apt : th->label;
         if (dimmed) col = dim_rgb(col, 40 * s_sv_detail / 100);  // screensaver: dim text
         else if (!s_vl[i].airport && s_vl[i].rank > 1) col = dim_rgb(col, 85);  // small towns a little quieter
-        if (!dimmed)  // the tiles carry no names any more: a dark 1 px shadow keeps the text readable on the street pattern
-            draw_text(&layer_s, s_vl[i].text, s_vl[i].x + 1, s_vl[i].y + 1, 0x04070a, LV_OPA_COVER, &lv_font_montserrat_14);
-        draw_text(&layer_s, s_vl[i].text, s_vl[i].x, s_vl[i].y, col, LV_OPA_COVER, &lv_font_montserrat_14);
+        // large cities get the big font (vectormap reserved a matching label box for rank 0-1 when awake)
+        const lv_font_t *font = (!dimmed && !s_vl[i].airport && s_vl[i].rank <= 1) ? &lv_font_montserrat_20 : &lv_font_montserrat_14;
+        if (!dimmed)  // a dark 1 px shadow keeps the text readable over fills and lines
+            draw_text(&layer_s, s_vl[i].text, s_vl[i].x + 1, s_vl[i].y + 1, 0x04070a, LV_OPA_COVER, font);
+        draw_text(&layer_s, s_vl[i].text, s_vl[i].x, s_vl[i].y, col, LV_OPA_COVER, font);
     }
     lv_layer_t *layer = &layer_s;
     int cx = CANVAS_SIZE / 2, cy = CANVAS_SIZE / 2;
@@ -851,7 +878,7 @@ void flights_render_radar(void)
     const bool wx = wx_wanted();
     if (wx && weather_frame_count() > 0) {
         const int nf = weather_frame_count();
-        if (s_cfg.wx_anim && nf > 1) {
+        if (s_cfg.wx_anim && nf > 1 && !s_in_saver) {  // no loop in the saver: the newest frame only
             if (s_wx_idx >= nf) s_wx_idx = nf - 1;
             if (now0 - s_wx_step_ms >= (s_wx_idx == nf - 1 ? 1800u : 700u)) {
                 s_wx_idx = (s_wx_idx + 1) % nf;
@@ -861,7 +888,8 @@ void flights_render_radar(void)
             s_wx_idx = nf - 1;
         }
     }
-    const uint64_t wkey = wx ? 1u + ((uint64_t)s_cfg.wx_opacity << 8) + ((uint64_t)weather_frame_time(s_wx_idx) << 16) : 0;
+    const uint64_t wkey = wx ? 1u + ((uint64_t)wx_opacity_now() << 8) + ((uint64_t)weather_frame_time(s_wx_idx) << 16) : 0;
+    const uint32_t ckey = wx_color_key();  // separate from wkey: the frame time already uses its upper bits
     const uint32_t wgen = wx ? weather_generation() : 0;
     if (view != s_seen_radius) { s_seen_radius = view; s_seen_radius_ms = now0; }
     // Rebuilding the static layer (map, rings, labels) is expensive: kind / center / saver changes rebuild at once, a zoom change
@@ -874,14 +902,15 @@ void flights_render_radar(void)
     }
     bool wx_rebuild = false;  // only the weather changed: the cached map layer can be reused
     if (!rebuild && wx) {
-        if (wkey != s_wx_key) wx_rebuild = true;  // other frame, opacity, or the overlay was just switched on
+        if (wkey != s_wx_key || ckey != s_wx_ckey) wx_rebuild = true;  // other frame, opacity, colour, or the overlay was just switched on
         else if (wgen != s_static_wgen && now0 - s_static_ms >= 1000) wx_rebuild = true;  // new tiles / frame list
-        else if (!s_wx_complete && now0 - s_wx_try_ms > 8000) wx_rebuild = true;  // retry missing tiles now and then
+        else if (!s_wx_complete && now0 - s_wx_try_ms > (s_in_saver ? WX_SAVER_RETRY_MS : 8000u)) wx_rebuild = true;  // retry missing tiles now and then
     }
     if (!rebuild && !wx && s_wx_key != 0 && s_wx_key != ~0ULL) wx_rebuild = true;  // overlay switched off: repaint without it
     if (rebuild || wx_rebuild) {
         draw_static_layer(!rebuild);
         s_wx_key = wkey;
+        s_wx_ckey = ckey;
         s_static_gen = gen;
         s_static_wgen = wgen;
         s_static_key = key;
@@ -1245,7 +1274,6 @@ static void stats_update(void)
                  (unsigned)st.refresh_s, age, fs, wx);
         snprintf(t, sizeof(t), "Radar  1/2");
     } else {
-        static const char *const MS[] = {"Esri dark", "Esri light", "OSM"};
         wifi_status_t w;
         wifi_mgr_get_status(&w);
         const uint32_t dt = now - s_fps_prev_ms;
@@ -1257,7 +1285,7 @@ static void stats_update(void)
         if (w.sta_connected) snprintf(ws, sizeof(ws), "%d dBm", w.rssi);
         snprintf(k, sizeof(k), "Map\nMap tiles\nRender\nFrame rate\nInternal RAM\nPSRAM\nWi-Fi\nUptime");
         snprintf(v, sizeof(v), "%s%s\n%s\n%.1f ms\n%d fps\n%u KB free\n%.1f MB free\n%s\n%uh %02um",
-                 s_cfg.map_url[0] ? "custom" : MS[s_cfg.map_style > 2 ? 0 : s_cfg.map_style], s_cfg.map_mode ? "" : " (off)",
+                 s_cfg.map_kind == MAPK_TILES ? "Satellite" : "Vector", s_cfg.map_mode ? "" : " (off)",
                  s_map_complete ? "complete" : "loading", s_render_ema_us / 1000.0f, fps,
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                  heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, ws, (unsigned)(up / 3600), (unsigned)((up / 60) % 60));
@@ -1345,8 +1373,6 @@ void flights_view_refresh(lv_timer_t *t)
     if (s_cfg.wx_mode && !s_wx_started && weather_start() == ESP_OK) s_wx_started = true;  // lazy: no task while the overlay is unused
     if (s_wx_started) weather_set_enabled(wx_wanted());
     s_snap_ms = lv_tick_get() - (s_f.age_ms == UINT32_MAX ? 0 : s_f.age_ms);
-    maptiles_set_url(s_cfg.map_url);
-    maptiles_set_style(s_cfg.map_style);
     maptiles_set_brightness(s_cfg.map_bright);
     if (t) zoom_on_cfg(&s_cfg, &s_f, s_show_list || s_sel[0]);  // timer tick only: the zoom code itself calls this function with NULL
     char b[96] = "";
@@ -1528,7 +1554,9 @@ static void flights_on_saver(bool active)
 {
     s_in_saver = active;
     if (active) stats_hide();
-    if (s_wx_started) weather_set_enabled(wx_wanted());  // off in the screensaver: no traffic, tiles are kept for a few minutes
+    if (s_wx_started) weather_set_enabled(wx_wanted());  // off in the saver unless mode 2: no traffic, tiles are kept for a few minutes
+    if (s_cfg.wx_mode == WX_AWAKE_SAVER)
+        ESP_LOGI("radar", "saver weather overlay %s (frames %d)", wx_saver_view() ? "on" : "off", weather_frame_count());
     if (s_clock_timer) { if (active) lv_timer_resume(s_clock_timer); else lv_timer_pause(s_clock_timer); }  // the clock only ticks in the saver
     saver_clock_tick(NULL);
     apply_frame_rate();
@@ -1541,8 +1569,6 @@ static void flights_create(lv_obj_t *scr)
     if (!s_fp) return;  // no memory: leave an empty black screen rather than crash
     memset(&s_f, 0, sizeof(s_f));
     flights_cfg_get(&s_cfg);
-    maptiles_set_url(s_cfg.map_url);
-    maptiles_set_style(s_cfg.map_style);
     maptiles_set_brightness(s_cfg.map_bright);
     s_in_saver = false;
     { ui_cfg_t fu; uicfg_get(&fu); s_rpx = 233 - fu.fit_inset - 3; }  // screen fit: radar edge ring radius; 3 px less so the burn-in drift (+-3 px) never leaves the fitted area

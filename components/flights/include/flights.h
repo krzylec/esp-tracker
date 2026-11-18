@@ -69,8 +69,17 @@ enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABEL
 #define FLIGHT_AUTO_COUNT_MIN 3   // auto zoom: aircraft the view should hold
 #define FLIGHT_AUTO_COUNT_MAX 30
 #define FLIGHT_AUTO_COUNT_DEF 12
-enum { MAPSTYLE_ESRI_DARK = 0, MAPSTYLE_ESRI_LIGHT = 1, MAPSTYLE_OSM = 2, MAPSTYLE_ESRI_IMAGERY = 3, MAPSTYLE_PHOTO_GRAY = 4, MAPSTYLE_COUNT };  // map_style: where the background tiles come from (IMAGERY = Esri satellite photo, PHOTO_GRAY = the same photo as a readable gray map, neither carries any text; OSM and the Esri gray maps may show region or street names)
-enum { MAPK_STREETS = 0, MAPK_TILES = 1, MAPK_VECTOR = 2 };  // map type: vector + street tiles when zoomed in (default), photo tiles only, vector only (offline)
+#define WX_OFF 0         // flight_cfg_t.wx_mode values
+#define WX_AWAKE 1
+#define WX_AWAKE_SAVER 2
+#define WX_COLOR_RAINVIEWER 0  // flight_cfg_t.wx_color_mode values: RainViewer's own palette (default)
+#define WX_COLOR_GRAY 1        // neutral grays
+#define WX_COLOR_CUSTOM 2      // wx_color_rgb scaled by the echo strength
+#define WX_COLOR_DEF_R 0xA0    // default custom tint: light gray-blue
+#define WX_COLOR_DEF_G 0xA8
+#define WX_COLOR_DEF_B 0xB8
+#define MAPSTYLE_ESRI_IMAGERY 3 // map_style is fixed to this value (the Esri satellite photo, no text); the other former sources (0..2, 4) are gone, the number is kept for stored blobs
+enum { MAPK_STREETS = 0, MAPK_TILES = 1, MAPK_VECTOR = 2 };  // map type: VECTOR = vector map only (default, offline), TILES = Esri satellite photo tiles; STREETS is the removed "vector + street tiles" and is migrated to VECTOR by cfg_sanitize (value kept for stored blobs)
 enum { SWEEP_SMOOTH = 0, SWEEP_BEAM = 1, SWEEP_DUAL = 2, SWEEP_LONG = 3 };  // beam: no trail, the cheapest; dual: two opposite beams; long: a slowly fading tail
 
 typedef struct {
@@ -104,12 +113,12 @@ typedef struct {
     char custom_url[96];     // for SRC_CUSTOM; may contain {lat} {lon} {r}
     // map background (appended later: older stored blobs are shorter and get these defaults)
     uint8_t map_mode;        // MAP_*: off / only after the screen was woken / always
-    char map_url[96];        // tile URL template with {z} {x} {y}; empty = OpenStreetMap standard tiles
+    char map_url[96];        // UNUSED since the custom tile source was removed (kept for the blob layout; sanitize clears it)
     uint8_t sweep_style;     // SWEEP_*: smooth fading trail or a lone beam (lightest on the CPU)
-    uint8_t map_kind;        // MAPK_*: vector + streets (default), photo tiles, vector only
+    uint8_t map_kind;        // MAPK_VECTOR (default) or MAPK_TILES (satellite photo); a stored MAPK_STREETS becomes MAPK_VECTOR
     uint8_t map_saver;       // 1 = show the vector map (dim, no labels) in the screensaver too
     // weather radar overlay (RainViewer), appended later: older blobs get these defaults
-    uint8_t wx_mode;         // 0 = off (default), 1 = on while the screen is awake (never in the screensaver)
+    uint8_t wx_mode;         // WX_* : 0 = off (default), 1 = awake only, 2 = awake and in the screensaver (newest frame, dimmed)
     uint8_t wx_opacity;      // 20..100 %, default 60
     uint8_t wx_anim;         // 1 = loop the last ~hour of radar frames
     // which aircraft get the label (appended later; sits in the former tail padding, so the size is unchanged)
@@ -118,7 +127,7 @@ typedef struct {
     uint8_t saver_airports;  // 1 = dim airport markers + ICAO codes in the screensaver (default)
     uint8_t saver_cities;    // 1 = dim city dots + names in the screensaver (default off)
     // tile source of the map background (appended later; older blobs get 0)
-    uint8_t map_style;       // MAPSTYLE_*: Esri dark gray / Esri light gray (both without labels) / OpenStreetMap; map_url overrides
+    uint8_t map_style;       // UNUSED selector, always MAPSTYLE_ESRI_IMAGERY after sanitize (kept for the blob layout)
     uint8_t map_bright;      // map background brightness in percent, 40..250 (default 150); 0 in older blobs = default
     // radar look of the vector map (appended later; blobs of 268 bytes or less get these defaults)
     uint8_t theme;           // color theme index (vm_theme_t table in vectormap/themes.c), 0 = Classic
@@ -151,7 +160,10 @@ typedef struct {
     uint8_t auto_zoom_count; // FLIGHT_AUTO_COUNT_MIN..FLIGHT_AUTO_COUNT_MAX (default FLIGHT_AUTO_COUNT_DEF)
     uint8_t zoom_rsv;        // keeps zoom_nm on the 2-byte alignment explicitly (always 0)
     uint16_t zoom_nm[FLIGHT_ZOOM_MAX_N];  // ascending, unique, 1..FLIGHT_ZOOM_NM_MAX nautical miles; the first zoom_n are used
-} flight_cfg_t;  // 304 bytes: all fields are naturally aligned, so there is no padding
+    // weather overlay colour (appended later; blobs of 304 bytes or less get WX_COLOR_RAINVIEWER and the default custom colour)
+    uint8_t wx_color_mode;   // WX_COLOR_*
+    uint8_t wx_color_rgb[3]; // tint for WX_COLOR_CUSTOM: r, g, b (default WX_COLOR_DEF_R/G/B)
+} flight_cfg_t;  // 308 bytes: all fields are naturally aligned, so there is no padding
 
 /** The look values of one side (awake radar or screensaver): pointers into a flight_cfg_t, so one table of rows / one drawing
  *  path serves both. */
