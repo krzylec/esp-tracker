@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include "webui.h"
+#include "history.h"
 #include "settings.h"
 #include "wifi_mgr.h"
 #include "gps.h"
@@ -1732,6 +1733,24 @@ static const char *reset_reason_name(esp_reset_reason_t r)
     }
 }
 
+static esp_err_t hist_get_h(httpd_req_t *req)
+{
+    AUTH();
+    char *buf = heap_caps_malloc(HIST_JSON_MAX, MALLOC_CAP_SPIRAM);  // ~3 KB, kept out of internal RAM
+    if (!buf) return httpd_resp_send_500(req);
+    int len = history_json(buf, HIST_JSON_MAX);
+    esp_err_t r;
+    if (len < 0) {
+        r = httpd_resp_send_500(req);
+    } else {
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        r = httpd_resp_send(req, buf, len);
+    }
+    heap_caps_free(buf);
+    return r;
+}
+
 static esp_err_t diag_get_h(httpd_req_t *req)
 {
     AUTH();
@@ -2061,6 +2080,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/notify", .method = HTTP_POST, .handler = notify_post_h},
     {.uri = "/api/pc", .method = HTTP_GET, .handler = pc_get_h},
     {.uri = "/api/diag", .method = HTTP_GET, .handler = diag_get_h},
+    {.uri = "/api/history", .method = HTTP_GET, .handler = hist_get_h},
     {.uri = "/api/backup", .method = HTTP_GET, .handler = backup_get_h},
     {.uri = "/api/restore", .method = HTTP_POST, .handler = restore_post_h},
     {.uri = "/api/defaults", .method = HTTP_POST, .handler = defaults_post_h},
@@ -2100,6 +2120,7 @@ esp_err_t webui_start(void)
     httpd_handle_t srv;
     esp_err_t err = httpd_start(&srv, &cfg);
     if (err != ESP_OK) return err;
+    history_start();  // failure is logged inside; the panel then gets an empty history
     register_all(srv);
     ESP_LOGI(TAG, "web panel started (http)");
 

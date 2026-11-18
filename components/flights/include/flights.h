@@ -212,6 +212,8 @@ typedef struct {
 esp_err_t flights_start(void);
 /** Copies the latest data. The snapshot is large (~17 KB): allocate it in PSRAM, never on a stack or in internal .bss. */
 void flights_get(flights_snapshot_t *out);
+/** Number of aircraft the radar currently has (snapshot count) without copying the snapshot; 0 before start. */
+int flights_aircraft_count(void);
 /** Display name of feed SRC_* ("adsb.lol", "custom", ...); "?" when out of range. */
 const char *flights_source_name(int src);
 /** The feed (SRC_*) the last request went to: the configured one, or the one that took over while it fails. */

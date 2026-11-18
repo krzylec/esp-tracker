@@ -833,6 +833,15 @@ static void flights_task(void *arg)
     }
 }
 
+int flights_aircraft_count(void)
+{
+    if (!s_mx || !s_snap) return 0;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    int n = s_snap->count;
+    xSemaphoreGive(s_mx);
+    return n;
+}
+
 void flights_get(flights_snapshot_t *out)
 {
     xSemaphoreTake(s_mx, portMAX_DELAY);
