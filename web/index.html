@@ -3,21 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0b0a08">
+<meta name="theme-color" content="#0a0d0c">
 <title>ESP Tracker</title>
 <style>
-/* Avionics instrument look: warm near-black, amber accent, phosphor-green values and OK states.
-   Accent text (title, tabs, section headings) is drawn from an embedded 5x7 bitmap font (script at the end), so it is crisp on every device
-   with no downloaded font. Body text stays system sans for readability. */
-:root{color-scheme:dark;--bg:#0b0a08;--card:#13110d;--card2:#1c1914;--fg:#ece6da;--mut:#a09784;--acc:#ffb02e;--oa:#1a1100;--bd:#2c2820;--bd2:#4a4334;--ok:#4cff8f;--bad:#ff6b5e;--amb:#ffb02e;--warn:#ff8a3d;
---glow:#ffb02e66;--scan:#0000003d;--ring:#ffb02e26;--sweep:#ffb02e33;
+/* Instrument look: cool near-black, green accent (switchable with data-accent), amber only as the warning colour.
+   Title, tab and section-heading text is drawn from an embedded 5x7 bitmap font (script at the end), so it is crisp on every device
+   with no downloaded font. Body text and dashboard values stay system sans for readability. */
+:root{color-scheme:dark;--bg:#0a0d0c;--card:#111715;--card2:#18201d;--fg:#e6ede9;--mut:#8fa097;--acc:#3ddc84;--oa:#04150b;--bd:#1f2a25;--bd2:#34453d;--ok:#4cff8f;--bad:#ff6b5e;--amb:#ffc247;--warn:#f5a524;
+--glow:#3ddc8466;--scan:#0000003d;--ring:#3ddc8426;--sweep:#3ddc8433;
 --px:ui-monospace,'Cascadia Mono','SF Mono',Menlo,Consolas,'Liberation Mono',monospace;--sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;
---ck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.5' fill='none' stroke='%231a1100' stroke-width='2.4'/%3E%3C/svg%3E");
---chv:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%23a09784' stroke-width='1.8'/%3E%3C/svg%3E")}
-:root[data-theme=light]{color-scheme:light;--bg:#f1eee8;--card:#fffdf9;--card2:#f5f1ea;--fg:#1c1812;--mut:#6a6254;--acc:#9a5a00;--oa:#fff;--bd:#d9d2c5;--bd2:#b9ae9a;--ok:#137a40;--bad:#c8372d;--amb:#9a5a00;--warn:#b84a00;
---glow:#9a5a0033;--scan:#0000000a;--ring:#9a5a0022;--sweep:#9a5a0022;
+--ck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.5' fill='none' stroke='%2304150b' stroke-width='2.4'/%3E%3C/svg%3E");
+--chv:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%238fa097' stroke-width='1.8'/%3E%3C/svg%3E")}
+:root[data-theme=light]{color-scheme:light;--bg:#eef3f0;--card:#fff;--card2:#f1f6f3;--fg:#14201a;--mut:#55655c;--acc:#0f7a43;--oa:#fff;--bd:#d3ddd7;--bd2:#b0c0b6;--ok:#0f7a43;--bad:#c8372d;--amb:#9a5a00;--warn:#b84a00;
+--glow:#0f7a4333;--scan:#0000000a;--ring:#0f7a4322;--sweep:#0f7a4322;
 --ck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.5' fill='none' stroke='%23fff' stroke-width='2.4'/%3E%3C/svg%3E");
---chv:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%236a6254' stroke-width='1.8'/%3E%3C/svg%3E")}
+--chv:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%2355655c' stroke-width='1.8'/%3E%3C/svg%3E")}
+/* accent choice (this browser only); light variants are darker so text on white keeps contrast */
+:root[data-accent=cyan]{--acc:#22d3ee;--glow:#22d3ee66;--ring:#22d3ee26;--sweep:#22d3ee33}
+:root[data-accent=blue]{--acc:#5aa2ff;--glow:#5aa2ff66;--ring:#5aa2ff26;--sweep:#5aa2ff33}
+:root[data-accent=amber]{--acc:#ffb02e;--oa:#1a1100;--glow:#ffb02e66;--ring:#ffb02e26;--sweep:#ffb02e33}
+:root[data-theme=light][data-accent=cyan]{--acc:#0e7490;--oa:#fff;--glow:#0e749033;--ring:#0e749022;--sweep:#0e749022}
+:root[data-theme=light][data-accent=blue]{--acc:#1d5fd1;--oa:#fff;--glow:#1d5fd133;--ring:#1d5fd122;--sweep:#1d5fd122}
+:root[data-theme=light][data-accent=amber]{--acc:#9a5a00;--oa:#fff;--glow:#9a5a0033;--ring:#9a5a0022;--sweep:#9a5a0022}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 var(--sans);padding:0 env(safe-area-inset-right) 40px env(safe-area-inset-left)}
@@ -81,6 +88,19 @@ th{color:var(--mut);font:600 11px var(--px);text-transform:uppercase;letter-spac
 .bar{position:relative;flex:1;height:22px;background:var(--bg);border:1px solid var(--bd2);border-radius:2px;overflow:hidden}.bar i{display:block;height:100%;opacity:.75}
 .bar span{position:absolute;left:7px;top:0;line-height:20px;color:var(--fg);text-shadow:0 0 3px var(--bg),0 0 3px var(--bg)}
 .mt canvas{width:72px;height:22px;flex:none}
+#t-dash{background:none;border:0;padding:0}#t-dash::before{display:none}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-top:12px}
+.tile{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:12px 14px;min-width:0}
+.tile span{display:block;color:var(--mut);font-size:12px;letter-spacing:.06em;text-transform:uppercase}
+.tile b{display:block;font:600 30px/1.2 var(--sans);color:var(--fg);font-variant-numeric:tabular-nums}.tile b small{font-size:14px;color:var(--mut);font-weight:400}
+.tile>small{display:block;color:var(--mut);font-size:13px;min-height:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tb{height:6px;margin:7px 0 6px;background:var(--bg);border:1px solid var(--bd2);border-radius:3px;overflow:hidden}.tb i{display:block;height:100%;width:0;background:var(--acc)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.chip{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border:1px solid var(--bd2);border-radius:99px;font-size:13px;color:var(--fg)}.chip::before{content:"";width:8px;height:8px;border-radius:50%;background:var(--mut)}
+.chip.ok::before{background:var(--ok)}.chip.warn::before{background:var(--warn)}.chip.bad::before{background:var(--bad)}
+.dgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-top:10px}
+.dc{background:var(--card);border:1px solid var(--bd);border-radius:6px;padding:2px 14px 12px;min-width:0}.dc h3.t{margin:14px 0 4px}
+#t-dash td:last-child{font-family:var(--sans);font-size:15px;text-align:right;color:var(--fg)}#t-dash tr:last-child td{border-bottom:0}
 .mut{color:var(--mut);font-size:14px}p.mut{font-size:13px;margin:8px 0}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
 details{border-top:1px solid var(--bd)}details:first-of-type{border-top:0}
@@ -107,7 +127,7 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;border-radius:2px;bac
 .days input{display:none}.days label.on{background:var(--acc);border-color:var(--acc);color:var(--oa)}
 .mrow{display:flex;align-items:center;gap:8px;min-height:52px;padding:4px 0;border-bottom:1px solid var(--bd)}.mrow span{flex:1}.mrow button{width:44px;padding:0}.mrow .chk{padding:0;margin:0}
 #ha_chips button{min-height:36px}
-h3,h4{display:flex;align-items:center;gap:8px;font:600 12px var(--px);text-transform:uppercase;letter-spacing:.08em;color:var(--amb)}
+h3,h4{display:flex;align-items:center;gap:8px;font:600 12px var(--px);text-transform:uppercase;letter-spacing:.08em;color:var(--acc)}
 h3::before,h4::before{content:"";width:6px;height:6px;flex:none;background:var(--ok)}
 h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 #undobar{display:none;gap:8px;padding:12px 12px 0;max-width:720px;margin:0 auto}#undobar button{flex:1}
@@ -122,11 +142,20 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 <div id="undobar"><button class="s" id="undo" disabled>Undo changes</button><button class="s" id="defs">Restore defaults</button></div>
 <main>
 <section id="t-dash">
-  <h3 class="t">Board</h3><div id="bdm"></div>
-  <h3 class="t" style="margin-top:14px">PC (USB agent)</h3><div id="pcm"><span class="mut">PC agent not running: see tools/pc_agent.bat</span></div>
-  <h3 class="t" style="margin-top:14px">Radar</h3><table id="rdr"><tr><td class="mut">Loading...</td></tr></table>
-  <table id="st" style="margin-top:14px"></table>
-  <p class="mut" id="dash_ha" style="margin-top:12px"></p>
+  <div class="tiles">
+    <div class="tile"><span>Aircraft</span><b id="dt_ac">—</b><small id="dt_ac2"></small></div>
+    <div class="tile"><span>Wi-Fi</span><b id="dt_wf">—</b><div class="tb"><i id="dt_wfb"></i></div><small id="dt_wf2"></small></div>
+    <div class="tile"><span>Free memory</span><b id="dt_mem">—</b><small id="dt_mem2"></small></div>
+    <div class="tile"><span>Uptime</span><b id="dt_up">—</b><small id="dt_fw"></small></div>
+  </div>
+  <div class="chips" id="dchips" aria-label="Status"></div>
+  <div class="dgrid">
+    <div class="dc"><h3 class="t">Flights</h3><table id="rdr"><tr><td class="mut">Loading...</td></tr></table></div>
+    <div class="dc"><h3 class="t">Network</h3><table id="stn"></table><p class="mut" id="dash_ha"></p></div>
+    <div class="dc"><h3 class="t">System</h3><table id="st"></table></div>
+    <div class="dc"><h3 class="t">Board memory</h3><div id="bdm"></div></div>
+    <div class="dc"><h3 class="t">PC (USB agent)</h3><div id="pcm"><span class="mut">PC agent not running: see tools/pc_agent.bat</span></div></div>
+  </div>
 </section>
 
 <section id="t-radar">
@@ -348,6 +377,8 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 </div>
   <label>Page theme (this browser only)</label>
   <select id="theme"><option value="dark">Dark (default)</option><option value="light">Light</option></select>
+  <label>Accent colour (this browser only)</label>
+  <select id="accent"><option value="green">Green (default)</option><option value="cyan">Cyan</option><option value="blue">Blue</option><option value="amber">Amber (legacy)</option></select>
   <p class="mut">Touch the screen or press BOOT to wake the screensaver. The board screen (AMOLED) always uses a black background. Brightness changes while you drag the slider; every other change is applied as soon as you make it.</p>
 </section>
 
@@ -574,18 +605,25 @@ function upd(){$('rv').textContent=$('radius').value;$('rkm').textContent=Math.r
 const BST=['idle','charging','on battery'];
 function batt(p){if(!p||!p.available)return '—';if(!p.battery)return p.usb?'no battery (USB power)':'no battery';
   return `${p.percent>=0?p.percent+'%':'?'} · ${(p.mv/1000).toFixed(2)} V · ${BST[p.state]||''}`}
+const DC={};
+function chip(k,t,c){DC[k]=[t,c];$('dchips').innerHTML=Object.keys(DC).sort().map(k=>`<span class="chip ${DC[k][1]}">${esc(DC[k][0])}</span>`).join('')}
 let lastS=null;
 async function loadStatus(){
   try{const s=await api('/api/status');const w=s.wifi;
-    const rows=[['Wi-Fi',w.connected?`<span class=ok>connected</span> (${esc(w.ssid)}, ${w.rssi} dBm)`:'<span class=bad>not connected</span>'],
-      ['IP address',w.ip||'—'],['Setup access point',w.ap?'on':'off'],
-      ['Battery',batt(s.power)],['Firmware',s.fw],['Uptime',Math.floor(s.uptime_s/60)+' min'],
-      ['Free memory',Math.round(s.heap_free/1024)+' KB'],['Free PSRAM',(s.psram_free/1048576).toFixed(1)+' MB']];
-    $('st').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+    const tr=rows=>rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join(''),um=Math.floor(s.uptime_s/60);
+    $('stn').innerHTML=tr([['Wi-Fi',w.connected?`<span class=ok>connected</span> (${esc(w.ssid)}, ${w.rssi} dBm)`:'<span class=bad>not connected</span>'],
+      ['IP address',w.ip||'—'],['Setup access point',w.ap?'on':'off']]);
+    $('st').innerHTML=tr([['Battery',batt(s.power)],['Firmware',s.fw],['Uptime',um+' min'],
+      ['Free memory',Math.round(s.heap_free/1024)+' KB'],['Free PSRAM',(s.psram_free/1048576).toFixed(1)+' MB']]);
+    const sg=Math.max(0,Math.min(100,(w.rssi+100)/70*100));
+    $('dt_wf').textContent=w.connected?w.rssi+' dBm':'—';$('dt_wfb').style.width=(w.connected?sg:0)+'%';$('dt_wf2').textContent=w.connected?w.ssid:'not connected';
+    $('dt_mem').innerHTML=Math.round(s.heap_free/1024)+' <small>KB</small>';$('dt_mem2').textContent='PSRAM '+(s.psram_free/1048576).toFixed(1)+' MB free';
+    $('dt_up').textContent=um>=60?Math.floor(um/60)+' h '+um%60+' m':um+' min';$('dt_fw').textContent='fw '+s.fw;
+    chip('b_wifi','Wi-Fi',w.connected?'ok':'bad');
     lastS=s;if($('t-dash').classList.contains('on'))dashBoard(s);
     $('netime').textContent=s.time?'Board time now: '+s.time:'No time yet (the board is offline or has not synced).';
     $('wnow').innerHTML=w.connected?`Connected to <b>${esc(w.ssid)}</b> (${esc(w.ip)})`:(w.target?`Connecting to <b>${esc(w.target)}</b>…`:'Not connected to a network');
-  }catch(e){$('st').innerHTML='<tr><td>Cannot reach the board</td></tr>'}}
+  }catch(e){$('st').innerHTML='<tr><td>Cannot reach the board</td></tr>';$('stn').innerHTML=''}}
 
 async function loadFw(){
   try{const s=await api('/api/status');
@@ -939,6 +977,10 @@ function setTheme(t){if(t==='light')document.documentElement.dataset.theme='ligh
   try{localStorage.theme=t}catch(e){}$('theme').value=t}
 $('theme').onchange=()=>setTheme($('theme').value);
 try{setTheme(localStorage.theme==='light'?'light':'dark')}catch(e){setTheme('dark')}
+function setAccent(a){if(!/^(cyan|blue|amber)$/.test(a))a='green';if(a==='green')delete document.documentElement.dataset.accent;else document.documentElement.dataset.accent=a;
+  try{localStorage.accent=a}catch(e){}$('accent').value=a}
+$('accent').onchange=()=>setAccent($('accent').value);
+try{setAccent(localStorage.accent)}catch(e){setAccent('green')}
 
 
 // ---- dashboard: PC stats and Home Assistant status ----
@@ -946,7 +988,7 @@ const fnum=(v,u,d)=>v==null||v<0?'—':(d?v.toFixed(d):Math.round(v))+u;
 // ---- htop-style meters: bars with the value on them + 60-sample sparklines ----
 const H={},HN=60;
 function hist(k,v){const a=H[k]||(H[k]=[]);a.push(v);if(a.length>HN)a.shift()}
-const mcol=p=>p<60?'var(--ok)':p<85?'#f5a524':'var(--bad)';
+const mcol=p=>p<60?'var(--ok)':p<85?'var(--amb)':'var(--bad)';
 function meters(box,rows){const id=box.id;
   box.innerHTML=rows.map((r,i)=>`<div class="mt"><b>${esc(r.l)}</b><div class="bar"><i style="width:${Math.max(0,Math.min(100,r.p))}%;background:${r.c||mcol(r.p)}"></i><span>${esc(r.t)}</span></div><canvas id="${id}_${i}" width="144" height="40"></canvas></div>`).join('');
   rows.forEach((r,i)=>{const cv=$(id+'_'+i);if(!cv||!r.k)return;const a=H[r.k]||[],g=cv.getContext('2d'),w=cv.width,h=cv.height;
@@ -980,7 +1022,11 @@ async function loadRadarStats(){try{const f=await api('/api/flights?brief=1');
   const rows=[['Aircraft shown / received',f.shown+' / '+f.total],['Aircraft limit',f.max_aircraft],['Data radius',km(f.radius_nm)],
     ['Source',esc(f.source)+(f.demo?' (demo)':'')],['Refresh every',f.refresh_s+' s'],['Last update',f.age_ms<0?'—':Math.round(f.age_ms/1000)+' s ago'],
     ['Feed','<span class="'+(f.ok?'ok':'bad')+'">'+esc(f.status)+'</span>'],['Weather (RainViewer)',wt]];
-  $('rdr').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}catch(e){}}
+  $('rdr').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+  $('dt_ac').textContent=f.shown;$('dt_ac2').textContent='of '+f.total+' received';
+  const stale=f.age_ms<0||f.age_ms>3000*Math.max(f.refresh_s,10);
+  chip('a_feed',!f.ok?'No data':stale?'Stale':'Live',!f.ok?'bad':stale?'warn':'ok');
+  chip('c_wx',f.wx_on?(f.wx_frames>0?'Weather':'Weather loading'):'Weather off',f.wx_on?(f.wx_frames>0?'ok':'warn'):'off')}catch(e){}}
 async function loadDash(){loadStatus();loadPc();loadRadarStats();
   try{const h=await api('/api/ha');$('dash_ha').innerHTML='Home Assistant: <b>'+esc(h.status||'—')+'</b>'+(h.fav&&h.fav.length?' · '+h.fav.length+' device(s) on the board':'')}catch(e){}}
 
