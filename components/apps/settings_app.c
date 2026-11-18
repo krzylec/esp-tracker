@@ -16,7 +16,7 @@
 #include "sound.h"
 #include "esp_system.h"
 
-#define STACK_MAX 6
+#define STACK_MAX 8
 #define TICK_MS 500
 #define FIT_SHIFT_MID 20  // shift sliders run 0..40, the middle is no shift
 #define TITLE_W 236       // fits the chord of the round glass at the title row
@@ -391,7 +391,7 @@ void set_do_action(int id)
     case A_SOUND: sound_play_womp(); return;
     case A_PCLEAN_NOW:
         (void)launcher_pixel_clean_now();  // refused only over the Wi-Fi setup screen, which Settings never is
-        set_pop();  // the overlay starts on the next idle tick; back to the Display page meanwhile
+        set_pop();  // the overlay starts on the next idle tick; back to the Pixel cleaning page meanwhile
         return;
     case A_CAL_WIPE: calfeed_wipe(); set_pop(); return;  // back to the Calendar page, rebuilt with the cleared state
     default: break;

@@ -84,6 +84,11 @@ th{color:var(--mut);font:600 11px var(--px);text-transform:uppercase;letter-spac
 .mut{color:var(--mut);font-size:14px}p.mut{font-size:13px;margin:8px 0}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
 details{border-top:1px solid var(--bd)}details:first-of-type{border-top:0}
+details.adv{margin-top:14px;border:1px solid var(--bd);border-radius:2px;padding:0 12px}details.adv[open]{padding-bottom:12px}details.adv>summary{min-height:44px;font-size:13px;color:var(--mut)}
+.grp{display:none}.grp.on{display:block}
+.sub{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0 4px}
+.sub button{flex:1 1 auto;min-height:40px;padding:0 12px;border:1px solid var(--bd2);border-radius:2px;background:var(--bg);color:var(--mut);font:600 13px var(--px)}
+.sub button.on{background:var(--card2);border-color:var(--acc);color:var(--acc)}
 details[open]{padding-bottom:12px}
 summary{position:relative;display:flex;align-items:center;justify-content:space-between;min-height:52px;cursor:pointer;list-style:none;font:600 15px var(--px);color:var(--fg)}
 summary::-webkit-details-marker{display:none}
@@ -125,6 +130,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 </section>
 
 <section id="t-radar">
+<div class="grp" data-gt="Feed & filters">
   <details><summary>Data</summary>
     <label>Radar radius: <b id="rv"></b> nm (<span id="rkm"></span> km)</label>
     <input id="radius" type="range" min="5" max="250" step="5">
@@ -133,11 +139,13 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <label>Source</label>
     <select id="fc_source"><option value="0">adsb.lol</option><option value="3">adsb.fi</option><option value="1">airplanes.live</option><option value="2">Custom URL (e.g. your own receiver)</option></select>
     <input id="fc_custom_url" placeholder="https://host/path/{lat}/{lon}/{r}  or  http://192.168.1.20/data/aircraft.json" style="margin-top:8px">
-    <label class="chk"><input type="checkbox" id="fc_source_strict"> Only this source (otherwise another public feed takes over while it keeps failing)</label>
     <label class="chk"><input type="checkbox" id="demo"> Demo data (artificial aircraft, no internet needed)</label>
+  <details class="adv"><summary>Advanced</summary>
+    <label class="chk"><input type="checkbox" id="fc_source_strict"> Only this source (otherwise another public feed takes over while it keeps failing)</label>
     <label>Artificial aircraft: <b id="fc_demo_count_v"></b></label>
     <input id="fc_demo_count" type="range" min="1" max="50" step="1">
     <p class="mut">Artificial aircraft also appear by themselves when there is no Wi-Fi, and at night with "no requests" once the simulation has ended.</p>
+  </details>
   </details>
 
   <details><summary>Units</summary>
@@ -152,13 +160,27 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <label class="chk"><input type="checkbox" id="fc_only_moving"> Only moving aircraft (over 30 kt)</label>
     <label>Show at most <b id="fc_max_aircraft_v"></b> aircraft</label>
     <input id="fc_max_aircraft" type="range" min="5" max="100" step="1">
+  <details class="adv"><summary>Advanced</summary>
     <div class="row"><div><label>Min altitude (ft)</label><input id="fc_alt_min_ft" type="number" min="0" max="65000" step="500" placeholder="0 = no limit"></div>
     <div><label>Max altitude (ft)</label><input id="fc_alt_max_ft" type="number" min="0" max="65000" step="500" placeholder="0 = no limit"></div></div>
     <label>Callsign prefixes to highlight</label>
     <input id="fc_callsigns" placeholder="LOT, RYR, WZZ" maxlength="39" autocapitalize="characters">
     <label class="chk"><input type="checkbox" id="fc_callsign_only"> Show only these callsigns</label>
   </details>
+  </details>
 
+  <details><summary>Alert</summary>
+    <label>Alert when an aircraft is closer than <b id="fc_alert_nm_v"></b> nm (0 = off)</label>
+    <input id="fc_alert_nm" type="range" min="0" max="50" step="1">
+    <p class="mut">The aircraft gets a pulsing ring and the radar status line names it. Aircraft squawking 7500/7600/7700 always blink red.</p>
+  </details>
+
+  <h3 style="margin:22px 0 4px">Live view</h3>
+  <div id="flres" class="mut">Loading…</div>
+  <table style="margin-top:8px"><thead><tr><th>Callsign</th><th>Type</th><th>Alt</th><th>Spd</th><th>nm</th></tr></thead><tbody id="fltb"></tbody></table>
+  <p class="mut">Data: adsb.lol or airplanes.live (community ADS-B networks). Large radii return a lot of data; keep it under about 100 nm.</p>
+</div>
+<div class="grp" data-gt="Map & look">
   <details><summary>Map background</summary>
     <label>Show the map under the aircraft</label>
     <select id="fc_map_mode"><option value="0">Off</option><option value="1">After I wake the screen (default)</option><option value="2">Always</option></select>
@@ -171,7 +193,9 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <p class="mut">The photo carries no text, so the radar draws its own city and airport names on it. Switching to it downloads the map for your location once (about 90 tiles, 2 MB of the board flash).</p>
     <p class="mut">Tiles are downloaded one at a time, only for the visible area, and stored in the board's flash, so a view you have seen before appears instantly and offline. The photo is kept in color and dimmed by the brightness slider for the AMOLED. Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community.</p>
     </div>
-    <h4 style="margin:16px 0 4px">Weather radar overlay</h4>
+  </details>
+
+  <details><summary>Weather radar overlay</summary>
     <label>Show rain radar on the map</label>
     <select id="fc_wx_mode"><option value="0">Off</option><option value="1">On (while the screen is awake)</option><option value="2">Awake and screensaver</option></select>
     <label>Opacity: <b id="fc_wx_opacity_v"></b>%</label>
@@ -183,11 +207,36 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <p class="mut">Weather data by <a href="https://www.rainviewer.com" target="_blank" rel="noopener">RainViewer</a> (rainviewer.com), free for personal use; the board downloads a few small tiles every 10 minutes while the overlay is on.</p>
   </details>
 
-  <details><summary>Alert</summary>
-    <label>Alert when an aircraft is closer than <b id="fc_alert_nm_v"></b> nm (0 = off)</label>
-    <input id="fc_alert_nm" type="range" min="0" max="50" step="1">
-    <p class="mut">The aircraft gets a pulsing ring and the radar status line names it. Aircraft squawking 7500/7600/7700 always blink red.</p>
+  <details><summary>Zoom presets</summary>
+    <div id="zoom_chips" style="display:flex;flex-wrap:wrap;gap:8px;margin:6px 0"></div>
+    <div class="row" style="align-items:center"><input id="zoom_add_v" type="number" min="1" max="2500" step="1" placeholder="radius in nm (1-2500)"><button class="s" id="zoom_add">Add</button></div>
+    <label class="chk"><input type="checkbox" id="fc_auto_zoom"> Auto zoom</label>
+    <div id="zoom_auto_box"><label>Aircraft to fit: <b id="fc_auto_zoom_count_v"></b></label>
+    <input id="fc_auto_zoom_count" type="range" min="3" max="30" step="1"></div>
+    <p class="mut">The radar slider steps through these radii. Auto zoom picks the radius that fits about N aircraft.</p>
   </details>
+
+  <details><summary>Radar look</summary>
+    <div class="row"><div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude (smooth, theme colors)</option><option value="1">Speed (smooth, theme colors)</option><option value="2">Single color (theme accent)</option></select></div>
+    <div><label>Label the</label><select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select></div></div>
+    <label>Labels on <b id="fc_label_count_v"></b> aircraft</label>
+    <input id="fc_label_count" type="range" min="0" max="20" step="1">
+    <label>Smooth motion</label>
+    <select id="fc_smooth"><option value="0">Off</option><option value="1">Normal</option><option value="2">High</option><option value="3">Max</option></select>
+    <p class="mut">Off: aircraft jump at each update. Normal: they glide. High / Max: also smooth turns, fades and a faster redraw (more CPU).</p>
+    <p class="mut">Both have the same options. To draw no rings at all, untick "Range rings" (the cross, the outer edge and the distance labels go with it). Static parts burn in on AMOLED: keep them dim. Themes are a table in the firmware (components/vectormap/themes.c): one entry adds one.</p>
+  </details>
+
+  <details><summary>Awake radar</summary>
+    <div id="look_awake"></div>
+  </details>
+
+  <details><summary>Screensaver radar</summary>
+    <div id="look_saver"></div>
+  </details>
+
+</div>
+<div class="grp" data-gt="Location">
   <details><summary>Location</summary>
   <label>Location source</label>
   <select id="locsrc"><option value="0">Manual (the coordinates above)</option><option value="1">GPS (when the module has a fix)</option></select>
@@ -209,13 +258,11 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label>Latest NMEA sentences</label>
   <pre id="nmea" style="margin:0;font-size:11px;white-space:pre-wrap;word-break:break-all;color:var(--mut)"></pre>
   </details>
-  <h3 style="margin:22px 0 4px">Live view</h3>
-  <div id="flres" class="mut">Loading…</div>
-  <table style="margin-top:8px"><thead><tr><th>Callsign</th><th>Type</th><th>Alt</th><th>Spd</th><th>nm</th></tr></thead><tbody id="fltb"></tbody></table>
-  <p class="mut">Data: adsb.lol or airplanes.live (community ADS-B networks). Large radii return a lot of data; keep it under about 100 nm.</p>
+</div>
 </section>
 
 <section id="t-disp">
+<div class="grp" data-gt="Display">
   <details><summary>Screen</summary>
   <label>Brightness: <b id="bv"></b>%</label>
   <input id="bright" type="range" min="1" max="100">
@@ -225,48 +272,8 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <p class="mut" id="rotnote">Auto rotation needs a one-time calibration with two poses.</p>
     <div class="row"><button class="s" id="calA">1. Board upright</button><button class="s" id="calB">2. Turned 90° clockwise</button></div>
   </div>
-  <h3 style="margin:22px 0 4px">Radar look</h3>
-  <h4 style="margin:16px 0 2px">Both looks</h4>
-    <div class="row"><div><label>Color by</label><select id="fc_color_mode"><option value="0">Altitude (smooth, theme colors)</option><option value="1">Speed (smooth, theme colors)</option><option value="2">Single color (theme accent)</option></select></div>
-    <div><label>Label the</label><select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select></div></div>
-    <label>Labels on <b id="fc_label_count_v"></b> aircraft</label>
-    <input id="fc_label_count" type="range" min="0" max="20" step="1">
-    <label>Smooth motion</label>
-    <select id="fc_smooth"><option value="0">Off</option><option value="1">Normal</option><option value="2">High</option><option value="3">Max</option></select>
-    <p class="mut">Off: aircraft jump at each update. Normal: they glide. High / Max: also smooth turns, fades and a faster redraw (more CPU).</p>
-    <label>Zoom presets</label>
-    <div id="zoom_chips" style="display:flex;flex-wrap:wrap;gap:8px;margin:6px 0"></div>
-    <div class="row" style="align-items:center"><input id="zoom_add_v" type="number" min="1" max="2500" step="1" placeholder="radius in nm (1-2500)"><button class="s" id="zoom_add">Add</button></div>
-    <label class="chk"><input type="checkbox" id="fc_auto_zoom"> Auto zoom</label>
-    <div id="zoom_auto_box"><label>Aircraft to fit: <b id="fc_auto_zoom_count_v"></b></label>
-    <input id="fc_auto_zoom_count" type="range" min="3" max="30" step="1"></div>
-    <p class="mut">The radar slider steps through these radii. Auto zoom picks the radius that fits about N aircraft.</p>
-  <h4 style="margin:16px 0 2px">Awake radar</h4>
-    <div id="look_awake"></div>
-  <h4 style="margin:16px 0 2px">Screensaver radar</h4>
-    <div id="look_saver"></div>
-    <p class="mut">Both have the same options. To draw no rings at all, untick "Range rings" (the cross, the outer edge and the distance labels go with it). Static parts burn in on AMOLED: keep them dim. Themes are a table in the firmware (components/vectormap/themes.c): one entry adds one.</p>
   </details>
-  <details><summary>Screensaver</summary>
-  <label>Starts after</label>
-  <select id="saver"><option value="0">Never</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option></select>
-  <label>Shows</label>
-  <select id="ui_saver_mode"><option value="0">Flight radar</option><option value="1">Clock</option><option value="2">Auto: radar by day, clock at night</option><option value="3">Pet</option></select>
-  <label>Clock on the screensaver</label>
-  <select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select>
-  <label>Backlight: <b id="ui_saver_dim_v"></b>% of normal brightness</label>
-  <input id="ui_saver_dim" type="range" min="5" max="100" step="5">
-  <p class="mut">What the radar draws while the screensaver runs is set under Radar look, "Screensaver radar".</p>
-  </details>
-  <details><summary>Pet</summary>
-  <label>Pet skin</label>
-  <select id="pet_skin"></select>
-  <label>Background</label>
-  <select id="pet_bg"></select>
-  <label class="chk"><input type="checkbox" id="pet_motion"> Motion effects</label>
-  <p class="mut">Parallax with tilt and gentle drifting. Turn off to save power when the board never moves.</p>
-  <p class="mut">Applies next time the Pet app opens.</p>
-  </details>
+
   <details><summary>Screen fit</summary>
   <label>Screen fit: edge margin <b id="ui_fit_inset_v"></b> px</label>
   <input id="ui_fit_inset" type="range" min="0" max="45" step="1">
@@ -276,28 +283,22 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <input id="ui_fit_dy" type="range" min="-20" max="20" step="1">
   <p class="mut">Radar outer ring distance from the edge of the glass. Raise it if the ring or its labels are cut off. On the board: Settings, Display, Screen fit shows a red ring while you adjust. Applies when the radar is opened.</p>
   </details>
-  <details><summary>Background pictures</summary><div id="bgbox">
-  <p class="mut">A PNG or animated GIF behind the radar or the home menu, one for each place. The browser first shrinks the picture to fit the board (PNG up to 466 x 466, GIF up to 240 x 240 and 60 frames) and to the size budget; PNG, JPEG, WebP and GIF are accepted. A static bright picture burns an AMOLED: keep it dim (default 40%). The "home screensaver" slot is also the picture of the clock screensaver.</p>
-  <label class="chk"><input type="checkbox" id="bg_white"> Make the white background transparent (white connected to the edge only)</label>
-  <label>White threshold: <b id="bg_thr_v"></b></label><input id="bg_thr" type="range" min="170" max="254" value="235">
-  <label class="chk"><input type="checkbox" id="bg_black"> Black background (flatten transparency onto black, always opaque)</label>
-  <label class="chk"><input type="checkbox" id="bg_dith"> Dither (smoother gradients, larger file)</label>
-  <label>Size budget per picture: <b id="bg_bud_v"></b> KB</label><input id="bg_bud" type="range" min="20" max="1024" step="10" value="300">
-  <p class="mut" id="bg_quota"></p>
-  <div id="bg_slots"></div>
-  </div></details>
+
   <details><summary>Night mode</summary>
   <label class="chk"><input type="checkbox" id="ui_night_on"> Dim the screen at night (needs the time, so Wi-Fi)</label>
   <div class="row"><div><label>From (hour)</label><select id="ui_night_start_h"></select></div>
   <div><label>To (hour)</label><select id="ui_night_end_h"></select></div></div>
   <label>Night brightness: <b id="ui_night_bright_v"></b>%</label>
   <input id="ui_night_bright" type="range" min="1" max="100">
+  <details class="adv"><summary>Advanced</summary>
   <label class="chk"><input type="checkbox" id="ui_night_sim"> No aircraft requests at night: the radar simulates from the last data (marked SIM, ends after 30 min)</label>
   <p class="mut">Hide at night (static elements are what burns in an AMOLED):</p>
   <label class="chk"><input type="checkbox" id="ui_night_hide_home"> Time, date and title on the home screen</label>
   <label class="chk"><input type="checkbox" id="ui_night_hide_saver_clock"> Clock in the screensaver (the clock screensaver goes black)</label>
   <label class="chk"><input type="checkbox" id="ui_night_hide_radar_text"> Aircraft labels, compass and distances in the screensaver</label>
   </details>
+  </details>
+
   <details><summary>Pixel cleaning</summary>
   <label class="chk"><input type="checkbox" id="ui_pclean_on"> Run once a day while the screen is idle</label>
   <div class="row"><div><label>Start at (hour)</label><select id="ui_pclean_h"></select></div>
@@ -306,22 +307,71 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <button class="s" id="pclean_now">Clean screen now</button>
   <p class="mut">Runs one colour cycle of about 1 minute right away, at any time. Touch the screen to stop it.</p>
   </details>
+
+</div>
+<div class="grp" data-gt="Screensaver">
+  <details><summary>Screensaver</summary>
+  <label>Starts after</label>
+  <select id="saver"><option value="0">Never</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option></select>
+  <label>Shows</label>
+  <select id="ui_saver_mode"><option value="0">Flight radar</option><option value="1">Clock</option><option value="2">Auto: radar by day, clock at night</option><option value="3">Pet</option></select>
+  <label>Clock on the screensaver</label>
+  <select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select>
+  <label>Backlight: <b id="ui_saver_dim_v"></b>% of normal brightness</label>
+  <input id="ui_saver_dim" type="range" min="5" max="100" step="5">
+  <p class="mut">What the radar draws while the screensaver runs is set in the Radar tab, Map &amp; look, "Screensaver radar".</p>
+  </details>
+
+  <details><summary>Pet</summary>
+  <label>Pet skin</label>
+  <select id="pet_skin"></select>
+  <label>Background</label>
+  <select id="pet_bg"></select>
+  <label class="chk"><input type="checkbox" id="pet_motion"> Motion effects</label>
+  <p class="mut">Parallax with tilt and gentle drifting. Turn off to save power when the board never moves.</p>
+  <p class="mut">Applies next time the Pet app opens.</p>
+  </details>
+
+  <details><summary>Background pictures</summary><div id="bgbox">
+  <p class="mut">A PNG or animated GIF behind the radar or the home menu, one for each place. The browser first shrinks the picture to fit the board (PNG up to 466 x 466, GIF up to 240 x 240 and 60 frames) and to the size budget; PNG, JPEG, WebP and GIF are accepted. A static bright picture burns an AMOLED: keep it dim (default 40%). The "home screensaver" slot is also the picture of the clock screensaver.</p>
+  <label class="chk"><input type="checkbox" id="bg_white"> Make the white background transparent (white connected to the edge only)</label>
+  <details class="adv"><summary>Advanced</summary>
+  <label>White threshold: <b id="bg_thr_v"></b></label><input id="bg_thr" type="range" min="170" max="254" value="235">
+  <label class="chk"><input type="checkbox" id="bg_black"> Black background (flatten transparency onto black, always opaque)</label>
+  <label class="chk"><input type="checkbox" id="bg_dith"> Dither (smoother gradients, larger file)</label>
+  <label>Size budget per picture: <b id="bg_bud_v"></b> KB</label><input id="bg_bud" type="range" min="20" max="1024" step="10" value="300">
+  </details>
+  <p class="mut" id="bg_quota"></p>
+  <div id="bg_slots"></div>
+  </div></details>
+
+</div>
+  <label>Page theme (this browser only)</label>
+  <select id="theme"><option value="dark">Dark (default)</option><option value="light">Light</option></select>
+  <p class="mut">Touch the screen or press BOOT to wake the screensaver. The board screen (AMOLED) always uses a black background. Brightness changes while you drag the slider; every other change is applied as soon as you make it.</p>
+</section>
+
+<section id="t-clk">
   <details><summary>Clock</summary>
   <p class="mut" id="clocknow"></p>
   <label>Time zone</label><select id="ui_tz"></select>
   <div class="row"><div><label>Format</label><select id="ui_clock_24h"><option value="1">24 hour</option><option value="0">12 hour (AM/PM)</option></select></div>
   <div><label>Style</label><select id="ui_clock_style"><option value="0">Digital</option><option value="1">Analog</option></select></div></div>
+  <label class="chk"><input type="checkbox" id="ui_show_seconds"> Show seconds</label>
+  <label class="chk"><input type="checkbox" id="ui_home_clock"> Show the time on the home screen</label>
+  <details class="adv"><summary>Advanced</summary>
   <div class="row"><div><label>Clock position</label><select id="ui_clock_pos"><option value="0">Top</option><option value="1">Center</option><option value="2">Bottom</option></select></div>
   <div><label>Radar clock position</label><select id="ui_radar_clock_pos"><option value="0">Top</option><option value="1">Center (above own position)</option><option value="2">Bottom</option></select></div></div>
   <p class="mut">Clock position: digital face in the Clock app and the clock screensaver. Radar clock: the time on the screensaver radar.</p>
-  <label class="chk"><input type="checkbox" id="ui_show_seconds"> Show seconds</label>
-  <label class="chk"><input type="checkbox" id="ui_home_clock"> Show the time on the home screen</label>
   <label class="chk"><input type="checkbox" id="ui_clock_tap"> Open Clock by tapping the time (hides the Clock tile)</label>
   </details>
+  </details>
+
   <details><summary>Sound</summary>
   <label>Speaker volume: <b id="ui_volume_v"></b>%</label>
   <input id="ui_volume" type="range" min="0" max="100" step="5">
   </details>
+
   <details><summary>Alarms and world clocks</summary>
   <p class="mut">Alarms ring on the board with the speaker, even when another app or the screensaver is on. No weekday ticked = every day.</p>
   <div id="alarms"></div>
@@ -330,9 +380,11 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label>World clocks in the Clock app</label>
   <div class="row"><select id="wz0"></select><select id="wz1"></select><select id="wz2"></select></div>
   </details>
-  <label>Page theme (this browser only)</label>
-  <select id="theme"><option value="dark">Dark (default)</option><option value="light">Light</option></select>
-  <p class="mut">Touch the screen or press BOOT to wake the screensaver. The board screen (AMOLED) always uses a black background. Brightness changes while you drag the slider; every other change is applied as soon as you make it.</p>
+
+  <details><summary>Time</summary>
+    <p class="mut" id="netime">Loading…</p>
+    <p class="mut">The clock is set over the internet (SNTP) after Wi-Fi connects. The time zone and 12/24 hour format are under Clock, above.</p>
+  </details>
 </section>
 
 <section id="t-menu">
@@ -398,10 +450,6 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <button class="s" id="cal_wipe" style="margin-top:14px;width:100%;color:var(--bad);border-color:var(--bad)">Disable and delete all data</button>
   <p class="mut">The links are stored on the board and never shown again. Set a panel password in the System tab. Backups do not contain them.</p>
   </details>
-  <details><summary>Time</summary>
-    <p class="mut" id="netime">Loading…</p>
-    <p class="mut">The clock is set over the internet (SNTP) after Wi-Fi connects. The time zone and 12/24 hour format are in the Display &amp; Clock tab.</p>
-  </details>
 </section>
 
 <section id="t-sys">
@@ -436,7 +484,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 
 <script>
 const $=id=>document.getElementById(id);
-const TABS=[['dash','Dashboard'],['radar','Radar'],['disp','Display & Clock'],['menu','Menu'],['net','Network'],['sys','System']];
+const TABS=[['dash','Dashboard'],['radar','Radar'],['disp','Screen'],['clk','Clock & sound'],['menu','Menu'],['net','Network'],['sys','System']];
 const OLDTAB={status:'dash',fl:'radar',loc:'radar',gps:'radar',wifi:'net',ha:'net',upd:'sys'};
 let cur={},curTab='dash';
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2200)}
@@ -444,14 +492,32 @@ async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(r.stat
 const J={method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'}};
 // text from the network (SSID, callsigns, status) must never be interpreted as HTML
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// accordion: one top-level section open per tab; sub-navigation chips split a tab into groups. Last choices are remembered per tab (optional: no storage, no problem).
+const store={get(k){try{return localStorage.getItem(k)||''}catch(e){return ''}},set(k,v){try{localStorage.setItem(k,v)}catch(e){}}};
+document.querySelectorAll('section details>summary').forEach(m=>{m.parentNode.dataset.k=m.textContent.trim()});
+document.addEventListener('toggle',e=>{const d=e.target;if(!d||d.tagName!=='DETAILS')return;
+  const up=d.parentElement.closest('details'),sec=d.closest('section');if(!sec)return;
+  if(d.open)sec.querySelectorAll('details').forEach(x=>{if(x!==d&&x.open&&x.parentElement.closest('details')===up)x.open=false});
+  if(!up){if(d.open)store.set('sec:'+sec.id.slice(2),d.dataset.k);else if(!sec.querySelector('details[open]:not(.adv)'))store.set('sec:'+sec.id.slice(2),'')}},true);
+function grpShow(sec,i){const gs=[...sec.querySelectorAll(':scope>.grp')];gs.forEach((g,n)=>g.classList.toggle('on',n===i));
+  [...sec.querySelectorAll(':scope>.sub>button')].forEach((b,n)=>{b.classList.toggle('on',n===i);b.setAttribute('aria-pressed',n===i?'true':'false')});store.set('grp:'+sec.id.slice(2),i)}
+document.querySelectorAll('section').forEach(sec=>{const gs=[...sec.querySelectorAll(':scope>.grp')];
+  const k=store.get('sec:'+sec.id.slice(2));let gi=+store.get('grp:'+sec.id.slice(2))||0;
+  const want=k?[...sec.querySelectorAll(':scope details')].find(x=>x.dataset.k===k&&!x.parentElement.closest('details')):null;
+  if(want){want.open=true;const g=want.closest('.grp');if(g)gi=gs.indexOf(g)}
+  if(!gs.length)return;
+  const nv=document.createElement('div');nv.className='sub';
+  gs.forEach((g,n)=>{const b=document.createElement('button');b.textContent=g.dataset.gt;b.onclick=()=>grpShow(sec,n);nv.appendChild(b)});
+  sec.insertBefore(nv,gs[0]);grpShow(sec,gi>=0&&gi<gs.length?gi:0)});
 function show(id){if(OLDTAB[id])id=OLDTAB[id];if(!TABS.some(t=>t[0]===id))id='dash';
   TABS.forEach(([k])=>{$('t-'+k).classList.toggle('on',k===id)});
   [...$('tabs').children].forEach((b,i)=>{const on=TABS[i][0]===id;b.classList.toggle('on',on);if(on&&b.scrollIntoView)b.scrollIntoView({inline:'center',block:'nearest'})});
   try{localStorage.tab=id}catch(e){}
   curTab=id;undoUi();
   if(id==='dash')loadDash();
-  if(id==='radar'){loadFl();loadFcfg();mapStatus();loadGps()}
-  if(id==='disp'){loadRot();loadUi();loadPet();loadAlarms();loadFcfg();if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
+  if(id==='radar'){loadFl();loadFcfg();loadUi();mapStatus();loadGps()}  // the radar look includes screensaver fields of the UI config
+  if(id==='disp'){loadRot();loadUi();loadPet();loadFcfg();if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
+  if(id==='clk'){loadUi();loadAlarms();loadStatus()}
   if(id==='menu')loadMenu();
   if(id==='net'){loadStatus();loadSaved();loadHa();loadCal()}
   if(id==='sys'){loadFw();loadDiag()}}
@@ -469,6 +535,7 @@ function lookHtml(saver){
   <div><label>Icon size</label><select id="${f('icon_size')}"><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
   <div class="row"><div><label>Labels</label><select id="${f('labels')}"><option value="0">None</option><option value="1">Callsign</option><option value="2">Type</option><option value="3">Altitude</option><option value="4">Callsign + altitude</option></select></div>
   <div><label>Trail length</label><select id="${f('trails')}"><option value="3">Short</option><option value="5">Medium</option><option value="8">Long</option></select></div></div>
+  <details class="adv"><summary>Advanced</summary>
   <label>Sweep style</label>
   <select id="${f('sweep_style')}"><option value="0">Smooth trail</option><option value="1">Beam only (lightest on the processor)</option><option value="2">Dual beam (two opposite beams)</option><option value="3">Long tail (slowly fading)</option></select>
   <label>One turn takes <b id="${f('sweep_s')}_v"></b> s</label><input id="${f('sweep_s')}" type="range" min="25" max="60" step="1">
@@ -476,7 +543,7 @@ function lookHtml(saver){
   <label>${saver?'Rings, map and clock':'Rings and compass'} brightness: <b id="${det}_v"></b>%</label><input id="${det}" type="range" min="20" max="200" step="10">
   <label>Map line brightness: <b id="${f('line_bright')}_v"></b>%</label><input id="${f('line_bright')}" type="range" min="20" max="200" step="10">
   <label>Map line width</label><select id="${f('line_width')}"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
-  <label>Layers of the vector map</label><div id="${saver?'fc_saver_layers':'fc_layers'}"></div>`
+  <label>Layers of the vector map</label><div id="${saver?'fc_saver_layers':'fc_layers'}"></div></details>`
   +(saver?`<label class="chk"><input type="checkbox" id="fc_map_saver"> Map lines (the layers above apply when on)</label>
   <label class="chk"><input type="checkbox" id="fc_saver_airports"> Airports</label>
   <label class="chk"><input type="checkbox" id="fc_saver_cities"> Cities</label>`:'')}
@@ -754,10 +821,11 @@ function owner(el,part){
   return ['set_'+part,()=>save(part,1,1)]}
 liveBind($('t-radar'),el=>el.id==='gpssim'?null:owner(el,'radar'));
 liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'||(el.closest('#bgbox')&&!/^ui_/.test(el.id))?null:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));  // the picture converter (bg_*) has its own buttons
+liveBind($('t-clk'),el=>isAlarm(el)?['alarms',alSave]:owner(el,'clk'));
 liveBind($('t-menu'),()=>['menu',menuSave]);
 
 // ---- undo / defaults: every setting is snapshotted when the panel opens (the backup file); Undo restores that snapshot ----
-const DEF_AREA={radar:'radar',disp:'display',menu:'menu'};
+const DEF_AREA={radar:'radar',disp:'display',clk:'display',menu:'menu'};
 let undoSnap=null,undoDirty=false;
 function undoUi(){const on=!!DEF_AREA[curTab];$('undobar').style.display=on?'flex':'none';$('undo').disabled=!undoSnap||!undoDirty}
 (async()=>{try{undoSnap=await api('/api/backup');undoUi()}catch(e){}})();
@@ -1182,7 +1250,7 @@ function px(el,s){
   const r=document.createElement('span');r.className='sr';r.textContent=t;
   el.textContent='';el.append(r,p);
 }
-[['.ttl',3],['#tabs button',2],['summary',2],['h3',2],['h4',2]].forEach(([q,s])=>document.querySelectorAll(q).forEach(e=>px(e,s)));
+[['.ttl',3],['#tabs button',2],['.sub button',2],['summary',2],['h3',2],['h4',2]].forEach(([q,s])=>document.querySelectorAll(q).forEach(e=>px(e,s)));
 })();
 </script>
 </body>

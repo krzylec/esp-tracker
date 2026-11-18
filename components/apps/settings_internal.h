@@ -2,7 +2,8 @@
 // Internal interface of the Settings app, shared by settings_*.c only.
 //   settings_app.c    app lifecycle, page navigation, actions and value commits
 //   settings_rows.c   row widgets (text, info, slider, switch), buttons, screen-fit preview ring
-//   settings_pages.c  page builders, page table, live text
+//   settings_pages.c  menu, screen, clock, system pages, page table, live text
+//   settings_radar.c  radar pages (feed, zoom, map, weather, look), weather colour presets
 //   settings_wifi.c   Wi-Fi pages, scan, connect and forget jobs, password page
 #include <stdbool.h>
 #include <stddef.h>
@@ -18,8 +19,12 @@
 
 typedef enum {
     P_MAIN, P_DISPLAY, P_CLOCK, P_WIFI, P_SCAN, P_PASS, P_NET, P_CONNECT, P_FLIGHTS, P_MAPDL, P_LOCATION, P_SYSTEM, P_CONFIRM, P_FIT, P_MAPLOOK,
-    P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_ZOOM, P_COUNT
+    P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_ZOOM,
+    // appended: sub-pages of the regrouped menu (P_FLIGHTS is the Radar hub, P_DISPLAY the Screen page, P_SYSTEM the System page)
+    P_INFO, P_NETMENU, P_FEED, P_UNITS, P_ZOOMSET, P_RADAR_MAP, P_WEATHER, P_RADAR_ITEMS, P_RADAR_LABELS, P_RADAR_MOTION, P_MAPLAYERS,
+    P_NIGHT, P_NIGHT_HIDE, P_PCLEAN, P_BG_SLOT, P_SAVER_PET, P_CLOCK_POS, P_COUNT
 } page_t;
+_Static_assert(P_COUNT <= 256, "NAV() keeps the page id in the low byte");
 
 /** Which radar look a P_RADAR / P_MAPLOOK page edits; passed as the NAV() context and flipped by the "Editing" row. */
 enum { LOOK_AWAKE = 0, LOOK_SAVER = 1 };
@@ -115,6 +120,22 @@ void set_build(page_t p);
 /** Adds the live label of the current page (its text comes from set_live_text). */
 lv_obj_t *set_add_live(uint32_t col);
 void set_live_text(char *b, size_t n);
+
+// ---------- settings_radar.c: radar pages (builders are listed in the page table of settings_pages.c) ----------
+void set_page_radar_hub(void);
+void set_page_feed(void);
+void set_page_units(void);
+void set_page_zoomset(void);
+void set_page_zoom(void);
+void set_page_radar_map(void);
+void set_page_mapdl(void);
+void set_page_weather(void);
+void set_page_radar_look(void);   // ctx = LOOK_AWAKE / LOOK_SAVER, also for the four pages below
+void set_page_radar_items(void);
+void set_page_radar_labels(void);
+void set_page_radar_motion(void);
+void set_page_maplook(void);
+void set_page_maplayers(void);
 
 // ---------- settings_wifi.c ----------
 void set_wifi_reset(void);
