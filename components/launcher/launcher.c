@@ -468,13 +468,18 @@ void launcher_start(void)
     for (int i = 0; i < s_n; i++) any_prepare |= s_apps[i]->prepare != NULL;
     if (any_prepare) xTaskCreatePinnedToCoreWithCaps(prepare_task, "prepare", 4096, NULL, 1, NULL, 0, MALLOC_CAP_SPIRAM);
 
-    menu_cfg_t mc;  // start app: open it right away unless the menu itself is the start screen
-    menucfg_get(&mc);
-    if (mc.start_id) {
-        for (int i = 0; i < s_n; i++)
-            if (!s_apps[i]->hidden && menu_app_id(s_apps[i]->name) == mc.start_id) { launcher_open(i); break; }
-    }
-
     xTaskCreate(boot_task, "boot_btn", 2048, NULL, 3, NULL);
     ESP_LOGI(TAG, "launcher: %d apps", s_n);
+}
+
+// The start app is opened only when app_main has started every service the apps use (the Flights app reads the flights config, which
+// does not exist before flights_start). Opening it from launcher_start crashed the boot (NULL mutex, boot loop) whenever the LVGL
+// thread ran the open before app_main got that far.
+void launcher_open_start_app(void)
+{
+    menu_cfg_t mc;  // unless the menu itself is the start screen
+    menucfg_get(&mc);
+    if (!mc.start_id) return;
+    for (int i = 0; i < s_n; i++)
+        if (!s_apps[i]->hidden && menu_app_id(s_apps[i]->name) == mc.start_id) { launcher_open(i); return; }
 }

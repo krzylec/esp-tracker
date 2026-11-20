@@ -70,6 +70,8 @@ void launcher_menu_changed(void);
 void launcher_home(void);
 /** Opens the app with the given index (safe from any thread). */
 void launcher_open(int index);
+/** Opens the configured start app, if any. Call once at the end of app_main, after every service the apps use has started. */
+void launcher_open_start_app(void);
 /** LVGL thread only: counts as user activity, so a running screensaver ends on the next idle tick. */
 void launcher_wake(void);
 /** LVGL thread only: true while the screensaver (dimmed screen) is active. */

@@ -71,5 +71,6 @@ void app_main(void)
     static esp_timer_handle_t valid_timer;
     esp_timer_create_args_t va = {.callback = mark_valid_cb, .name = "mark_valid"};
     if (esp_timer_create(&va, &valid_timer) == ESP_OK) esp_timer_start_once(valid_timer, 20 * 1000000LL);
+    launcher_open_start_app();  // last: the start app may use any of the services above
     ESP_LOGI(TAG, "startup complete");
 }
