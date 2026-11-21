@@ -23,6 +23,13 @@ Taken from the board itself (`/api/screenshot`), 466 x 466.
 |---|---|---|---|
 | <img src="docs/img/radar_rings.png" width="200"> | <img src="docs/img/radar_labels.png" width="200"> | <img src="docs/img/radar_sweep_dual.png" width="200"> | <img src="docs/img/radar_minimal.png" width="200"> |
 
+**Zoom:** an edge slider and 2-5 editable presets, from a few nm up to 2500 nm; the view animates smoothly
+between steps. The same radar at 250 nm and at 100 nm (rings and compass on):
+
+| 250 nm | 100 nm |
+|---|---|
+| <img src="docs/img/radar_rings.png" width="260"> | <img src="docs/img/radar_zoom_100.png" width="260"> |
+
 **Radar screensaver** with its own theme, independent of the awake radar (dimmed, with a slow pixel drift against burn-in):
 
 | Vaporwave | Phosphor | Amber | Ice |
