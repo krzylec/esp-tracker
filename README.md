@@ -17,6 +17,18 @@ Taken from the board itself (`/api/screenshot`), 466 x 466.
 |---|---|---|---|---|
 | <img src="docs/img/radar.png" width="170"> | <img src="docs/img/radar_phosphor.png" width="170"> | <img src="docs/img/radar_amber.png" width="170"> | <img src="docs/img/radar_ice.png" width="170"> | <img src="docs/img/radar_sunset.png" width="170"> |
 
+**Radar options**, every one of them switchable in the panel or on the device (here with the Vaporwave theme):
+
+| Range rings, compass, own position | Labels (callsign + altitude of the highest aircraft) | Dual sweep beam | Aircraft only |
+|---|---|---|---|
+| <img src="docs/img/radar_rings.png" width="200"> | <img src="docs/img/radar_labels.png" width="200"> | <img src="docs/img/radar_sweep_dual.png" width="200"> | <img src="docs/img/radar_minimal.png" width="200"> |
+
+**Radar screensaver** with its own theme, independent of the awake radar (dimmed, with a slow pixel drift against burn-in):
+
+| Vaporwave | Phosphor | Amber | Ice |
+|---|---|---|---|
+| <img src="docs/img/saver_vaporwave.png" width="200"> | <img src="docs/img/saver_phosphor.png" width="200"> | <img src="docs/img/saver_amber.png" width="200"> | <img src="docs/img/saver_ice.png" width="200"> |
+
 **Launcher and the pet app** (the clock, calendar, Home Assistant, PC monitor, calculator and game apps are listed under [Apps](#apps)):
 
 | Launcher | Pet |
