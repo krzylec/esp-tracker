@@ -6,20 +6,22 @@ calendar, Home Assistant control, a PC monitor and a settings web panel hosted b
 
 Everything is dark by default (black background: AMOLED friendly) and the whole UI is in English.
 
+[Screenshots](#screenshots) · [Highlights](#highlights) · [Hardware](#hardware) · [Installation](#installation) · [Credits](#data-sources-and-credits)
+
 ## Screenshots
 Taken from the board itself (`/api/screenshot`), 466 x 466.
 
-**Flight radar**, vector map with rain overlay, in four of the seven colour themes:
+**Flight radar**, vector map with rain overlay, in five of the seven colour themes:
 
 | Vaporwave | Phosphor | Amber | Ice | Sunset |
 |---|---|---|---|---|
 | <img src="docs/img/radar.png" width="170"> | <img src="docs/img/radar_phosphor.png" width="170"> | <img src="docs/img/radar_amber.png" width="170"> | <img src="docs/img/radar_ice.png" width="170"> | <img src="docs/img/radar_sunset.png" width="170"> |
 
-**Launcher, clock and pet:**
+**Launcher and the pet app** (the clock, calendar, Home Assistant, PC monitor, calculator and game apps are listed under [Apps](#apps)):
 
-| Launcher | Clock | Pet |
-|---|---|---|
-| <img src="docs/img/launcher.png" width="220"> | <img src="docs/img/clock.png" width="220"> | <img src="docs/img/pet.png" width="220"> |
+| Launcher | Pet |
+|---|---|
+| <img src="docs/img/launcher.png" width="220"> | <img src="docs/img/pet.png" width="220"> |
 
 ## Highlights
 
@@ -84,6 +86,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File idf.ps1 -p COM4 flash
 Use your own COM port. If ESP-IDF lives elsewhere, set `IDF_PATH` first (and `IDF_PYTHON_DIR` if Python is not on `PATH`).
 `idf.ps1` is a thin wrapper that loads the ESP-IDF environment and runs `idf.py`, so any `idf.py` command works
 (`monitor`, `menuconfig`, `fullclean`). Run it from PowerShell; Git Bash is not supported by ESP-IDF.
+On Linux or macOS, set up ESP-IDF 5.5 as usual and run `idf.py build flash` directly (the project itself is not Windows specific,
+only the `idf.ps1` wrapper and the helper scripts' default `COM4` are).
 
 Optional: put default Wi-Fi credentials in a git-ignored `secrets.local` in the repo root so a fresh board connects at once:
 ```
@@ -94,7 +98,7 @@ They are compiled into your own build only. Without the file, use the setup acce
 
 ### First start
 1. Without saved Wi-Fi the board opens an access point and shows a QR code on the screen. Join it and open `http://192.168.4.1`.
-2. Choose your network and enter its password..
+2. Choose your network and enter its password.
 3. Open the panel at `http://tracker.local/` (or the IP shown on the screen) to set your location, radar, display and apps.
    Tokens (Home Assistant, calendar links) are entered there and never stored in the repo.
 
@@ -107,11 +111,13 @@ They are compiled into your own build only. Without the file, use the setup acce
 ### Helper tools
 `tools/` has the optional PC agent for the PC monitor app (`README_pc_agent.md`), the map and sprite data builders, and small
 serial and screenshot helpers (`serial_monitor.py`, `serial_capture.py`, `screenshot_to_png.py`; set `ESP_PORT` to change the port).
+The helpers need Python 3 with `pyserial`; the PC agent also needs `psutil`.
 
 ## Data sources and credits
 Weather data by RainViewer. Maps: Natural Earth (public domain), OurAirports (public domain), Esri World Imagery (optional).
 Flight data: adsb.lol / airplanes.live. Built on ESP-IDF, LVGL and Espressif components (Apache-2.0 / MIT).
 Check each service's terms before commercial use; several of them are free for personal use only.
+This is an independent hobby project, not affiliated with Waveshare or Espressif.
 
 ## Status
 Version 0.46.x. Works daily on the author's board. Known weak spot: a very weak Wi-Fi signal makes the connection flaky.
