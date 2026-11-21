@@ -36,6 +36,14 @@ between steps. The same radar at 250 nm and at 100 nm (rings and compass on):
 |---|---|---|---|
 | <img src="docs/img/saver_vaporwave.png" width="200"> | <img src="docs/img/saver_phosphor.png" width="200"> | <img src="docs/img/saver_amber.png" width="200"> | <img src="docs/img/saver_ice.png" width="200"> |
 
+**Web panel** on your phone or PC (`http://tracker.local/`): the dashboard with board health history, the radar options and
+the calendar setup (the iCal links are write-only: the board never shows them again). Wi-Fi name, address and events are
+placeholders in these shots.
+
+| Dashboard | Radar options | Calendar setup |
+|---|---|---|
+| <img src="docs/img/panel_dashboard.png" width="240"> | <img src="docs/img/panel_radar.png" width="240"> | <img src="docs/img/panel_calendar.png" width="240"> |
+
 **Launcher and the pet app** (the clock, calendar, Home Assistant, PC monitor, calculator and game apps are listed under [Apps](#apps)):
 
 | Launcher | Pet |
