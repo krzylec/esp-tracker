@@ -51,16 +51,47 @@ AXP2101 power management, ES8311 audio codec with speaker, LC76G GPS (the positi
 ESP-IDF 5.5, LVGL 9.6 (PSRAM allocator), embedded web server, NVS settings with append-only migration, custom partition table
 (2 x 6 MB OTA, SPIFFS tile cache). Memory is the hard part: internal RAM is small, so large buffers and task stacks live in PSRAM.
 
-## Build and flash
-Build with the ESP-IDF PowerShell environment (`idf.ps1` wrapper in the repo root):
+## Installation
 
+### What you need
+- The board: Waveshare ESP32-S3-Touch-AMOLED-1.75-G and a USB-C cable.
+- [ESP-IDF 5.5.x](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/index.html) installed on Windows
+  (the official installer puts it in `C:\esp\esp-idf`). Components (LVGL, BSP, ...) are downloaded on the first build.
+- Git.
+
+### Build and flash over USB
 ```powershell
+git clone https://github.com/krzylec/esp-tracker.git
+cd esp-tracker
 powershell -NoProfile -ExecutionPolicy Bypass -File idf.ps1 build
 powershell -NoProfile -ExecutionPolicy Bypass -File idf.ps1 -p COM4 flash
 ```
+Use your own COM port. If ESP-IDF lives elsewhere, set `IDF_PATH` first (and `IDF_PYTHON_DIR` if Python is not on `PATH`).
+`idf.ps1` is a thin wrapper that loads the ESP-IDF environment and runs `idf.py`, so any `idf.py` command works
+(`monitor`, `menuconfig`, `fullclean`). Run it from PowerShell; Git Bash is not supported by ESP-IDF.
 
-Later updates can go over the air from the panel (System -> Update). Put default Wi-Fi credentials in the git-ignored
-`secrets.local`; tokens (Home Assistant, calendar links) are entered in the panel and never stored in the repo.
+Optional: put default Wi-Fi credentials in a git-ignored `secrets.local` in the repo root so a fresh board connects at once:
+```
+WIFI_SSID=your-network
+WIFI_PASS=your-password
+```
+They are compiled into your own build only. Without the file, use the setup access point below.
+
+### First start
+1. Without saved Wi-Fi the board opens an access point and shows a QR code on the screen. Join it and open `http://192.168.4.1`.
+2. Choose your network and enter its password..
+3. Open the panel at `http://tracker.local/` (or the IP shown on the screen) to set your location, radar, display and apps.
+   Tokens (Home Assistant, calendar links) are entered there and never stored in the repo.
+
+### Updating
+- **Over the air:** build, then in the panel go to System -> Update and choose `build/esp-tracker.bin`. The update is validated
+  and rolled back if the new firmware does not start.
+- **From the command line:** `curl -H "X-Tracker: 1" -X POST --data-binary @build/esp-tracker.bin http://tracker.local/api/ota`
+- **New version of the code:** `git pull`, then build again.
+
+### Helper tools
+`tools/` has the optional PC agent for the PC monitor app (`README_pc_agent.md`), the map and sprite data builders, and small
+serial and screenshot helpers (`serial_monitor.py`, `serial_capture.py`, `screenshot_to_png.py`; set `ESP_PORT` to change the port).
 
 ## Data sources and credits
 Weather data by RainViewer. Maps: Natural Earth (public domain), OurAirports (public domain), Esri World Imagery (optional).

@@ -841,7 +841,7 @@ static esp_err_t ha_post_h(httpd_req_t *req)
     if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
     bool ok = ha_apply_body(j, true);
     cJSON_Delete(j);
-    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.65:8123");
+    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.10:8123");
     return send_json(req, ha_to_json());
 }
 
@@ -852,7 +852,7 @@ static esp_err_t ha_test_post_h(httpd_req_t *req)
     if (j) {  // optional url / token to test: they are saved first
         bool ok = ha_apply_body(j, false);
         cJSON_Delete(j);
-        if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.65:8123");
+        if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.10:8123");
     }
     char msg[96];
     esp_err_t r = ha_test(msg, sizeof(msg));

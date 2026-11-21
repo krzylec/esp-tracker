@@ -1,4 +1,4 @@
-# Converts the BMP from GET /api/screenshot to PNG (stdlib only): python tools_shot.py in.bmp out.png
+# Converts the BMP from GET /api/screenshot to PNG (stdlib only): python tools/screenshot_to_png.py in.bmp out.png
 import struct, sys, zlib
 d = open(sys.argv[1], 'rb').read()
 off = struct.unpack_from('<I', d, 10)[0]

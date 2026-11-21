@@ -19,7 +19,7 @@ typedef struct {
 } ha_fav_t;
 
 typedef struct {
-    char url[64];   // e.g. http://192.168.1.65:8123
+    char url[64];   // e.g. http://192.168.1.10:8123
     bool token_set; // the token itself is write-only: it is never returned or logged
     ha_fav_t fav[HA_MAX_LIGHTS];
     int nfav;

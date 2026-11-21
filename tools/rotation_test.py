@@ -1,5 +1,6 @@
-import serial, time, urllib.request, json, sys
-s = serial.Serial('COM4', 115200, timeout=0.2)
+import os, serial, time, urllib.request, json, sys
+PORT = os.environ.get('ESP_PORT', 'COM4')
+s = serial.Serial(PORT, 115200, timeout=0.2)
 s.dtr = False; s.rts = True; time.sleep(0.15); s.rts = False
 buf = b''
 def pump(sec):

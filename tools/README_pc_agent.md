@@ -12,7 +12,7 @@ python tools/pc_agent.py --dry-run  # prints the lines instead of sending them (
 ```
 It reconnects by itself when the cable is unplugged and plugged in again. Stop it with Ctrl+C.
 
-Only one program can hold the serial port: close the serial monitor (`tools_monitor.py`, `tools_capture.py`, idf monitor)
+Only one program can hold the serial port: close the serial monitor (`tools/serial_monitor.py`, `tools/serial_capture.py`, idf monitor)
 before starting the agent, and stop the agent before flashing over USB.
 
 ## What it sends
