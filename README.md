@@ -6,6 +6,21 @@ calendar, Home Assistant control, a PC monitor and a settings web panel hosted b
 
 Everything is dark by default (black background: AMOLED friendly) and the whole UI is in English.
 
+## Screenshots
+Taken from the board itself (`/api/screenshot`), 466 x 466.
+
+**Flight radar**, vector map with rain overlay, in four of the seven colour themes:
+
+| Vaporwave | Phosphor | Amber | Ice | Sunset |
+|---|---|---|---|---|
+| <img src="docs/img/radar.png" width="170"> | <img src="docs/img/radar_phosphor.png" width="170"> | <img src="docs/img/radar_amber.png" width="170"> | <img src="docs/img/radar_ice.png" width="170"> | <img src="docs/img/radar_sunset.png" width="170"> |
+
+**Launcher, clock and pet:**
+
+| Launcher | Clock | Pet |
+|---|---|---|
+| <img src="docs/img/launcher.png" width="220"> | <img src="docs/img/clock.png" width="220"> | <img src="docs/img/pet.png" width="220"> |
+
 ## Highlights
 
 ### Flight radar
