@@ -28,3 +28,4 @@ sdkconfig
 ha-card/test.html
 tools/testdata/
 ESP_Tracker_overview.pdf
+components/webui/certs/server_cert.pem

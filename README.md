@@ -107,6 +107,16 @@ ESP-IDF 5.5, LVGL 9.6 (PSRAM allocator), embedded web server, NVS settings with 
 ```powershell
 git clone https://github.com/krzylec/esp-tracker.git
 cd esp-tracker
+```
+The panel is served over HTTPS with a self-signed certificate that is **not** in the repo (every device gets its own key).
+Create the pair once; `openssl` ships with Git for Windows (`C:\Program Files\Git\usr\bin\openssl.exe`; call it by that path if it is not on `PATH`):
+```powershell
+cd components\webui\certs
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server_key.pem -out server_cert.pem -days 7300 -subj "/O=ESP Tracker/CN=tracker.local"
+cd ..\..\..
+```
+Then build and flash:
+```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File idf.ps1 build
 powershell -NoProfile -ExecutionPolicy Bypass -File idf.ps1 -p COM4 flash
 ```
