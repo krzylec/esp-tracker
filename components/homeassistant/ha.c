@@ -20,7 +20,7 @@ static const char *TAG = "ha";
 #define NS "tracker"
 #define KEY "ha"
 #define BLOB_VER 2  // v2: ha_fav_t.id grew to 64 bytes (generic entities); an older blob is ignored
-#define DEFAULT_URL "http://192.168.1.65:8123"
+#define DEFAULT_URL "http://homeassistant.local:8123"  // Home Assistant's default mDNS name; the panel overrides it
 #define BUF_CAP (32 * 1024)  // discovery of up to 100 entities
 #define POLL_MS 5000
 #define STATE_CACHE 12
