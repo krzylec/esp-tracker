@@ -6,6 +6,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "esp_log.h"
+#include "esp_random.h"
 #include "apps_internal.h"
 #include "settings.h"
 #include "timesync.h"
@@ -195,6 +197,97 @@ static void time_in_tz(int idx, time_t now, struct tm *out)
     tzset();
 }
 
+// ---------- page 0: bouncing digital block (CLOCK_POS_BOUNCE) ----------
+// The block drifts like the DVD logo. The motion is a translate style on the four labels, so it never fights with the
+// lv_obj_align offsets that clock_update sets. The 100 ms tick timer drives it, so no extra timer has to be created or freed.
+#define BOUNCE_SUB 16            // position unit: 1/16 px, for smooth sub-pixel motion at ~25 px/s
+#define BOUNCE_SPEED_MIN 20      // px/s per axis
+#define BOUNCE_SPEED_RANGE 11
+#define BOUNCE_R_SAFE 225        // the block corners stay inside this radius (display radius is 233)
+#define BOUNCE_MAX_DT_MS 200     // clamp after a stall so the block does not jump
+#define BOUNCE_START_SPREAD 41   // random start offset within +-40 px
+
+static const char *TAG_CLK = "clock";
+static bool s_bounce;
+static int s_bx, s_by, s_bvx, s_bvy;  // offset from the layout position [1/16 px] and velocity [1/16 px/s]
+static int s_b_hw, s_b_top, s_b_bot;  // block extent relative to the screen center: half width, top and bottom edge [px]
+static uint32_t s_b_t0;
+
+static void bounce_apply(void)
+{
+    lv_obj_t *o[4] = {s_time, s_sec, s_date, s_zone};
+    for (int i = 0; i < 4; i++) {
+        lv_obj_set_style_translate_x(o[i], s_bx / BOUNCE_SUB, 0);
+        lv_obj_set_style_translate_y(o[i], s_by / BOUNCE_SUB, 0);
+    }
+}
+
+// squared distance from the screen center to the farthest corner of the block shifted by (ox, oy) [1/16 px]
+static int64_t bounce_far2(int ox, int oy)
+{
+    int64_t x = (int64_t)s_b_hw + abs(ox) / BOUNCE_SUB;
+    int y1 = abs(s_b_top + oy / BOUNCE_SUB), y2 = abs(s_b_bot + oy / BOUNCE_SUB);
+    int64_t y = y1 > y2 ? y1 : y2;
+    return x * x + y * y;
+}
+
+// recompute the block extent after the text or the saver scale changed (once a second, not per frame)
+static void bounce_measure(void)
+{
+    lv_obj_update_layout(s_date);
+    int sc = lv_obj_get_style_transform_scale_x(s_time, 0);
+    int tw = lv_obj_get_width(s_time) * sc / 256;
+    int dw = lv_obj_get_width(s_date), zw = lv_obj_get_width(s_zone);
+    int w = tw > dw ? tw : dw;
+    if (zw > w) w = zw;
+    int grow = (sc - 256) * 48 / 256;
+    s_b_hw = w / 2;
+    s_b_top = TIME_DY - lv_obj_get_height(s_time) * sc / 512;
+    int zb = ZONE_DY + lv_obj_get_height(s_zone) / 2, db = DATE_DY + grow + lv_obj_get_height(s_date) / 2;
+    s_b_bot = zb > db ? zb : db;
+}
+
+static void bounce_set(bool on)
+{
+    if (on == s_bounce) return;
+    s_bounce = on;
+    if (on) {
+        s_bx = ((int)(esp_random() % BOUNCE_START_SPREAD) - BOUNCE_START_SPREAD / 2) * BOUNCE_SUB;
+        s_by = ((int)(esp_random() % BOUNCE_START_SPREAD) - BOUNCE_START_SPREAD / 2) * BOUNCE_SUB;
+        s_bvx = (BOUNCE_SPEED_MIN + (int)(esp_random() % BOUNCE_SPEED_RANGE)) * BOUNCE_SUB * ((esp_random() & 1) ? 1 : -1);
+        s_bvy = (BOUNCE_SPEED_MIN + (int)(esp_random() % BOUNCE_SPEED_RANGE)) * BOUNCE_SUB * ((esp_random() & 1) ? 1 : -1);
+        s_b_t0 = lv_tick_get();
+        bounce_measure();
+        if (bounce_far2(s_bx, s_by) > (int64_t)BOUNCE_R_SAFE * BOUNCE_R_SAFE) s_bx = s_by = 0;
+        ESP_LOGI(TAG_CLK, "bounce clock started (saver=%d, block half width %d, top %d, bottom %d)", s_saver, s_b_hw, s_b_top, s_b_bot);
+    } else {
+        s_bx = s_by = 0;
+        if (s_time) bounce_apply();
+        ESP_LOGI(TAG_CLK, "bounce clock stopped");
+    }
+}
+
+// one animation step; a move that would leave the safe circle is undone and that axis reflects (a move toward the center is always allowed)
+static void bounce_step(void)
+{
+    uint32_t now = lv_tick_get();
+    uint32_t dt = now - s_b_t0;
+    s_b_t0 = now;
+    if (dt > BOUNCE_MAX_DT_MS) dt = BOUNCE_MAX_DT_MS;
+    const int64_t lim = (int64_t)BOUNCE_R_SAFE * BOUNCE_R_SAFE;
+
+    int nx = s_bx + (int)((int64_t)s_bvx * dt / 1000);
+    int64_t f = bounce_far2(nx, s_by);
+    if (f > lim && f > bounce_far2(s_bx, s_by)) s_bvx = -s_bvx;
+    else s_bx = nx;
+
+    int ny = s_by + (int)((int64_t)s_bvy * dt / 1000);
+    f = bounce_far2(s_bx, ny);
+    if (f > lim && f > bounce_far2(s_bx, s_by)) s_bvy = -s_bvy;
+    else s_by = ny;
+    bounce_apply();
+}
+
 // ---------- page 0: clock ----------
 static void clock_update(const struct tm *tm, bool ok)
 {
@@ -209,6 +302,9 @@ static void clock_update(const struct tm *tm, bool ok)
     set_vis(s_sec, ok && !blank && !analog && u.show_seconds);
     set_vis(s_date, ok && !blank);
     set_vis(s_zone, ok && !blank);
+    // the motion idles while the block is hidden (night blank, no time, analog face)
+    const bool want_bounce = ok && !blank && !analog && u.clock_pos == CLOCK_POS_BOUNCE;
+    bounce_set(want_bounce);
     if (blank) return;
     if (!ok) { set_text(s_wait, "Waiting for the time\n(needs Wi-Fi)"); return; }
 
@@ -247,6 +343,7 @@ static void clock_update(const struct tm *tm, bool ok)
     strftime(b, sizeof(b), "%A, %d %B", tm);
     set_text(s_date, b);
     set_text(s_zone, u.clock_24h ? settings_tz_name(u.tz) : (tm->tm_hour >= 12 ? "PM" : "AM"));
+    if (s_bounce) bounce_measure();
 }
 
 static void clock_click_cb(lv_event_t *e)
@@ -629,6 +726,7 @@ static void tick(lv_timer_t *t)
     switch (s_page) {
     case PG_CLOCK:
         if (sec_changed) clock_update(&tm, ok);
+        if (s_bounce) bounce_step();
         break;
     case PG_WORLD:
         if (sec_changed) world_update();
@@ -699,6 +797,10 @@ static void clock_on_saver(bool active)
 static void clock_destroy(void)
 {
     s_saver = false;
+    if (s_bounce) {
+        s_bounce = false;  // the objects go away with the screen: only reset the state
+        ESP_LOGI(TAG_CLK, "bounce clock stopped (app closed)");
+    }
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
     s_ed_idx = -1;
     // the launcher deletes the screen and all objects on it

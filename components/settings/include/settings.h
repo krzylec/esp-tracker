@@ -62,8 +62,8 @@ typedef struct {
     uint8_t night_sim;      // 1 = no aircraft requests at night: the radar simulates from the last data (marked SIM, at most 30 min)
     uint8_t clock_tap;      // 0 = Clock app opens from its home menu tile, 1 = from a tap on the time (tile hidden)
     // clock position (appended later: older blobs get 0 = top, where the clocks were before)
-    uint8_t clock_pos;      // Clock app and clock screensaver: 0 = top, 1 = center, 2 = bottom (digital face; the analog dial is fixed)
-    uint8_t radar_clock_pos;  // clock on the screensaver radar: 0 = top, 1 = center (just above the own-position mark), 2 = bottom
+    uint8_t clock_pos;      // Clock app and clock screensaver: 0 = top, 1 = center, 2 = bottom, 3 = bouncing (digital face; the analog dial is fixed)
+    uint8_t radar_clock_pos;  // clock on the radar: 0 = top, 1 = center (just above the own-position mark), 2 = bottom (all three saver only), 3 = bouncing (saver and awake)
     // background images (appended later: older blobs get every slot off and dim BG_DIM_DEF)
     uint8_t bg_on;          // bit mask of BG_SLOT_*: the slots that show their picture
     uint8_t bg_dim[BG_SLOTS];  // opacity of each slot's picture, % (0..100)
@@ -71,7 +71,8 @@ typedef struct {
 
 /** Highest valid ui_cfg_t.saver_mode (3 = the Pet app as screensaver). */
 #define SAVER_MODE_PET 3
-#define CLOCK_POS_COUNT 3
+#define CLOCK_POS_COUNT 4       // number of valid clock_pos / radar_clock_pos values: top, center, bottom, bouncing
+#define CLOCK_POS_BOUNCE 3      // the clock drifts around the screen
 #define PCLEAN_MIN_MIN 1
 #define PCLEAN_MIN_MAX 10
 #define PCLEAN_MIN_DEF 3

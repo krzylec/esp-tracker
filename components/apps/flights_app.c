@@ -16,6 +16,7 @@
 #include "vectormap.h"
 #include "bg_image.h"
 #include "ui_geom.h"
+#include "ui_bounce.h"
 #include "wifi_mgr.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -1512,8 +1513,51 @@ static void apply_clock_size(int sz, int pos)
         lv_obj_set_style_transform_pivot_x(s_saver_clock, 115, 0);
         lv_obj_set_style_transform_pivot_y(s_saver_clock, big ? 28 : 16, 0);
     }
+    if (pos == CLOCK_POS_BOUNCE) return;  // bounce_timer_cb places the label
     lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0,
                  ui_clock_dy(pos, sz == 3 ? SAVER_CLOCK_TOP_DY_LARGE : SAVER_CLOCK_TOP_DY, -(half_h + SAVER_CLOCK_OWN_CLEAR)));
+}
+
+// bouncing mode: a fast timer that exists only while the saver shows the clock in that mode
+#define SAVER_CLOCK_BOUNCE_MS 100
+static lv_timer_t *s_bounce_timer;
+static ui_bounce_t s_bnc;
+
+static void bounce_measure(int *w, int *h)
+{
+    lv_obj_update_layout(s_saver_clock);
+    const int sc = lv_obj_get_style_transform_scale_x(s_saver_clock, 0);
+    *w = lv_obj_get_self_width(s_saver_clock) * sc / 256;
+    *h = lv_obj_get_height(s_saver_clock) * sc / 256;
+}
+
+static void bounce_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_saver_clock) return;
+    ui_bounce_step(&s_bnc);
+    lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, ui_bounce_x(&s_bnc), ui_bounce_y(&s_bnc));
+}
+
+static void bounce_stop(void)
+{
+    if (!s_bounce_timer) return;
+    lv_timer_delete(s_bounce_timer);
+    s_bounce_timer = NULL;
+    ESP_LOGI("radar", "bounce clock stopped");
+}
+
+// called once a second after the label text and size are up to date; want = saver active, clock visible, bouncing mode
+static void bounce_sync(bool want)
+{
+    if (!want || !s_saver_clock) { bounce_stop(); return; }
+    int w, h;
+    bounce_measure(&w, &h);
+    if (s_bounce_timer) { ui_bounce_set_size(&s_bnc, w, h); return; }
+    s_bounce_timer = lv_timer_create(bounce_timer_cb, SAVER_CLOCK_BOUNCE_MS, NULL);
+    if (!s_bounce_timer) { ESP_LOGW("radar", "bounce clock: no memory for the timer"); return; }
+    ui_bounce_start(&s_bnc, w, h);
+    ESP_LOGI("radar", "bounce clock started (box %dx%d)", w, h);
 }
 
 // screensaver parts may change from the panel while the saver runs: pick them up (once a second, from the clock tick)
@@ -1535,12 +1579,13 @@ static void saver_clock_tick(lv_timer_t *t)
     ui_cfg_t u;
     uicfg_get(&u);
     const bool night = timesync_is_night_cfg(&u);
-    saver_cfg_refresh(&u, night);
+    if (s_in_saver) saver_cfg_refresh(&u, night);  // the timer also ticks while awake (bounce mode): keep the saver state untouched then
     const bool night_off = night && u.night_hide_saver_clock;
-    if (!s_in_saver || u.saver_clock_size == 0 || night_off || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); return; }
+    const bool bounce = u.radar_clock_pos == CLOCK_POS_BOUNCE;
+    if ((!s_in_saver && !bounce) || u.saver_clock_size == 0 || night_off || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); bounce_sync(false); return; }
     apply_clock_size(u.saver_clock_size, u.radar_clock_pos);
-    if (s_clock_pct != s_sv_detail) {
-        s_clock_pct = s_sv_detail;
+    if (s_clock_pct != face_pct()) {
+        s_clock_pct = face_pct();
         lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(dim_rgb(SAVER_CLOCK_RGB, s_clock_pct)), 0);
     }
     char b[16];
@@ -1548,6 +1593,7 @@ static void saver_clock_tick(lv_timer_t *t)
     const char *p = (!u.clock_24h && b[0] == '0') ? b + 1 : b;
     if (strcmp(lv_label_get_text(s_saver_clock), p)) lv_label_set_text(s_saver_clock, p);
     lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+    bounce_sync(bounce);
 }
 
 // the launcher tells the screensaver app when it is dimmed and when a touch woke it
@@ -1558,8 +1604,7 @@ static void flights_on_saver(bool active)
     if (s_wx_started) weather_set_enabled(wx_wanted());  // off in the saver unless mode 2: no traffic, tiles are kept for a few minutes
     if (s_cfg.wx_mode == WX_AWAKE_SAVER)
         ESP_LOGI("radar", "saver weather overlay %s (frames %d)", wx_saver_view() ? "on" : "off", weather_frame_count());
-    if (s_clock_timer) { if (active) lv_timer_resume(s_clock_timer); else lv_timer_pause(s_clock_timer); }  // the clock only ticks in the saver
-    saver_clock_tick(NULL);
+    saver_clock_tick(NULL);  // the clock timer runs always: the bouncing clock is also shown while the radar is awake
     apply_frame_rate();
     zoom_on_saver();  // hidden while dimmed and after waking up too: swipe right to bring it back
 }
@@ -1650,8 +1695,8 @@ static void flights_create(lv_obj_t *scr)
     lv_label_set_text(s_saver_clock, "");
     apply_clock_size(1, UI_CLOCK_TOP);
     lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_CLICKABLE);  // never blocks touches on the radar
     s_clock_timer = lv_timer_create(saver_clock_tick, 1000, NULL);
-    lv_timer_pause(s_clock_timer);  // resumed by flights_on_saver(true)
 
     lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, NULL);
     s_timer = lv_timer_create(flights_view_refresh, 1000, NULL);
@@ -1667,8 +1712,9 @@ static void flights_destroy(void)
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
     if (s_frame) { lv_timer_delete(s_frame); s_frame = NULL; }
     if (s_clock_timer) { lv_timer_delete(s_clock_timer); s_clock_timer = NULL; }
+    bounce_stop();
     s_saver_clock = NULL;
-    s_stats = s_stats_t = s_stats_k = s_stats_v = NULL;  // the objects die with the screen
+    s_stats =s_stats_t = s_stats_k = s_stats_v = NULL;  // the objects die with the screen
     s_stats_page = 0;
     s_scr = NULL;
     zoom_destroy();

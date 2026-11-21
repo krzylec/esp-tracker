@@ -23,7 +23,7 @@
 #define QR_SIZE 140
 
 static const char *CLK_SIZE[] = {"Off", "Small", "Medium", "Large"};
-static const char *const CLOCK_POS[CLOCK_POS_COUNT] = {"Top", "Center", "Bottom"};
+static const char *const CLOCK_POS[CLOCK_POS_COUNT] = {"Top", "Center", "Bottom", "Bouncing"};
 static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)", "Pet"};
 static const char *ROT_NAME[] = {"0 deg", "90 deg", "180 deg", "270 deg", "Auto"};
 
