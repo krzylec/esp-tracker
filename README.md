@@ -44,11 +44,9 @@ placeholders in these shots.
 |---|---|---|
 | <img src="docs/img/panel_dashboard.png" width="240"> | <img src="docs/img/panel_radar.png" width="240"> | <img src="docs/img/panel_calendar.png" width="240"> |
 
-**Launcher and the pet app** (the clock, calendar, Home Assistant, PC monitor, calculator and game apps are listed under [Apps](#apps)):
+**Launcher** (the clock, calendar, Home Assistant, PC monitor, calculator and game apps are listed under [Apps](#apps)):
 
-| Launcher | Pet |
-|---|---|
-| <img src="docs/img/launcher.png" width="220"> | <img src="docs/img/pet.png" width="220"> |
+<img src="docs/img/launcher.png" width="220">
 
 ## Highlights
 
@@ -70,7 +68,7 @@ placeholders in these shots.
 
 ### Launcher and screen
 - All apps on one round screen of tiles, order and visibility editable in the panel.
-- **Screensaver** (radar, clock, pet or automatic day/night) with burn-in protection (slow pixel drift), brightness dimming and night mode.
+- **Screensaver** (radar, clock or automatic day/night) with burn-in protection (slow pixel drift), brightness dimming and night mode.
 - **Pixel cleaning** for even AMOLED wear, screen-fit margins and shift, automatic rotation from the IMU.
 - Android-style swipe-up exit gesture, BOOT button = home.
 
@@ -79,7 +77,7 @@ placeholders in these shots.
 - **Calendar:** reads your iCal links (Google, Outlook), shows today / tomorrow and pops toast notifications before events.
 - **Home Assistant:** lights, fans, switches, vacuum and scenes with favourites on the home app.
 - **PC monitor:** CPU, RAM, GPU and network gauges fed by a small agent over USB.
-- **Pet** screensaver companion, calculator, tilt game.
+- **Calculator** and a tilt game.
 
 ### Web panel and connectivity
 - Mobile-first dark panel at `http://tracker.local/` (dashboard, radar, display and clock, menu, network, system) with backup and restore.

@@ -10,9 +10,6 @@
 #include "calfeed.h"
 #include "maptiles.h"
 #include "bg_image.h"
-#include "pet_state.h"
-#include "pet_skins.h"
-#include "pet_bgs.h"
 #include "esp_app_desc.h"
 #include "esp_system.h"
 #include "esp_heap_caps.h"
@@ -24,7 +21,7 @@
 
 static const char *CLK_SIZE[] = {"Off", "Small", "Medium", "Large"};
 static const char *const CLOCK_POS[CLOCK_POS_COUNT] = {"Top", "Center", "Bottom", "Bouncing"};
-static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)", "Pet"};
+static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)"};
 static const char *ROT_NAME[] = {"0 deg", "90 deg", "180 deg", "270 deg", "Auto"};
 
 
@@ -254,15 +251,6 @@ static void build_saver(void)
     row_slider("Backlight", SL_SAVER_DIM, 5, 100, u.saver_dim);
     row_text("Clock", CLK_SIZE[u.saver_clock_size], A_SAVER_CLK);
     row_text("Radar look", ">", NAV(P_RADAR, LOOK_SAVER));
-    row_text("Pet", ">", NAV(P_SAVER_PET, 0));
-}
-
-static void build_saver_pet(void)
-{
-    row_back();
-    row_text("Pet skin", pet_skin_name(pet_state_get_skin()), A_PET_SKIN);  // applies when the Pet app opens next
-    row_text("Pet background", pet_bg_name(pet_state_get_bg()), A_PET_BG);
-    row_text("Pet motion", pet_state_get_motion() ? "On" : "Off", A_PET_MOTION);
 }
 
 static void build_fit(void)
@@ -408,7 +396,6 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_BG] = {"Backgrounds", build_bg},
     [P_BG_SLOT] = {"Background", build_bg_slot},
     [P_SAVER] = {"Screensaver", build_saver},
-    [P_SAVER_PET] = {"Pet", build_saver_pet},
     [P_CLOCK] = {"Clock & time", build_clock},
     [P_CLOCK_POS] = {"Placement", build_clock_pos},
     [P_NETMENU] = {"Network", build_netmenu},

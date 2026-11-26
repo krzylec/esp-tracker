@@ -1,9 +1,0 @@
-# Meadow background: original procedural pixel art generated for ESP Tracker (no third-party assets).
-window=0
-layer sky depth=0 drift=0 front=0
-layer clouds depth=15 drift=8 front=0
-layer hills depth=28 drift=0 front=0
-layer mid depth=48 drift=0 front=0
-layer ground depth=62 drift=0 front=0
-layer sparkle depth=78 drift=3 front=0
-layer front depth=92 drift=0 front=1

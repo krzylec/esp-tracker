@@ -36,7 +36,7 @@ typedef struct {
     uint8_t tz;             // index into the time zone table (settings_tz_*)
     uint8_t clock_24h;      // 1 = 24 h, 0 = 12 h with AM/PM
     uint8_t clock_style;    // 0 = digital, 1 = analog
-    uint8_t saver_mode;     // 0 = flight radar, 1 = clock, 2 = auto (radar by day, clock at night), 3 = pet (SAVER_MODE_PET)
+    uint8_t saver_mode;     // 0 = flight radar, 1 = clock, 2 = auto (radar by day, clock at night)
     uint8_t saver_dim;      // screen brightness during the screensaver, % of the normal brightness (5..100)
     uint8_t night_on;       // 1 = night mode: lower brightness between night_start_h and night_end_h
     uint8_t night_start_h;  // 0..23
@@ -69,8 +69,8 @@ typedef struct {
     uint8_t bg_dim[BG_SLOTS];  // opacity of each slot's picture, % (0..100)
 } ui_cfg_t;
 
-/** Highest valid ui_cfg_t.saver_mode (3 = the Pet app as screensaver). */
-#define SAVER_MODE_PET 3
+/** Highest valid ui_cfg_t.saver_mode (2 = auto). */
+#define SAVER_MODE_MAX 2
 #define CLOCK_POS_COUNT 4       // number of valid clock_pos / radar_clock_pos values: top, center, bottom, bouncing
 #define CLOCK_POS_BOUNCE 3      // the clock drifts around the screen
 #define PCLEAN_MIN_MIN 1

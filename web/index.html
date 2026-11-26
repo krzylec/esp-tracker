@@ -350,22 +350,12 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label>Starts after</label>
   <select id="saver"><option value="0">Never</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option></select>
   <label>Shows</label>
-  <select id="ui_saver_mode"><option value="0">Flight radar</option><option value="1">Clock</option><option value="2">Auto: radar by day, clock at night</option><option value="3">Pet</option></select>
+  <select id="ui_saver_mode"><option value="0">Flight radar</option><option value="1">Clock</option><option value="2">Auto: radar by day, clock at night</option></select>
   <label>Clock on the screensaver</label>
   <select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select>
   <label>Backlight: <b id="ui_saver_dim_v"></b>% of normal brightness</label>
   <input id="ui_saver_dim" type="range" min="5" max="100" step="5">
   <p class="mut">What the radar draws while the screensaver runs is set in the Radar tab, Map &amp; look, "Screensaver radar".</p>
-  </details>
-
-  <details><summary>Pet</summary>
-  <label>Pet skin</label>
-  <select id="pet_skin"></select>
-  <label>Background</label>
-  <select id="pet_bg"></select>
-  <label class="chk"><input type="checkbox" id="pet_motion"> Motion effects</label>
-  <p class="mut">Parallax with tilt and gentle drifting. Turn off to save power when the board never moves.</p>
-  <p class="mut">Applies next time the Pet app opens.</p>
   </details>
 
   <details><summary>Background pictures</summary><div id="bgbox">
@@ -554,7 +544,7 @@ function show(id){if(OLDTAB[id])id=OLDTAB[id];if(!TABS.some(t=>t[0]===id))id='da
   curTab=id;undoUi();
   if(id==='dash')loadDash();
   if(id==='radar'){loadFl();loadFcfg();loadUi();mapStatus();loadGps()}  // the radar look includes screensaver fields of the UI config
-  if(id==='disp'){loadRot();loadUi();loadPet();loadFcfg();if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
+  if(id==='disp'){loadRot();loadUi();loadFcfg();if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
   if(id==='clk'){loadUi();loadAlarms();loadStatus()}
   if(id==='menu')loadMenu();
   if(id==='net'){loadStatus();loadSaved();loadHa();loadCal()}
@@ -758,13 +748,6 @@ async function calSave(){
   [0,1].forEach(i=>{const v=$('cal_url'+i).value.trim();if(v)b['url_'+(i+1)]=v});
   const c=await api('/api/cal',{...J,body:JSON.stringify(b)});[0,1].forEach(i=>$('cal_url'+i).value='');calShow(c);return true}
 $('cal_save').onclick=async()=>{try{if(await calSave())toast('Saved')}catch(e){toast('Save failed')}};
-async function loadPet(){try{const p=await api('/api/pet');const s=$('pet_skin');
-  s.innerHTML=p.skins.map((n,i)=>'<option value="'+i+'">'+n.charAt(0).toUpperCase()+n.slice(1)+'</option>').join('');s.value=p.skin;
-  const g=$('pet_bg');g.innerHTML=p.bgs.map((n,i)=>'<option value="'+i+'">'+n.charAt(0).toUpperCase()+n.slice(1)+'</option>').join('');g.value=p.bg;$('pet_motion').checked=!!p.motion}catch(e){}}
-async function petSave(b){try{await api('/api/pet',{...J,body:JSON.stringify(b)});toast('Saved. Applies next time the Pet app opens')}catch(e){toast('Save failed');loadPet()}}
-$('pet_skin').onchange=()=>petSave({skin:+$('pet_skin').value});
-$('pet_bg').onchange=()=>petSave({bg:+$('pet_bg').value});
-$('pet_motion').onchange=()=>petSave({motion:$('pet_motion').checked});
 $('pclean_now').onclick=async()=>{try{await api('/api/pixelclean',{...J,body:'{}'});toast('Cleaning started')}catch(e){toast('Could not start cleaning')}};
 $('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/cal/sync',{...J,body:'{}'});toast('Sync started');setTimeout(loadCal,4000)}catch(e){toast('Sync failed')}};
 $('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stringify({title:'Test notification',text:'Calendar notifications work.'})});toast('Sent to the board')}catch(e){toast('Failed')}};

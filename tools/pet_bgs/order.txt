@@ -1,3 +1,0 @@
-# Background order = index stored in NVS. Never reorder or delete lines of released backgrounds.
-meadow
-bedroom

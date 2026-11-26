@@ -15,7 +15,7 @@
 static const char *TAG = "sound";
 #define RATE 22050
 
-typedef enum { SND_WOMP, SND_BEEP, SND_EAT, SND_HAPPY } snd_kind_t;
+typedef enum { SND_WOMP, SND_BEEP } snd_kind_t;
 
 static esp_codec_dev_handle_t s_dev;
 static bool s_tried;
@@ -57,19 +57,12 @@ static void play_task(void *arg)
     snd_kind_t kind = (snd_kind_t)(intptr_t)arg;
     ui_cfg_t u;
     uicfg_get(&u);
-    int total = kind == SND_WOMP ? RATE * 12 / 10 : kind == SND_HAPPY ? RATE * 8 / 10 : RATE * 35 / 100;
+    int total = kind == SND_WOMP ? RATE * 12 / 10 : RATE * 35 / 100;
     int16_t *pcm = heap_caps_calloc(total, sizeof(int16_t), MALLOC_CAP_SPIRAM);
     if (pcm && s_dev) {
         if (kind == SND_WOMP) {
             tone(pcm, 0, RATE * 40 / 100, 311, 277, 0.8f, 0.015f);               // first womp
             tone(pcm, RATE * 48 / 100, RATE * 72 / 100, 233, 196, 0.8f, 0.02f);  // second, lower and longer
-        } else if (kind == SND_HAPPY) {  // C5-E5-G5, a soft rising chime
-            tone(pcm, 0, RATE * 25 / 100, 523, 523, 0.35f, 0);
-            tone(pcm, RATE * 15 / 100, RATE * 25 / 100, 659, 659, 0.35f, 0);
-            tone(pcm, RATE * 30 / 100, RATE * 50 / 100, 784, 784, 0.35f, 0);
-        } else if (kind == SND_EAT) {  // two tiny low boops
-            tone(pcm, 0, RATE * 10 / 100, 330, 300, 0.4f, 0);
-            tone(pcm, RATE * 14 / 100, RATE * 10 / 100, 330, 300, 0.4f, 0);
         } else {
             tone(pcm, 0, RATE * 12 / 100, 1500, 1500, 0.6f, 0);
             tone(pcm, RATE * 20 / 100, RATE * 12 / 100, 1500, 1500, 0.6f, 0);
@@ -110,5 +103,3 @@ static void start(snd_kind_t kind)
 
 void sound_play_womp(void) { start(SND_WOMP); }
 void sound_beep(void) { start(SND_BEEP); }
-void sound_play_eat(void) { start(SND_EAT); }
-void sound_play_happy(void) { start(SND_HAPPY); }

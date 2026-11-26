@@ -22,7 +22,7 @@ typedef enum {
     P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_ZOOM,
     // appended: sub-pages of the regrouped menu (P_FLIGHTS is the Radar hub, P_DISPLAY the Screen page, P_SYSTEM the System page)
     P_INFO, P_NETMENU, P_FEED, P_UNITS, P_ZOOMSET, P_RADAR_MAP, P_WEATHER, P_RADAR_ITEMS, P_RADAR_LABELS, P_RADAR_MOTION, P_MAPLAYERS,
-    P_NIGHT, P_NIGHT_HIDE, P_PCLEAN, P_BG_SLOT, P_SAVER_PET, P_CLOCK_POS, P_COUNT
+    P_NIGHT, P_NIGHT_HIDE, P_PCLEAN, P_BG_SLOT, P_CLOCK_POS, P_COUNT
 } page_t;
 _Static_assert(P_COUNT <= 256, "NAV() keeps the page id in the low byte");
 
@@ -39,7 +39,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_NIGHT_HOME, SW_NIGHT_SAVCLK, SW_NIGHT_RTEXT, SW_PCLEAN, SW_NIGHT_SIM, SW_FEED_STRICT,
     SW_GPS_SIM, SW_CLOCK_TAP,
     A_CAL_WIPE, SW_CAL_ENABLE, SW_CAL_WAKE, SL_CAL_LEAD, SL_CAL_REFRESH,
-    A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW, A_PET_SKIN, A_PET_BG, A_PET_MOTION,
+    A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW,
     A_ZOOM_DEL, A_ZOOM_NEXT, A_ZOOM_ADD, SL_AUTO_COUNT, SW_AUTO_ZOOM,   // A_ZOOM_DEL carries the preset index in the upper bits
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit

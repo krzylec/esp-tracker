@@ -195,7 +195,7 @@ static void ui_sanitize(ui_cfg_t *u)
     if (u->tz >= TZ_N) u->tz = 2;
     u->clock_24h = !!u->clock_24h;
     if (u->clock_style > 1) u->clock_style = 0;
-    if (u->saver_mode > SAVER_MODE_PET) u->saver_mode = 0;
+    if (u->saver_mode > SAVER_MODE_MAX) u->saver_mode = 0;
     if (u->saver_dim < 5) u->saver_dim = 5;
     if (u->saver_dim > 100) u->saver_dim = 100;
     u->night_on = !!u->night_on;
@@ -292,6 +292,30 @@ esp_err_t menucfg_update(const menu_cfg_t *in)
     return ESP_OK;
 }
 
+// Keys of removed features (the Pet app, the old Spotify settings): drop them once so they do not linger in NVS.
+static void legacy_nvs_cleanup(void)
+{
+    static const char *const KEYS[] = {"pet", "sp_cid", "sp_rt", "sp_hm"};
+    nvs_handle_t h;
+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "legacy cleanup: nvs_open failed: %s", esp_err_to_name(err));
+        return;
+    }
+    int erased = 0;
+    for (size_t i = 0; i < sizeof(KEYS) / sizeof(KEYS[0]); i++) {
+        err = nvs_erase_key(h, KEYS[i]);
+        if (err == ESP_OK) erased++;
+        else if (err != ESP_ERR_NVS_NOT_FOUND) ESP_LOGW(TAG, "legacy cleanup: erase %s failed: %s", KEYS[i], esp_err_to_name(err));
+    }
+    if (erased > 0) {
+        err = nvs_commit(h);
+        if (err == ESP_OK) ESP_LOGI(TAG, "legacy cleanup: removed %d obsolete NVS key(s)", erased);
+        else ESP_LOGW(TAG, "legacy cleanup: commit failed: %s", esp_err_to_name(err));
+    }
+    nvs_close(h);
+}
+
 esp_err_t settings_init(void)
 {
     s_mx = xSemaphoreCreateMutex();
@@ -302,6 +326,8 @@ esp_err_t settings_init(void)
         err = nvs_flash_init();
     }
     if (err != ESP_OK) return err;
+
+    legacy_nvs_cleanup();
 
     set_defaults(&s_cur);
     nvs_handle_t h;

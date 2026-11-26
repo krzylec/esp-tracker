@@ -13,5 +13,4 @@ void apps_register_all(void)
     launcher_register(&APP_CALC);
     launcher_register(&APP_TILT);
     launcher_register(&APP_SETUP);  // hidden: the launcher opens it by itself when a network is needed
-    launcher_register(&APP_PET);
 }

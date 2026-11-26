@@ -1,3 +1,0 @@
-# Skin order = skin index stored in NVS. Never reorder or delete lines of released skins.
-cat
-tabby

@@ -6,9 +6,6 @@
 #include "settings_internal.h"
 #include "alarm.h"
 #include "bg_image.h"
-#include "pet_state.h"
-#include "pet_skins.h"
-#include "pet_bgs.h"
 #include "calfeed.h"
 #include "gps.h"
 #include "launcher.h"
@@ -241,13 +238,10 @@ static bool act_device(int id)
     case A_SAVER_T: s.saver_s = next_saver(s.saver_s); put_s(&s); return true;
     case A_ROT: s.rotation = (s.rotation + 1) % 5; put_s(&s); return true;
     case A_LOCSRC: s.loc_source = s.loc_source == LOC_GPS ? LOC_MANUAL : LOC_GPS; put_s(&s); flights_refresh_now(); return true;
-    case A_SAVER_MODE: u.saver_mode = (u.saver_mode + 1) % (SAVER_MODE_PET + 1); put_u(&u); return true;
+    case A_SAVER_MODE: u.saver_mode = (u.saver_mode + 1) % (SAVER_MODE_MAX + 1); put_u(&u); return true;
     case A_SAVER_CLK: u.saver_clock_size = (u.saver_clock_size + 1) % 4; put_u(&u); return true;
     case A_NIGHT_START: u.night_start_h = (u.night_start_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
     case A_NIGHT_END: u.night_end_h = (u.night_end_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
-    case A_PET_SKIN: pet_state_set_skin((uint8_t)((pet_state_get_skin() + 1) % pet_skin_count())); return true;
-    case A_PET_BG: pet_state_set_bg((uint8_t)((pet_state_get_bg() + 1) % pet_bg_count())); return true;
-    case A_PET_MOTION: pet_state_set_motion(!pet_state_get_motion()); return true;
     case A_PCLEAN_H: u.pclean_h = (u.pclean_h + 1) % 24; put_u(&u); return true;
     case A_TZ: u.tz = (u.tz + 1) % settings_tz_count(); put_u(&u); return true;
     case A_STYLE: u.clock_style = !u.clock_style; put_u(&u); return true;

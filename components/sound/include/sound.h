@@ -14,10 +14,6 @@ bool sound_available(void);
 void sound_play_womp(void);
 /** Short double beep (for alerts). Non-blocking; ignored while a sound is still playing. */
 void sound_beep(void);
-/** Two tiny soft boops (pet eating, ~0.25 s). Non-blocking; ignored while a sound is still playing. */
-void sound_play_eat(void);
-/** Soft rising three-note chime (pet happy, ~0.8 s). Non-blocking; ignored while a sound is still playing. */
-void sound_play_happy(void);
 
 #ifdef __cplusplus
 }

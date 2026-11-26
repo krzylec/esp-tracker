@@ -319,15 +319,6 @@ static void enter_saver(void)
     uicfg_get(&u);
     bool clock = s_clock_app >= 0 && (u.saver_mode == 1 || (u.saver_mode == 2 && timesync_is_night()));
     int target = clock ? s_clock_app : s_saver_app;
-    if (u.saver_mode == SAVER_MODE_PET) {  // falls back to the radar/clock choice above when the Pet app is not registered
-        for (int i = 0; i < s_n; i++) {
-            if (strcmp(s_apps[i]->name, "Pet") == 0) {
-                target = i;
-                clock = false;
-                break;
-            }
-        }
-    }
     const bool switching = s_open != target;
     if (switching) bg_image_release();  // the new screen builds its own picture, already for the saver state
     bg_image_set_saver(true);

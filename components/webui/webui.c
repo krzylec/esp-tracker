@@ -19,9 +19,6 @@
 #include "timesync.h"
 #include "ha.h"
 #include "alarm.h"
-#include "pet_state.h"
-#include "pet_skins.h"
-#include "pet_bgs.h"
 #include "calfeed.h"
 #include "notify.h"
 #include "weather.h"
@@ -1047,43 +1044,6 @@ static esp_err_t ui_post_h(httpd_req_t *req)
     return send_json(req, ui_to_json());
 }
 
-// ---------- pet skin (stored in the pet blob, applied when the Pet app opens) ----------
-static esp_err_t pet_get_h(httpd_req_t *req)
-{
-    cJSON *o = cJSON_CreateObject();
-    cJSON_AddNumberToObject(o, "skin", pet_state_get_skin());
-    cJSON *arr = cJSON_AddArrayToObject(o, "skins");
-    for (int i = 0; i < pet_skin_count(); i++) cJSON_AddItemToArray(arr, cJSON_CreateString(pet_skin_name(i)));
-    cJSON_AddNumberToObject(o, "bg", pet_state_get_bg());
-    cJSON *bgs = cJSON_AddArrayToObject(o, "bgs");
-    for (int i = 0; i < pet_bg_count(); i++) cJSON_AddItemToArray(bgs, cJSON_CreateString(pet_bg_name(i)));
-    cJSON_AddBoolToObject(o, "motion", pet_state_get_motion());
-    return send_json(req, o);
-}
-
-// Any subset of {skin, bg, motion}; nothing is applied unless every present field is valid.
-static esp_err_t pet_post_h(httpd_req_t *req)
-{
-    AUTH();
-    cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
-    cJSON *sk = cJSON_GetObjectItem(j, "skin");
-    cJSON *bg = cJSON_GetObjectItem(j, "bg");
-    cJSON *mo = cJSON_GetObjectItem(j, "motion");
-    const char *err = NULL;
-    if (sk && !(cJSON_IsNumber(sk) && sk->valuedouble >= 0 && sk->valuedouble < pet_skin_count())) err = "skin out of range";
-    else if (bg && !(cJSON_IsNumber(bg) && bg->valuedouble >= 0 && bg->valuedouble < pet_bg_count())) err = "bg out of range";
-    else if (mo && !cJSON_IsBool(mo)) err = "bad motion";
-    if (!err) {
-        if (sk) pet_state_set_skin((uint8_t)sk->valuedouble);
-        if (bg) pet_state_set_bg((uint8_t)bg->valuedouble);
-        if (mo) pet_state_set_motion(cJSON_IsTrue(mo));
-    }
-    cJSON_Delete(j);
-    if (err) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, err);
-    return pet_get_h(req);
-}
-
 // ---------- background pictures (files in flash, see bg_image.h) ----------
 #define BG_CHUNK 4096
 #define BG_YIELD_BYTES (64 * 1024)  // a fast upload never blocks in recv: give core 0's idle task a tick now and then
@@ -1797,15 +1757,6 @@ static esp_err_t diag_get_h(httpd_req_t *req)
             cJSON_AddItemToArray(mbt, cJSON_CreateString(a));
         }
     }
-    {   // pet_state_diag() writes a `"pet":{...}` fragment; wrap it so cJSON parses it into the object
-        char frag[512], wrapped[516];  // the bg_rt block pushed the pet fragment past 256 B
-        if (pet_state_diag(frag, sizeof(frag)) > 0 && snprintf(wrapped, sizeof(wrapped), "{%s}", frag) < (int)sizeof(wrapped)) {
-            cJSON *pj = cJSON_Parse(wrapped);
-            cJSON *pet = pj ? cJSON_DetachItemFromObject(pj, "pet") : NULL;
-            if (pet) cJSON_AddItemToObject(o, "pet", pet);
-            cJSON_Delete(pj);
-        }
-    }
 #if (configUSE_TRACE_FACILITY == 1)
     cJSON *tasks = cJSON_AddArrayToObject(o, "tasks");
     UBaseType_t n = uxTaskGetNumberOfTasks();
@@ -1828,36 +1779,6 @@ static esp_err_t diag_get_h(httpd_req_t *req)
 }
 
 // ---------- backup / restore (everything except Wi-Fi networks, passwords and the Home Assistant token) ----------
-#define PET_BLOB_MAX 512  // upper bound for the pet NVS blob (base64 in the backup file)
-
-static void pet_backup_add(cJSON *o)
-{
-    uint8_t *raw = heap_caps_malloc(PET_BLOB_MAX, MALLOC_CAP_SPIRAM);
-    char *enc = heap_caps_malloc(PET_BLOB_MAX * 2, MALLOC_CAP_SPIRAM);
-    if (raw && enc) {
-        size_t n = pet_state_backup_get(raw, PET_BLOB_MAX), ol = 0;
-        if (n > 0 && n <= PET_BLOB_MAX && mbedtls_base64_encode((unsigned char *)enc, PET_BLOB_MAX * 2 - 1, &ol, raw, n) == 0) {
-            enc[ol] = 0;
-            cJSON_AddStringToObject(o, "pet", enc);
-        }
-    } else {
-        ESP_LOGW(TAG, "backup: no memory for the pet blob");
-    }
-    heap_caps_free(raw);
-    heap_caps_free(enc);
-}
-
-// True when the base64 string decoded and pet_state accepted it (it validates length and ranges itself).
-static bool pet_restore_apply(const cJSON *s)
-{
-    size_t len = strlen(s->valuestring), n = 0;
-    if (len == 0 || len > PET_BLOB_MAX * 2) return false;
-    uint8_t *raw = heap_caps_malloc(PET_BLOB_MAX, MALLOC_CAP_SPIRAM);
-    if (!raw) return false;
-    bool ok = mbedtls_base64_decode(raw, PET_BLOB_MAX, &n, (const unsigned char *)s->valuestring, len) == 0 && pet_state_backup_restore(raw, n);
-    heap_caps_free(raw);
-    return ok;
-}
 
 static esp_err_t backup_get_h(httpd_req_t *req)
 {
@@ -1880,7 +1801,6 @@ static esp_err_t backup_get_h(httpd_req_t *req)
     cJSON_AddItemToObject(o, "flights", fcfg_to_json(&fc));
     cJSON_AddItemToObject(o, "menu", menu_to_json());
     cJSON_AddItemToObject(o, "alarms", alarms_to_json());
-    pet_backup_add(o);
     cJSON_AddItemToObject(o, "calendar", cal_to_json(false));  // settings only: the secret iCal addresses are never exported
     cJSON *hj = ha_to_json();  // url + favorites; the token is never part of it
     cJSON_DeleteItemFromObject(hj, "token_set");
@@ -1942,9 +1862,6 @@ static esp_err_t restore_post_h(httpd_req_t *req)
     if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "alarms"))) {
         alarms_apply_json(part);
         cJSON_AddItemToArray(applied, cJSON_CreateString("alarms"));
-    }
-    if (cJSON_IsString(part = cJSON_GetObjectItem(root, "pet")) && pet_restore_apply(part)) {
-        cJSON_AddItemToArray(applied, cJSON_CreateString("pet"));
     }
     if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "calendar"))) {
         cal_apply_json(part);  // no url_N in a backup, so the stored addresses stay
@@ -2008,7 +1925,7 @@ static void defaults_menu(void)
 static const struct {
     const char *name;
     void (*apply)(void);
-} DEFAULT_AREAS[] = {{"radar", defaults_radar}, {"display", defaults_display}, {"menu", defaults_menu}, {"pet", pet_state_reset}};
+} DEFAULT_AREAS[] = {{"radar", defaults_radar}, {"display", defaults_display}, {"menu", defaults_menu}};
 
 static bool json_has_string(const cJSON *arr, const char *s)
 {
@@ -2086,8 +2003,6 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/defaults", .method = HTTP_POST, .handler = defaults_post_h},
     {.uri = "/api/ui", .method = HTTP_GET, .handler = ui_get_h},
     {.uri = "/api/ui", .method = HTTP_POST, .handler = ui_post_h},
-    {.uri = "/api/pet", .method = HTTP_GET, .handler = pet_get_h},
-    {.uri = "/api/pet", .method = HTTP_POST, .handler = pet_post_h},
     {.uri = "/api/bg", .method = HTTP_GET, .handler = bg_get_h},
     {.uri = "/api/bg", .method = HTTP_POST, .handler = bg_post_h},
     {.uri = "/api/bg", .method = HTTP_DELETE, .handler = bg_delete_h},
