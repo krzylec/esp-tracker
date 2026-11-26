@@ -6,6 +6,7 @@
 #include "apps_internal.h"
 #include "weather.h"
 #include "timesync.h"
+#include "calfeed.h"
 #include <time.h>
 #include "flights.h"
 #include "flights_icons.h"
@@ -908,6 +909,37 @@ static void draw_trail_segment(lv_layer_t *layer, lv_draw_line_dsc_t *tl, int x1
     }
 }
 
+// Radar clock drawn into the canvas (ui_cfg_t.aircraft_over_clock): after the sweep and before the sprites, trails and labels, so
+// aircraft cover the time. The saver clock tick and the bounce timer own this state; the render only draws it.
+typedef struct {
+    bool on;
+    char txt[16];
+    const lv_font_t *font;
+    uint32_t rgb;
+    int cx, cy, w, h;  // box center and text size in canvas pixels (the canvas is centered on the 466x466 screen)
+} canvas_clock_t;
+static canvas_clock_t s_clk;
+#define CLOCK_BOX_PAD 3  // anti-aliased glyph edges
+
+static void draw_canvas_clock(rect_t *cur, int *cur_n)
+{
+    if (!s_clk.on) return;
+    lv_layer_t layer;
+    lv_canvas_init_layer(s_radar, &layer);  // own pass: the sprites are blitted straight into the buffer afterwards
+    lv_draw_label_dsc_t d;
+    lv_draw_label_dsc_init(&d);
+    d.text = s_clk.txt;
+    d.text_local = 1;
+    d.font = s_clk.font;
+    d.color = lv_color_hex(s_clk.rgb);
+    d.align = LV_TEXT_ALIGN_CENTER;
+    const lv_area_t a = {s_clk.cx - s_clk.w / 2 - CLOCK_BOX_PAD, s_clk.cy - s_clk.h / 2, s_clk.cx - s_clk.w / 2 + s_clk.w + CLOCK_BOX_PAD,
+                         s_clk.cy - s_clk.h / 2 + s_clk.h - 1};
+    lv_draw_label(&layer, &d, &a);
+    lv_canvas_finish_layer(s_radar, &layer);
+    add_dyn(cur, cur_n, a.x1, a.y1, a.x2, a.y2);
+}
+
 void flights_render_radar(void)
 {
     if (!s_cbuf || !s_radar || !s_bg || !s_pix || !s_dyn) return;
@@ -1001,6 +1033,8 @@ void flights_render_radar(void)
     enum { ICON_MAX = 70, ICON_NEW_PER_FRAME = 4 };  // new sprite masks rasterized per frame
     const bool lod = s_f.count > ICON_MAX;
     update_label_set();
+
+    draw_canvas_clock(cur, &cur_n);
 
     // --- aircraft icons: cached sprite masks blended straight into the canvas (far ones first, near ones on top)
     static int16_t s_ax[FLIGHTS_MAX], s_ay[FLIGHTS_MAX];
@@ -1554,11 +1588,33 @@ static int s_clock_pct = -1; // brightness applied to the label (ui_cfg_t.saver_
 #define SAVER_CLOCK_FIXED_W 230           // label width in the fixed positions (centered text)
 #define SAVER_CLOCK_OWN_CLEAR 22         // center position: free pixels between the label and the own-position mark / ring cross
 
+// meeting chip: small label under the clock (above it at the bottom position), a child of the screen like the clock
+static lv_obj_t *s_cal_chip;
+static int s_chip_pct = -1;        // brightness applied to the chip text
+static int s_chip_y = INT32_MIN;   // vertical offset applied to the chip (LV_ALIGN_CENTER)
+static bool s_chip_on;             // chip shown now
+static bool s_chip_bounce_tr;      // chip carries a bounce translate that must be cleared when the mode ends
+#define CAL_CHIP_RGB 0xd9953a      // reminder accent
+#define CAL_CHIP_DIM_PCT 85        // a bit dimmer than the clock
+#define CAL_CHIP_GAP 2             // px between the clock text box and the chip
+#define CAL_CHIP_MAXW SAVER_CLOCK_FIXED_W
+#define CAL_CHIP_TEXT_MAX 96
+
+static bool s_clk_over;            // the clock is drawn into the canvas (the label stays hidden)
+static int s_clk_ox, s_clk_oy;     // bounce offset in canvas mode
+static int s_clk_base_cy;          // canvas row of the clock center without the bounce offset
+
+static int clock_half_h(int sz) { return (sz >= 2 ? 28 : 16) * (sz == 3 ? 384 : 256) / 256; }  // label half height after scaling (= pivot y * scale)
+
+static int clock_dy(int sz, int pos)
+{
+    return ui_clock_dy(pos, sz == 3 ? SAVER_CLOCK_TOP_DY_LARGE : SAVER_CLOCK_TOP_DY, -(clock_half_h(sz) + SAVER_CLOCK_OWN_CLEAR));
+}
+
 static void apply_clock_size(int sz, int pos)
 {
     if ((sz == s_clock_sz && pos == s_clock_pos) || !s_saver_clock) return;
     const bool big = sz >= 2;
-    const int half_h = (big ? 28 : 16) * (sz == 3 ? 384 : 256) / 256;  // label half height after scaling (= pivot y * scale)
     s_clock_pos = pos;
     if (sz != s_clock_sz) {
         s_clock_sz = sz;
@@ -1577,8 +1633,7 @@ static void apply_clock_size(int sz, int pos)
     lv_obj_set_width(s_saver_clock, SAVER_CLOCK_FIXED_W);
     lv_obj_set_style_transform_pivot_x(s_saver_clock, SAVER_CLOCK_FIXED_W / 2, 0);
     lv_obj_set_style_transform_pivot_y(s_saver_clock, big ? 28 : 16, 0);
-    lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0,
-                 ui_clock_dy(pos, sz == 3 ? SAVER_CLOCK_TOP_DY_LARGE : SAVER_CLOCK_TOP_DY, -(half_h + SAVER_CLOCK_OWN_CLEAR)));
+    lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0, clock_dy(sz, pos));
 }
 
 // bouncing mode: a fast timer that exists only while the saver shows the clock in that mode
@@ -1586,27 +1641,62 @@ static void apply_clock_size(int sz, int pos)
 static lv_timer_t *s_bounce_timer;
 static ui_bounce_t s_bnc;
 
-static void bounce_measure(int *w, int *h)
+// the chip is not part of the label box, so it is added symmetrically around the clock center (the box stays centered on the clock)
+static void bounce_add_chip(int *w, int *h)
 {
-    lv_obj_update_layout(s_saver_clock);
-    const int sc = lv_obj_get_style_transform_scale_x(s_saver_clock, 0);
-    const int w0 = lv_obj_get_width(s_saver_clock), h0 = lv_obj_get_height(s_saver_clock);
-    // the text width changes with the minute: keep the scale pivot at the center of the hugging box
-    if (lv_obj_get_style_transform_pivot_x(s_saver_clock, 0) != w0 / 2) lv_obj_set_style_transform_pivot_x(s_saver_clock, w0 / 2, 0);
-    if (lv_obj_get_style_transform_pivot_y(s_saver_clock, 0) != h0 / 2) lv_obj_set_style_transform_pivot_y(s_saver_clock, h0 / 2, 0);
-    *w = w0 * sc / 256;
-    *h = h0 * sc / 256;
+    if (!s_chip_on || !s_cal_chip) return;
+    lv_obj_update_layout(s_cal_chip);
+    const int cw = lv_obj_get_width(s_cal_chip), ch = lv_obj_get_height(s_cal_chip);
+    if (cw > *w) *w = cw;
+    *h += 2 * (ch + CAL_CHIP_GAP);
 }
 
-// translate style: no layout pass, and an axis whose integer pixel did not change is not touched (no invalidation)
+static void bounce_measure(int *w, int *h)
+{
+    if (s_clk_over) {  // the label is hidden: its layout is not trusted, the text metrics are the box
+        *w = s_clk.w + 2 * CLOCK_BOX_PAD;
+        *h = s_clk.h;
+    } else {
+        lv_obj_update_layout(s_saver_clock);
+        const int sc = lv_obj_get_style_transform_scale_x(s_saver_clock, 0);
+        const int w0 = lv_obj_get_width(s_saver_clock), h0 = lv_obj_get_height(s_saver_clock);
+        // the text width changes with the minute: keep the scale pivot at the center of the hugging box
+        if (lv_obj_get_style_transform_pivot_x(s_saver_clock, 0) != w0 / 2) lv_obj_set_style_transform_pivot_x(s_saver_clock, w0 / 2, 0);
+        if (lv_obj_get_style_transform_pivot_y(s_saver_clock, 0) != h0 / 2) lv_obj_set_style_transform_pivot_y(s_saver_clock, h0 / 2, 0);
+        *w = w0 * sc / 256;
+        *h = h0 * sc / 256;
+    }
+    bounce_add_chip(w, h);
+}
+
+static void set_translate(lv_obj_t *o, int x, int y)
+{
+    if (lv_obj_get_style_translate_x(o, 0) != x) lv_obj_set_style_translate_x(o, x, 0);
+    if (lv_obj_get_style_translate_y(o, 0) != y) lv_obj_set_style_translate_y(o, y, 0);
+}
+
+// translate style: no layout pass, and an axis whose integer pixel did not change is not touched (no invalidation).
+// Canvas mode: the clock moves by redrawing its small rectangle (a render pass restores the old box and draws the new one).
 static void bounce_timer_cb(lv_timer_t *t)
 {
     (void)t;
     if (!s_saver_clock) return;
     ui_bounce_step(&s_bnc);
     const int x = ui_bounce_x(&s_bnc), y = ui_bounce_y(&s_bnc);
-    if (lv_obj_get_style_translate_x(s_saver_clock, 0) != x) lv_obj_set_style_translate_x(s_saver_clock, x, 0);
-    if (lv_obj_get_style_translate_y(s_saver_clock, 0) != y) lv_obj_set_style_translate_y(s_saver_clock, y, 0);
+    if (s_cal_chip && s_chip_on) { set_translate(s_cal_chip, x, y); s_chip_bounce_tr = true; }
+    if (s_clk_over) {
+        if (x != s_clk_ox || y != s_clk_oy) {
+            s_clk_ox = x;
+            s_clk_oy = y;
+            if (s_clk.on) {
+                s_clk.cx = UI_CENTER + x;
+                s_clk.cy = s_clk_base_cy + y;
+                if (!s_show_list) flights_render_radar();
+            }
+        }
+        return;
+    }
+    set_translate(s_saver_clock, x, y);
 }
 
 static void bounce_stop(void)
@@ -1642,6 +1732,82 @@ static void saver_cfg_refresh(const ui_cfg_t *u, bool night)
     if (items_changed) apply_frame_rate();
 }
 
+static void chip_text(const cal_pin_t *p, char *out, size_t n)
+{
+    const int64_t d = p->start - (int64_t)time(NULL);
+    if (d > 0) snprintf(out, n, "in %d min  %s", (int)((d + 59) / 60), p->title);
+    else if (d > -60) snprintf(out, n, "now  %s", p->title);
+    else snprintf(out, n, "started %d min ago  %s", (int)(-d / 60), p->title);
+}
+
+static void chip_hide(void)
+{
+    if (!s_cal_chip) return;
+    if (s_chip_on) ESP_LOGI("radar", "meeting chip hidden");
+    s_chip_on = false;
+    lv_obj_add_flag(s_cal_chip, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Once a second while the clock is visible: show the pinned meeting under the clock (above it at the bottom position), or hide it.
+// clk_h = height of the clock text box, dy = its center above / below the screen center (0 while bouncing).
+static void chip_update(const ui_cfg_t *u, int pos, int dy, int clk_h)
+{
+    cal_pin_t pin;
+    if (!s_cal_chip || !u->cal_chip || !calfeed_pinned(&pin)) { chip_hide(); return; }
+    if (!s_chip_on) ESP_LOGI("radar", "meeting chip shown");
+    s_chip_on = true;
+    char txt[CAL_CHIP_TEXT_MAX];
+    chip_text(&pin, txt, sizeof(txt));
+    if (strcmp(lv_label_get_text(s_cal_chip), txt)) lv_label_set_text(s_cal_chip, txt);
+    const int pct = face_pct() * CAL_CHIP_DIM_PCT / 100;
+    if (pct != s_chip_pct) {
+        s_chip_pct = pct;
+        lv_obj_set_style_text_color(s_cal_chip, lv_color_hex(dim_rgb(CAL_CHIP_RGB, pct)), 0);
+    }
+    const int off = clk_h / 2 + CAL_CHIP_GAP + lv_font_get_line_height(&lv_font_montserrat_14) / 2;
+    const int y = pos == UI_CLOCK_BOTTOM ? dy - off : dy + off;
+    if (y != s_chip_y) {
+        s_chip_y = y;
+        lv_obj_align(s_cal_chip, LV_ALIGN_CENTER, 0, y);
+    }
+    if (pos != CLOCK_POS_BOUNCE && s_chip_bounce_tr) { set_translate(s_cal_chip, 0, 0); s_chip_bounce_tr = false; }
+    lv_obj_remove_flag(s_cal_chip, LV_OBJ_FLAG_HIDDEN);
+}
+
+static void clock_hide(void)
+{
+    lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+    chip_hide();
+    bounce_sync(false, 0);
+    s_clk_ox = s_clk_oy = 0;
+    if (s_clk.on) {  // erase the canvas clock now: the radar may not render for a while
+        s_clk.on = false;
+        if (!s_show_list) flights_render_radar();
+    }
+}
+
+// canvas mode: build the new draw state, and render only when something about it changed (text, font, colour, place)
+static void clock_canvas_update(const char *txt, int sz, int pos)
+{
+    canvas_clock_t n = {0};
+    n.on = true;
+    strlcpy(n.txt, txt, sizeof(n.txt));
+    n.font = sz >= 2 ? &lv_font_montserrat_48 : &lv_font_montserrat_28;
+    n.rgb = dim_rgb(SAVER_CLOCK_RGB, face_pct());
+    lv_point_t ts;
+    lv_text_get_size(&ts, n.txt, n.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    n.w = ts.x;
+    n.h = lv_font_get_line_height(n.font);
+    s_clk_base_cy = UI_CENTER + (pos == CLOCK_POS_BOUNCE ? 0 : clock_dy(sz, pos));
+    n.cx = UI_CENTER + s_clk_ox;
+    n.cy = s_clk_base_cy + s_clk_oy;
+    if (s_clk.on && s_clk.font == n.font && s_clk.rgb == n.rgb && s_clk.cx == n.cx && s_clk.cy == n.cy && s_clk.w == n.w &&
+        s_clk.h == n.h && !strcmp(s_clk.txt, n.txt))
+        return;
+    s_clk = n;
+    if (!s_show_list) flights_render_radar();
+}
+
 static void saver_clock_tick(lv_timer_t *t)
 {
     struct tm tm;
@@ -1653,8 +1819,17 @@ static void saver_clock_tick(lv_timer_t *t)
     const bool night_off = night && u.night_hide_saver_clock;
     const bool bounce = u.radar_clock_pos == CLOCK_POS_BOUNCE;
     const int size = s_in_saver ? u.saver_clock_size : u.awake_clock_size;  // each mode has its own size, the position is shared
-    if (size == 0 || night_off || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); bounce_sync(false, 0); return; }
-    apply_clock_size(size, u.radar_clock_pos);
+    if (size == 0 || night_off || !timesync_get(&tm)) { clock_hide(); return; }
+    const bool over = u.aircraft_over_clock && s_cbuf && s_bg && s_dyn;  // no canvas: the label stays
+    if (over != s_clk_over) {
+        ESP_LOGI("radar", "radar clock %s", over ? "drawn into the canvas (aircraft over it)" : "back to the label");
+        s_clk_over = over;
+        if (!over && s_clk.on) { s_clk.on = false; if (!s_show_list) flights_render_radar(); }  // erase the canvas copy
+    }
+    // large = the 48 px font at 150 % as a label; the canvas path cannot scale, so large equals medium there
+    const int sz = (over && size == 3) ? 2 : size;
+    if (!bounce) s_clk_ox = s_clk_oy = 0;
+    apply_clock_size(sz, u.radar_clock_pos);
     if (s_bounce_timer && s_bnc.speed_pct != ui_bounce_clamp_pct(u.bounce_speed)) {
         ESP_LOGI("radar", "bounce clock speed %d%% -> %d%%", s_bnc.speed_pct, ui_bounce_clamp_pct(u.bounce_speed));
         ui_bounce_set_speed(&s_bnc, u.bounce_speed);
@@ -1666,8 +1841,16 @@ static void saver_clock_tick(lv_timer_t *t)
     char b[16];
     strftime(b, sizeof(b), u.clock_24h ? "%H:%M" : "%I:%M", &tm);
     const char *p = (!u.clock_24h && b[0] == '0') ? b + 1 : b;
-    if (strcmp(lv_label_get_text(s_saver_clock), p)) lv_label_set_text(s_saver_clock, p);
-    lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+    if (over) {
+        lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+        clock_canvas_update(p, sz, u.radar_clock_pos);
+    } else {
+        if (strcmp(lv_label_get_text(s_saver_clock), p)) lv_label_set_text(s_saver_clock, p);
+        lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
+    }
+    // the chip stays a label above the canvas (it is small), also in canvas mode
+    chip_update(&u, u.radar_clock_pos, u.radar_clock_pos == CLOCK_POS_BOUNCE ? 0 : clock_dy(sz, u.radar_clock_pos),
+                2 * clock_half_h(sz));
     bounce_sync(bounce, u.bounce_speed);
 }
 
@@ -1772,6 +1955,21 @@ static void flights_create(lv_obj_t *scr)
     apply_clock_size(1, UI_CLOCK_TOP);
     lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_CLICKABLE);  // never blocks touches on the radar
+    memset(&s_clk, 0, sizeof(s_clk));
+    s_clk_over = false;
+    s_clk_ox = s_clk_oy = 0;
+    s_chip_pct = -1;
+    s_chip_y = INT32_MIN;
+    s_chip_on = false;
+    s_chip_bounce_tr = false;
+    s_cal_chip = mk_label(scr, &lv_font_montserrat_14, CAL_CHIP_RGB);
+    lv_label_set_text(s_cal_chip, "");
+    lv_label_set_long_mode(s_cal_chip, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(s_cal_chip, LV_SIZE_CONTENT);
+    lv_obj_set_style_max_width(s_cal_chip, CAL_CHIP_MAXW, 0);  // longer titles end in "..."
+    lv_obj_set_style_text_align(s_cal_chip, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_flag(s_cal_chip, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_flag(s_cal_chip, LV_OBJ_FLAG_CLICKABLE);  // never blocks touches on the radar
     s_clock_timer = lv_timer_create(saver_clock_tick, 1000, NULL);
 
     lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, NULL);
@@ -1790,6 +1988,9 @@ static void flights_destroy(void)
     if (s_clock_timer) { lv_timer_delete(s_clock_timer); s_clock_timer = NULL; }
     bounce_stop();
     s_saver_clock = NULL;
+    s_cal_chip = NULL;
+    s_chip_on = false;
+    s_clk.on = false;
     s_stats =s_stats_t = s_stats_k = s_stats_v = NULL;  // the objects die with the screen
     s_stats_page = 0;
     s_scr = NULL;

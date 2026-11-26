@@ -15,7 +15,7 @@
 
 // v3 added saver_s inside the former tail padding: the blob size must stay the same so v2 settings migrate
 _Static_assert(sizeof(settings_t) == 136, "settings_t size changed: add a real migration");
-_Static_assert(sizeof(ui_cfg_t) == 36, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
+_Static_assert(sizeof(ui_cfg_t) == 38, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
 #define NS "tracker"
 #define KEY "cfg"
 #define UI_KEY "uicfg"
@@ -246,7 +246,8 @@ static void ui_defaults(ui_cfg_t *u)
                     .pclean_on = 0, .pclean_h = PCLEAN_H_DEF, .pclean_min = PCLEAN_MIN_DEF,
                     .night_sim = 0, .clock_tap = 0, .clock_pos = 0, .radar_clock_pos = 0,
                     .bg_on = 0, .bg_dim = {BG_DIM_DEF, BG_DIM_DEF, BG_DIM_DEF, BG_DIM_DEF},
-                    .awake_clock_size = 0, .bounce_speed = UICFG_BOUNCE_SPEED_DEFAULT};
+                    .awake_clock_size = 0, .bounce_speed = UICFG_BOUNCE_SPEED_DEFAULT,
+                    .aircraft_over_clock = 0, .cal_chip = 1};
 }
 
 void uicfg_defaults(ui_cfg_t *out) { ui_defaults(out); }
@@ -303,6 +304,8 @@ static void ui_sanitize(ui_cfg_t *u)
     if (u->awake_clock_size > 3) u->awake_clock_size = 0;
     if (u->bounce_speed < UICFG_BOUNCE_SPEED_MIN) u->bounce_speed = UICFG_BOUNCE_SPEED_MIN;
     if (u->bounce_speed > UICFG_BOUNCE_SPEED_MAX) u->bounce_speed = UICFG_BOUNCE_SPEED_MAX;
+    u->aircraft_over_clock = !!u->aircraft_over_clock;
+    u->cal_chip = !!u->cal_chip;
 }
 
 // setenv() and tzset() are not thread-safe against localtime() and each other, and uicfg_update runs on the HTTP and LVGL
@@ -517,10 +520,10 @@ esp_err_t settings_init(void)
                      L3 = offsetof(ui_cfg_t, saver_items), L4 = offsetof(ui_cfg_t, night_hide_home),
                      L5 = offsetof(ui_cfg_t, night_sim), L6 = offsetof(ui_cfg_t, clock_tap),
                      L7 = offsetof(ui_cfg_t, clock_pos), L8 = offsetof(ui_cfg_t, bg_on),
-                     L9 = offsetof(ui_cfg_t, awake_clock_size);
+                     L9 = offsetof(ui_cfg_t, awake_clock_size), L10 = offsetof(ui_cfg_t, aircraft_over_clock);
         if (nvs_get_blob(h, UI_KEY, &u, &len) == ESP_OK &&
             (len == sizeof(u) || len == L0 || len == L1 || len == L2 || len == L3 || len == L4 || len == L5 || len == L6 || len == L7 || len == L8 ||
-             len == L9)) {
+             len == L9 || len == L10)) {
             if (len == L0) { u.saver_clock_size = s_ui.saver_clock_size; u.volume = s_ui.volume; }  // fields appended later get defaults
             if (len <= L1) u.fit_inset = s_ui.fit_inset;
             if (len <= L2) { u.fit_dx = 0; u.fit_dy = 0; }
@@ -538,6 +541,7 @@ esp_err_t settings_init(void)
                 u.awake_clock_size = u.radar_clock_pos == CLOCK_POS_BOUNCE ? u.saver_clock_size : 0;
                 u.bounce_speed = s_ui.bounce_speed;
             }
+            if (len <= L10) { u.aircraft_over_clock = s_ui.aircraft_over_clock; u.cal_chip = s_ui.cal_chip; }
             ui_sanitize(&u);
             s_ui = u;
         }

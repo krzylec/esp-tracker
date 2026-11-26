@@ -1116,6 +1116,8 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "radar_clock_pos", u.radar_clock_pos);
     cJSON_AddNumberToObject(o, "awake_clock_size", u.awake_clock_size);
     cJSON_AddNumberToObject(o, "bounce_speed", u.bounce_speed);
+    cJSON_AddNumberToObject(o, "aircraft_over_clock", u.aircraft_over_clock);
+    cJSON_AddNumberToObject(o, "cal_chip", u.cal_chip);
     cJSON_AddNumberToObject(o, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];
@@ -1137,7 +1139,7 @@ static esp_err_t ui_get_h(httpd_req_t *req)
 static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
 {
     if (!num_in_range(j, "awake_clock_size", 0, 3)) return "awake_clock_size: 0 to 3";
-    if (!num_in_range(j, "bounce_speed", UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX)) return "bounce_speed: 25 to 250";
+    if (!num_in_range(j, "bounce_speed", UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX)) return "bounce_speed: 10 to 150";
     ui_cfg_t u = *up;
     NUMI(j, "tz", u.tz);
     NUMI(j, "clock_24h", u.clock_24h);
@@ -1172,6 +1174,8 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "radar_clock_pos", u.radar_clock_pos);
     NUMI(j, "awake_clock_size", u.awake_clock_size);
     NUMI(j, "bounce_speed", u.bounce_speed);
+    NUMI(j, "aircraft_over_clock", u.aircraft_over_clock);
+    NUMI(j, "cal_chip", u.cal_chip);
     NUMI(j, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];

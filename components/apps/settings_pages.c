@@ -286,6 +286,8 @@ static void build_clock_pos(void)
         row_slider("Bounce speed", SL_BOUNCE, UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX,
                    u.bounce_speed < UICFG_BOUNCE_SPEED_MIN || u.bounce_speed > UICFG_BOUNCE_SPEED_MAX ? UICFG_BOUNCE_SPEED_DEFAULT : u.bounce_speed);
     }
+    row_switch("Aircraft over the clock", SW_AIRCRAFT_OVER_CLOCK, u.aircraft_over_clock);
+    row_switch("Meeting under the clock", SW_CAL_CHIP, u.cal_chip);
     row_info("The radar clock position is shared by the awake radar and the screensaver. Its size is set on Radar look.", UI_COL_MUTED);
     row_switch("Time on home screen", SW_HOMECLK, u.home_clock);
     row_switch("Open Clock by tapping the time", SW_CLOCK_TAP, u.clock_tap);

@@ -42,6 +42,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW,
     A_ZOOM_DEL, A_ZOOM_NEXT, A_ZOOM_ADD, SL_AUTO_COUNT, SW_AUTO_ZOOM,   // A_ZOOM_DEL carries the preset index in the upper bits
     A_AWAKE_CLK, SL_BOUNCE, SL_CAL_LEAD2, SW_CAL_QUIET, SL_CAL_QFROM, SL_CAL_QTO,
+    SW_AIRCRAFT_OVER_CLOCK, SW_CAL_CHIP,
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit

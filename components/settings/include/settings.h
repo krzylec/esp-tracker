@@ -71,11 +71,14 @@ typedef struct {
     // awake radar clock and bounce speed (appended later: older blobs keep a visible bouncing clock, everything else off / 100 %)
     uint8_t awake_clock_size;  // clock on the awake radar: 0 = off, 1..3 like saver_clock_size
     uint8_t bounce_speed;      // speed of a bouncing clock, % of the base speed (UICFG_BOUNCE_SPEED_MIN..MAX)
+    // radar clock extras (appended later: older blobs get aircraft below the clock label and the meeting chip on)
+    uint8_t aircraft_over_clock;  // 1 = aircraft fly over the radar clock (the clock text is drawn under them)
+    uint8_t cal_chip;             // 1 = a reminded meeting stays as a chip under the radar clock until CAL_PIN_AFTER_S after its start
 } ui_cfg_t;
 
-#define UICFG_BOUNCE_SPEED_MIN 25
-#define UICFG_BOUNCE_SPEED_MAX 250
-#define UICFG_BOUNCE_SPEED_DEFAULT 100
+#define UICFG_BOUNCE_SPEED_MIN 10
+#define UICFG_BOUNCE_SPEED_MAX 150
+#define UICFG_BOUNCE_SPEED_DEFAULT 60
 
 /** Highest valid ui_cfg_t.saver_mode (2 = auto). */
 #define SAVER_MODE_MAX 2

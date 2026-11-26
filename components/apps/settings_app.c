@@ -121,7 +121,7 @@ static void slider_commit(int id, int v)
     else if (id == SL_VOLUME) { ui_cfg_t u = set_cu(); u.volume = v; put_u(&u); }
     else if (id == SL_NIGHT_BRIGHT) { ui_cfg_t u = set_cu(); u.night_bright = v; put_u(&u); launcher_refresh_brightness(); }
     else if (id == SL_PCLEAN_MIN) { ui_cfg_t u = set_cu(); u.pclean_min = v; put_u(&u); }
-    else if (id == SL_BOUNCE) { ui_cfg_t u = set_cu(); u.bounce_speed = (uint8_t)v; put_u(&u); }
+    else if (id == SL_BOUNCE) { ui_cfg_t u = set_cu(); u.bounce_speed = (uint8_t)((v + 2) / 5 * 5); put_u(&u); }
     else if (id == SL_CAL_LEAD || id == SL_CAL_REFRESH || id == SL_CAL_LEAD2 || id == SL_CAL_QFROM || id == SL_CAL_QTO) {
         cal_cfg_t c;
         calfeed_get(&c);
@@ -161,7 +161,7 @@ void set_slider_cb(lv_event_t *e)
     int id = (int)(intptr_t)lv_event_get_user_data(e);
     int v = lv_slider_get_value(sl);
     if (id == SL_RADIUS || id == SL_REFRESH) { v = (v + 2) / 5 * 5; if (v < 5) v = 5; }
-    if (id >= SL_LAYERB0 && id <= SL_LAYERB_LAST) v = (v + 2) / 5 * 5;  // 5 % steps
+    if ((id >= SL_LAYERB0 && id <= SL_LAYERB_LAST) || id == SL_BOUNCE) v = (v + 2) / 5 * 5;  // 5 % steps
     lv_obj_t *vl = lv_obj_get_user_data(sl);
     char b[24];
     slider_text(id, v, b, sizeof(b));
@@ -236,6 +236,8 @@ void set_switch_cb(lv_event_t *e)
     else if (id == SW_PCLEAN) u.pclean_on = on;
     else if (id == SW_NIGHT_SIM) u.night_sim = on;
     else if (id == SW_CLOCK_TAP) u.clock_tap = on;
+    else if (id == SW_AIRCRAFT_OVER_CLOCK) u.aircraft_over_clock = on;
+    else if (id == SW_CAL_CHIP) u.cal_chip = on;
     put_u(&u);
     if (id == SW_CLOCK_TAP) set_rebuild_async();  // shows or hides the hint row
     if (id == SW_NIGHT) launcher_refresh_brightness();

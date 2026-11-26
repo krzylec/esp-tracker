@@ -58,6 +58,8 @@ static uint32_t s_test_res_seq;       // sequence the result in s_test_ok belong
 static SemaphoreHandle_t s_test_lock; // one test at a time
 static SemaphoreHandle_t s_test_done;
 static calfeed_status_t s_st;
+#define PIN_SLOTS 4
+static struct { uint32_t id; cal_pin_t pin; bool used; } s_pins[PIN_SLOTS];   // announced meetings for the radar chip, under s_mx
 static esp_timer_handle_t s_wtimer;
 static TaskHandle_t s_task;
 
@@ -148,7 +150,10 @@ esp_err_t calfeed_set(const cal_cfg_t *in)
     sanitize(&tmp);
     xSemaphoreTake(s_mx, portMAX_DELAY);
     for (int i = 0; i < CAL_SRC_COUNT; i++) {
-        if (!tmp.enabled || strcmp(tmp.url[i], s_cfg.url[i]) != 0) { s_ev_n[i] = 0; s_cov_to[i] = 0; s_skipped[i] = 0; }
+        if (!tmp.enabled || strcmp(tmp.url[i], s_cfg.url[i]) != 0) {
+            s_ev_n[i] = 0; s_cov_to[i] = 0; s_skipped[i] = 0;
+            memset(s_pins, 0, sizeof(s_pins));   // the pinned meetings may belong to the old feed
+        }
     }
     s_cache_gen++;
     if (!tmp.enabled) { s_st.sources_ok = s_st.sources_err = 0; s_st.last_error[0] = 0; }
@@ -186,6 +191,9 @@ void calfeed_status(calfeed_status_t *out)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     *out = s_st;
     out->enabled = s_cfg.enabled;
+    const int64_t now = time(NULL);
+    for (int i = 0; i < PIN_SLOTS; i++)
+        if (s_pins[i].used && now <= s_pins[i].pin.start + CAL_PIN_AFTER_S) out->pins++;
     for (int i = 0; i < CAL_SRC_COUNT; i++) {
         out->events += (uint16_t)s_ev_n[i];
         out->skipped_rules += (uint16_t)s_skipped[i];
@@ -203,6 +211,7 @@ void calfeed_wipe(void)
     memset(s_ev_n, 0, sizeof(s_ev_n));
     memset(s_cov_to, 0, sizeof(s_cov_to));
     memset(s_skipped, 0, sizeof(s_skipped));
+    memset(s_pins, 0, sizeof(s_pins));
     s_cache_gen++;
     memset(s_ring, 0, sizeof(s_ring));
     s_ring_n = s_ring_pos = 0;
@@ -509,6 +518,51 @@ static void prune_past(int64_t day_start)
     }
 }
 
+// Keeps an announced meeting for the radar clock chip. One slot per event id (both reminder stages share it); a new event takes
+// the oldest expired slot, else the slot with the latest start (the nearest meetings are the ones worth showing).
+static void pin_record(uint32_t id, const char *hhmm, const char *title, int64_t start, int64_t now)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    int slot = -1;
+    for (int i = 0; i < PIN_SLOTS && slot < 0; i++)
+        if (s_pins[i].used && s_pins[i].id == id) slot = i;
+    for (int i = 0; i < PIN_SLOTS && slot < 0; i++)
+        if (!s_pins[i].used) slot = i;
+    if (slot < 0) {
+        int oldest = -1;   // oldest expired slot
+        for (int i = 0; i < PIN_SLOTS; i++)
+            if (now > s_pins[i].pin.start + CAL_PIN_AFTER_S && (oldest < 0 || s_pins[i].pin.start < s_pins[oldest].pin.start)) oldest = i;
+        slot = oldest;
+    }
+    if (slot < 0) {
+        slot = 0;
+        for (int i = 1; i < PIN_SLOTS; i++)
+            if (s_pins[i].pin.start > s_pins[slot].pin.start) slot = i;
+    }
+    s_pins[slot].used = true;
+    s_pins[slot].id = id;
+    strlcpy(s_pins[slot].pin.hhmm, hhmm, sizeof(s_pins[slot].pin.hhmm));
+    strlcpy(s_pins[slot].pin.title, title, sizeof(s_pins[slot].pin.title));
+    s_pins[slot].pin.start = start;
+    xSemaphoreGive(s_mx);
+}
+
+bool calfeed_pinned(cal_pin_t *out)
+{
+    if (!s_mx || !out) return false;
+    const int64_t now = time(NULL);
+    int best = -1;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    for (int i = 0; i < PIN_SLOTS; i++) {
+        if (!s_pins[i].used) continue;
+        if (now > s_pins[i].pin.start + CAL_PIN_AFTER_S) { s_pins[i].used = false; continue; }
+        if (best < 0 || s_pins[i].pin.start < s_pins[best].pin.start) best = i;
+    }
+    if (best >= 0) *out = s_pins[best].pin;
+    xSemaphoreGive(s_mx);
+    return best >= 0;
+}
+
 static void check_notifications(const cal_cfg_t *cfg)
 {
     struct tm lt;
@@ -540,7 +594,8 @@ static void check_notifications(const cal_cfg_t *cfg)
         char hhmm[8] = "--:--";
         if (gmtime_r(&local, &et)) snprintf(hhmm, sizeof(hhmm), "%02d:%02d", et.tm_hour, et.tm_min);
         calfeed_fold_ascii(due[k].title);   // due[] is a private copy; the device fonts are ASCII only
-        ESP_LOGI(TAG, "reminder %u sent for event %08x", (unsigned)due_stage[k], (unsigned)due[k].id);
+        pin_record(due[k].id, hhmm, due[k].title, due[k].start, now);
+        ESP_LOGI(TAG, "reminder %u sent for event %08x, pinned for the radar clock", (unsigned)due_stage[k], (unsigned)due[k].id);
         notify_push(hhmm, due[k].title, cfg->wake_screen);
     }
 }

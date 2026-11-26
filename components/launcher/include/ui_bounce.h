@@ -13,9 +13,9 @@
 #define UI_BOUNCE_R_SAFE 225
 #define UI_BOUNCE_MAX_DT_MS 200  // clamp after a stall so the box does not jump
 #define UI_BOUNCE_START_SPREAD 41
-#define UI_BOUNCE_PCT_MIN 25     // speed setting [% of the 20..30 px/s base]; at the 250 % maximum a 33 ms step moves at most 2.5 px
-#define UI_BOUNCE_PCT_MAX 250
-#define UI_BOUNCE_PCT_DEFAULT 100
+#define UI_BOUNCE_PCT_MIN 10     // speed setting [% of the 20..30 px/s base]; 100 % was judged too fast on the device, 60 % is the default and 20 % still pleasant
+#define UI_BOUNCE_PCT_MAX 150
+#define UI_BOUNCE_PCT_DEFAULT 60
 
 typedef struct {
     int x, y;        // [1/16 px] offset of the box center from the screen center

@@ -274,8 +274,12 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <div><label>Screensaver</label><select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
     <label>Position (both modes)</label>
     <select id="ui_radar_clock_pos"><option value="0">Top</option><option value="1">Center (above own position)</option><option value="2">Bottom</option><option value="3">Bouncing (DVD style)</option></select>
+    <label class="chk"><input type="checkbox" id="ui_aircraft_over_clock"> Aircraft fly over the clock</label>
+    <p class="mut">Draws the time under the aircraft, trails and labels instead of on top of them. Large size is drawn as medium in this mode.</p>
+    <label class="chk"><input type="checkbox" id="ui_cal_chip" checked> Show the next meeting under the clock</label>
+    <p class="mut">After a calendar reminder a small line with the meeting stays under the clock until 5 minutes after it starts. Needs the calendar notifications (Network tab) and a clock size other than Off.</p>
     <label>Bounce speed: <b id="ui_bounce_speed_v"></b> %</label>
-    <input id="ui_bounce_speed" type="range" min="25" max="250" step="5">
+    <input id="ui_bounce_speed" type="range" min="10" max="150" step="5">
     <p class="mut">A size other than Off shows the time on the radar; Bouncing also needs a size other than Off. Bounce speed applies to every bouncing clock, including the one in the Clock app. The Clock screensaver uses the Screensaver size.</p>
   </details>
 
@@ -482,6 +486,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label class="chk"><input type="checkbox" id="cal_quiet_on"> Quiet hours (no notifications)</label>
   <div class="row" id="cal_quiet_row" style="display:none"><div><label>From (hour)</label><select id="cal_quiet_from"></select></div>
   <div><label>To (hour)</label><select id="cal_quiet_to"></select></div></div>
+  <p class="mut">The meeting chip under the clock is set under Radar &gt; Map &amp; look &gt; Clock on the radar.</p>
   <div class="row"><button class="s" id="cal_save">Save</button><button class="s" id="cal_sync">Sync now</button><button class="s" id="cal_conn">Test connection</button><button class="s" id="cal_test">Send test notification</button></div>
   <div id="cal_result" class="mut" style="margin-top:8px"></div>
   <div class="mut" style="margin-top:6px">Upcoming events (next 48 hours)</div>
@@ -638,7 +643,7 @@ function itemsFill(box,mask){if(typeof mask!=='number')return;
   if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
   box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
 function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
-const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap']};
+const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap','aircraft_over_clock','cal_chip'],opt:['aircraft_over_clock','cal_chip']};
 fillHours(['ui_night_start_h','ui_night_end_h','ui_pclean_h']);
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
 UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);
@@ -651,7 +656,7 @@ $('sv_go').onclick=()=>goTo('radar','Screensaver radar');$('sv_clk').onclick=()=
 let uiLoaded=false;  // the UI form was filled from the board: saving an unloaded form would send blank values
 async function loadUi(){try{const u=await api('/api/ui');
   if(!$('ui_tz').options.length)u.tz_names.forEach((n,i)=>{const o=document.createElement('option');o.value=i;o.textContent=n;$('ui_tz').appendChild(o)});
-  UIF.sel.concat(UIF.rng).forEach(k=>{if(u[k]!=null)$('ui_'+k).value=u[k]});UIF.chk.forEach(k=>{$('ui_'+k).checked=!!u[k]});
+  UIF.sel.concat(UIF.rng).forEach(k=>{if(u[k]!=null)$('ui_'+k).value=u[k]});UIF.chk.forEach(k=>{if(u[k]!=null||!UIF.opt.includes(k))$('ui_'+k).checked=!!u[k]});
   itemsFill($('ui_saver_items'),u.saver_items);uiUpd();saverDeps();lookDeps();uiLoaded=true;
   const s=await api('/api/status');$('clocknow').textContent=s.time?'Board time now: '+s.time:'The board has no time yet (it is set over the internet after Wi-Fi connects).'}catch(e){unreach()}}
 async function saveUi(){if(!uiLoaded)throw new Error('The settings are not loaded yet: reload the page');

@@ -31,7 +31,19 @@ typedef struct {
     int64_t last_sync;      // unix seconds, 0 = never
     char last_error[48];
     uint16_t skipped_rules; // recurring events left out by the last sync because their RRULE is not supported
+    uint8_t pins;           // announced meetings currently kept for the radar clock chip
 } calfeed_status_t;
+
+#define CAL_PIN_TITLE_MAX 48
+#define CAL_PIN_AFTER_S 300     // the chip stays this long after the meeting start
+typedef struct {
+    char hhmm[8];                    // local start time as shown in the toast
+    char title[CAL_PIN_TITLE_MAX];   // ASCII-folded
+    int64_t start;                   // unix seconds
+} cal_pin_t;
+/** Thread-safe, cheap. The announced meeting with the earliest start that is still inside [announce, start + CAL_PIN_AFTER_S];
+ *  false when none. */
+bool calfeed_pinned(cal_pin_t *out);
 
 /** Loads the config from NVS key "calcfg" and starts the sync task (PSRAM stack). Call after Wi-Fi and timesync. */
 esp_err_t calfeed_start(void);
