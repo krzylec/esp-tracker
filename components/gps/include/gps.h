@@ -27,6 +27,9 @@ typedef struct {
     uint32_t baud;
     int rx_pin, tx_pin;
     uint32_t frames_ok, frames_bad;
+    uint32_t pos_rejected;    // sentences with a position out of range (or minutes >= 60) that were ignored
+    uint32_t i2c_bad_len;     // I2C length replies above the sanity limit that were ignored
+    uint32_t i2c_reprobes;    // times the I2C module was looked for again while the link was UART
 } gps_status_t;
 
 /** Starts the GPS task: I2C LC76G or UART autodetect, NMEA parser. Works without a module too. */

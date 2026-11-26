@@ -1,6 +1,7 @@
 """Builds components/vectormap/data/world.bin (format VMP2): vector map layers + cities + airports.
 Sources (public domain): Natural Earth 10m (coastline, country borders, admin-1 borders, rivers, lakes, urban areas,
-major roads), OurAirports. Usage: python build_mapdata.py [scratch_dir]
+major roads), OurAirports. Usage: python build_mapdata.py [cache_dir]
+(default cache: esp-tracker/mapdata under %LOCALAPPDATA%, $XDG_CACHE_HOME or ~/.cache)
 
 VMP2 layout (little endian):
   header   u32 magic 0x32504D56 ('VMP2'), u32 nrec[8] (records per kind), u32 ncity, u32 napt          (44 bytes)
@@ -12,7 +13,7 @@ VMP2 layout (little endian):
   cities   n x {int16 lon, int16 lat (centi-deg), u8 rank, u8 namelen, name}
   airports n x {int32 lon_e5, int32 lat_e5, u8 kind, char icao[4]}
 """
-import csv, io, json, math, os, pickle, struct, sys, urllib.request
+import csv, io, json, math, os, struct, sys, urllib.request
 
 NE = ["https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/",
       "https://naturalearth.s3.amazonaws.com/geojson/"]
@@ -34,20 +35,72 @@ URBAN_KEEP = 3500        # largest built-up areas kept (smaller ones are invisib
 URBAN_MAX_SPAN = 1.2     # degrees: a ring wider or taller than this is a blob, not a city
 
 
-def fetch(name, urls, scratch):
-    path = os.path.join(scratch, name)
-    if os.path.exists(path) and os.path.getsize(path) > 0:
-        return open(path, "rb").read()
+MAX_DOWNLOAD = 400 * 1024 * 1024   # the largest Natural Earth file is ~100 MB; anything bigger is not what we asked for
+CSV_HEADERS = {"airports.csv": "ident", "runways.csv": "airport_ident"}
+
+
+def write_atomic(path, data):
+    """A crash or Ctrl+C mid-write must never leave a half file that later looks like a valid cache."""
+    tmp = path + ".part"
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def download(name, urls, check):
+    """First URL that yields a body (capped in size) accepted by check(data) -> error text or None."""
     last = None
     for u in urls:
         try:
             req = urllib.request.Request(u + name if u.endswith("/") else u, headers={"User-Agent": "esp-tracker-mapbuild"})
-            data = urllib.request.urlopen(req, timeout=300).read()
-            open(path, "wb").write(data)
+            with urllib.request.urlopen(req, timeout=300) as r:
+                data = r.read(MAX_DOWNLOAD + 1)
+            if len(data) > MAX_DOWNLOAD:
+                raise ValueError("larger than %d MB" % (MAX_DOWNLOAD >> 20))
+            err = check(data)
+            if err: raise ValueError(err)
             return data
         except Exception as e:
             last = e
     raise SystemExit("download failed for %s: %s" % (name, last))
+
+
+def check_geojson(data):
+    try:
+        geo = json.loads(data)
+    except ValueError as e:
+        return "not valid JSON (%s)" % e
+    if not isinstance(geo, dict) or not isinstance(geo.get("features"), list) or not geo["features"]:
+        return "not a non-empty GeoJSON FeatureCollection"
+    return None
+
+
+def check_csv(name):
+    def check(data):
+        head = data[:512].decode("utf-8", "replace")
+        return None if CSV_HEADERS[name] in head.split("\n", 1)[0] else "unexpected CSV header"
+    return check
+
+
+def fetch(name, urls, scratch):
+    """Cached download; an incomplete or invalid cached file counts as a miss."""
+    path = os.path.join(scratch, name)
+    check = check_geojson if name.endswith(".geojson") else check_csv(name)
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            data = f.read()
+        if len(data) > 0 and check(data) is None:
+            return data
+        print("cache miss (invalid file): %s" % name)
+    data = download(name, urls, check)
+    write_atomic(path, data)
+    return data
+
+
+def default_cache_dir():
+    """Per-user cache (not the shared %TEMP%, where another local user could plant files)."""
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(base, "esp-tracker", "mapdata")
 
 
 def dp(pts, tol):
@@ -182,11 +235,26 @@ def chain(segs):
     return out
 
 
+LAYER_CACHE_VERSION = 6   # bump when the layer extraction below changes
+
+
+def read_layer_cache(path):
+    """Layers from the JSON cache, None for a missing, corrupt or outdated file (the caller rebuilds)."""
+    try:
+        with open(path, "rb") as f:
+            doc = json.loads(f.read())
+        if doc["version"] != LAYER_CACHE_VERSION: return None
+        return {k: [[tuple(p) for p in seg] for seg in doc["layers"][k]] for k in KINDS}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def load_layers(scratch):
-    """Parses the Natural Earth files once (cached as a pickle: parsing 100 MB of GeoJSON is slow)."""
-    cache = os.path.join(scratch, "layers_v5.pkl")
-    if os.path.exists(cache):
-        return pickle.load(open(cache, "rb"))
+    """Parses the Natural Earth files once (cached as JSON: parsing 100 MB of GeoJSON is slow)."""
+    cache = os.path.join(scratch, "layers_v%d.json" % LAYER_CACHE_VERSION)
+    L = read_layer_cache(cache)
+    if L is not None:
+        return L
     def js(name):
         return json.loads(fetch(name + ".geojson", NE, scratch))
     L = {}
@@ -201,7 +269,7 @@ def load_layers(scratch):
     L["road"] = chain(lines_from(js("ne_10m_roads"), lambda p: p.get("featurecla") == "Road" and p.get("scalerank", 99) <= 4))
     L["lake"] = rings_from(js("ne_10m_lakes"), lambda p: p.get("scalerank", 99) <= 8, 0.0004)
     L["urban"] = urban_rings(js("ne_10m_urban_areas"))
-    pickle.dump(L, open(cache, "wb"))
+    write_atomic(cache, json.dumps({"version": LAYER_CACHE_VERSION, "layers": L}, separators=(",", ":")).encode())
     return L
 
 
@@ -334,7 +402,7 @@ def verify(data):
 
 
 if __name__ == "__main__":
-    scratch = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.environ.get("TEMP", "."), "mapdata")
+    scratch = sys.argv[1] if len(sys.argv) > 1 else default_cache_dir()
     os.makedirs(scratch, exist_ok=True)
     L = load_layers(scratch)
     cities, airports = cities_and_airports(scratch)
@@ -347,5 +415,6 @@ if __name__ == "__main__":
         if len(data) <= BUDGET: break
         scale *= 1.25  # coarser simplification until the budget fits
     os.makedirs(os.path.dirname(OUT), exist_ok=True)
-    open(OUT, "wb").write(data)
-    verify(open(OUT, "rb").read())
+    write_atomic(OUT, data)
+    with open(OUT, "rb") as f:
+        verify(f.read())

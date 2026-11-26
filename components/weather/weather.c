@@ -61,8 +61,42 @@ static uint32_t s_clock;
 static volatile bool s_enabled, s_ready;
 static int64_t s_list_ms = -REFRESH_MS * 2, s_fail_until_ms, s_disabled_ms;
 static bool s_have_tiles;
+static volatile bool s_started;  // the task runs; s_mx and s_q, once created, are kept (other threads may hold them)
 
 static int64_t now_ms(void) { return esp_timer_get_time() / 1000; }
+
+// Tiles that cannot be had (HTTP 404, or a PNG that does not decode) are not asked for again for a while: without this the radar
+// repaint would request the same bad tile every cycle. s_mx held.
+#define NEG_N 24
+#define NEG_TTL_MS (2 * 60 * 1000)
+typedef struct { req_t r; int64_t until_ms; } neg_t;
+static neg_t s_neg[NEG_N];
+static int s_neg_next;
+static weather_diag_t s_diag;  // guarded by s_mx
+
+static bool neg_cached(const req_t *r)
+{
+    const int64_t now = now_ms();
+    for (int i = 0; i < NEG_N; i++)
+        if (s_neg[i].until_ms > now && s_neg[i].r.t == r->t && s_neg[i].r.z == r->z && s_neg[i].r.x == r->x && s_neg[i].r.y == r->y)
+            return true;
+    return false;
+}
+
+static void neg_add(const req_t *r)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_neg[s_neg_next] = (neg_t){*r, now_ms() + NEG_TTL_MS};
+    s_neg_next = (s_neg_next + 1) % NEG_N;
+    xSemaphoreGive(s_mx);
+}
+
+static void diag_count(uint32_t *counter)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    (*counter)++;
+    xSemaphoreGive(s_mx);
+}
 
 // ---------- RAM cache (s_mx held) ----------
 static const uint8_t *cache_find(uint32_t t, int z, int x, int y)
@@ -82,14 +116,19 @@ static bool is_pending(const req_t *r)
     return false;
 }
 
-static const uint8_t *tile_get(uint32_t t, int z, int x, int y)
+// NULL when the tile is not in the cache; *hopeless is set when it will not come (negative cache), so the picture is as complete as it gets
+static const uint8_t *tile_get(uint32_t t, int z, int x, int y, bool *hopeless)
 {
     const uint8_t *p = cache_find(t, z, x, y);
     if (p || !s_ready || !s_enabled) return p;
     req_t r = {t, z, x, y};
+    if (neg_cached(&r)) { *hopeless = true; return NULL; }
     if (!is_pending(&r) && s_npending < MAX_PENDING) {
         s_pending[s_npending++] = r;
-        xQueueSend(s_q, &r, 0);
+        if (xQueueSend(s_q, &r, 0) != pdTRUE) {  // never queued: it must not stay "pending" and block later requests
+            s_npending--;
+            s_diag.queue_full++;
+        }
     }
     return NULL;
 }
@@ -214,8 +253,10 @@ static esp_err_t http_event(esp_http_client_event_t *e)
 static esp_http_client_handle_t s_client;  // tile connection, kept alive between tiles
 static body_t s_body;
 
-static size_t http_get(esp_http_client_handle_t *client, const char *url, uint8_t *buf, size_t cap, bool keep)
+// Returns the body length, 0 on failure. *status: HTTP status of the reply, 0 when there was none (network error, no memory).
+static size_t http_get(esp_http_client_handle_t *client, const char *url, uint8_t *buf, size_t cap, bool keep, int *status)
 {
+    *status = 0;
     s_body = (body_t){buf, 0, cap, false};
     if (!*client) {
         esp_http_client_config_t cfg = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach,
@@ -228,6 +269,7 @@ static size_t http_get(esp_http_client_handle_t *client, const char *url, uint8_
     }
     esp_err_t err = esp_http_client_perform(*client);
     int code = esp_http_client_get_status_code(*client);
+    *status = err == ESP_OK ? code : 0;
     size_t n = s_body.len;
     bool bad = err != ESP_OK || code != 200 || s_body.overflow;
     if (bad) ESP_LOGW(TAG, "GET failed: %s HTTP %d", esp_err_to_name(err), code);
@@ -241,7 +283,8 @@ static size_t http_get(esp_http_client_handle_t *client, const char *url, uint8_
 static bool refresh_list(uint8_t *buf)
 {
     esp_http_client_handle_t c = NULL;
-    size_t n = http_get(&c, API_URL, buf, MAX_PNG - 1, false);
+    int status;
+    size_t n = http_get(&c, API_URL, buf, MAX_PNG - 1, false, &status);
     if (!n) return false;
     buf[n] = 0;
     cJSON *j = cJSON_Parse((const char *)buf);
@@ -254,6 +297,7 @@ static bool refresh_list(uint8_t *buf)
         cJSON *it = cJSON_GetArrayItem(past, i);
         cJSON *t = cJSON_GetObjectItem(it, "time"), *p = cJSON_GetObjectItem(it, "path");
         if (!cJSON_IsNumber(t) || !cJSON_IsString(p) || strlen(p->valuestring) >= sizeof(fr[0].path)) continue;
+        if (!(t->valuedouble > 0 && t->valuedouble < 4e9) || p->valuestring[0] != '/') continue;  // untrusted: a time, a path for the URL
         fr[k].t = (uint32_t)t->valuedouble;
         strlcpy(fr[k].path, p->valuestring, sizeof(fr[k].path));
         k++;
@@ -271,6 +315,8 @@ static bool refresh_list(uint8_t *buf)
     return k > 0;
 }
 
+// false = a network / server problem (the caller backs off); true = the tile is handled: *out holds it, or NULL when there is none
+// (the frame is gone, HTTP 404, or the PNG does not decode: the last two are remembered in the negative cache)
 static bool fetch_tile(const req_t *r, uint8_t *netbuf, uint8_t **out)
 {
     char url[160];
@@ -281,11 +327,24 @@ static bool fetch_tile(const req_t *r, uint8_t *netbuf, uint8_t **out)
     if (!path) { xSemaphoreGive(s_mx); return true; }  // the frame is gone (list refreshed): nothing to do
     snprintf(url, sizeof(url), "%s%s/256/%d/%d/%d/2/0_0.png", s_host, path, r->z, r->x, r->y);
     xSemaphoreGive(s_mx);
-    size_t n = http_get(&s_client, url, netbuf, MAX_PNG, true);
-    if (!n) return false;
+    int status;
+    size_t n = http_get(&s_client, url, netbuf, MAX_PNG, true, &status);
+    if (!n) {
+        if (status == 404) {  // this tile does not exist; the server itself is fine
+            diag_count(&s_diag.tiles_404);
+            neg_add(r);
+            return true;
+        }
+        diag_count(&s_diag.net_errors);
+        return false;
+    }
     *out = decode_png(netbuf, n);
-    if (!*out) ESP_LOGW(TAG, "tile %d/%d/%d: decode failed", r->z, r->x, r->y);
-    else {
+    if (!*out) {
+        ESP_LOGW(TAG, "tile %d/%d/%d: decode failed (%u bytes), not asked again for %d s", r->z, r->x, r->y, (unsigned)n, NEG_TTL_MS / 1000);
+        diag_count(&s_diag.decode_fail);
+        neg_add(r);
+    } else {
+        diag_count(&s_diag.tiles_ok);
         int nz = 0, mx = 0;
         for (int i = 0; i < 128 * 128; i++) if ((*out)[i]) { nz++; if ((*out)[i] > mx) mx = (*out)[i]; }
         ESP_LOGD(TAG, "tile %d/%d/%d ok: %u bytes, %d echo px, max %d", r->z, r->x, r->y, (unsigned)n, nz, mx);
@@ -299,7 +358,11 @@ static void wx_task(void *arg)
     uint8_t *netbuf = heap_caps_malloc(MAX_PNG, MALLOC_CAP_SPIRAM);
     s_rgba = heap_caps_malloc(TILE * TILE * 4, MALLOC_CAP_SPIRAM);
     if (!netbuf || !s_rgba) {
-        ESP_LOGE(TAG, "no PSRAM for the download buffers: weather overlay disabled");
+        ESP_LOGE(TAG, "no PSRAM for the download buffers: weather overlay disabled (weather_start may be called again)");
+        heap_caps_free(netbuf);
+        heap_caps_free(s_rgba);
+        s_rgba = NULL;
+        s_started = false;
         vTaskDelete(NULL);
         return;
     }
@@ -335,12 +398,19 @@ static void wx_task(void *arg)
 // ---------- public API ----------
 esp_err_t weather_start(void)
 {
-    if (s_mx) return ESP_OK;
-    s_mx = xSemaphoreCreateMutex();
-    s_q = xQueueCreate(MAX_PENDING + 4, sizeof(req_t));
+    if (s_started) return ESP_OK;
+    // the mutex and the queue stay once created (other threads may already use them); a retry reuses them
+    if (!s_mx) s_mx = xSemaphoreCreateMutex();
+    if (!s_q) s_q = xQueueCreate(MAX_PENDING + 4, sizeof(req_t));
+    if (!s_mx || !s_q) {
+        ESP_LOGE(TAG, "no memory for the %s", s_mx ? "queue" : "mutex");
+        return ESP_ERR_NO_MEM;
+    }
+    s_started = true;
     // No flash writes in this task, so its stack can live in PSRAM (internal RAM is scarce); libpng + TLS need a roomy one.
     if (xTaskCreatePinnedToCoreWithCaps(wx_task, "weather", 16384, NULL, 2, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "task creation failed");
+        s_started = false;
         return ESP_ERR_NO_MEM;
     }
     return ESP_OK;
@@ -379,6 +449,15 @@ uint32_t weather_frame_time(int idx)
 }
 
 uint32_t weather_generation(void) { return s_gen; }
+
+void weather_diag_get(weather_diag_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    if (!s_mx) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    *out = s_diag;
+    xSemaphoreGive(s_mx);
+}
 
 // ---------- rendering ----------
 // Same projection as components/maptiles (Web Mercator tiles under the radar's azimuthal-equidistant scale), kept in step with it.
@@ -545,7 +624,11 @@ void weather_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double 
         const int x0 = cx - radius_px - 1, y0 = cy - radius_px - 1;
         const int NG = (2 * radius_px + 2) / AZ_STEP + 3;
         float *nodes = heap_caps_malloc((size_t)NG * NG * 2 * sizeof(float), MALLOC_CAP_SPIRAM);
-        if (!nodes) return;
+        if (!nodes) {
+            if (complete) *complete = false;  // nothing was drawn: the radar must repaint later, not treat it as done
+            ESP_LOGW(TAG, "no PSRAM for the wide-view grid (%u bytes)", (unsigned)((size_t)NG * NG * 2 * sizeof(float)));
+            return;
+        }
         for (int j = 0; j < NG; j++)
             for (int i = 0; i < NG; i++) {
                 float dX, dY;
@@ -578,8 +661,9 @@ void weather_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double 
                 if (tx != ctx || ty != cty) {
                     ctx = tx;
                     cty = ty;
-                    curt = tile_get(ft, z, tx % ntiles, ty);
-                    if (!curt) missing = true;
+                    bool hopeless = false;
+                    curt = tile_get(ft, z, tx % ntiles, ty, &hopeless);
+                    if (!curt && !hopeless) missing = true;
                 }
                 if (!curt) continue;
                 const uint8_t iv = curt[(((int)Y & (TILE - 1)) >> 1) * GRID + (((int)X & (TILE - 1)) >> 1)];
@@ -616,8 +700,9 @@ void weather_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double 
             if (tx != cur_tx || ty != cur_ty) {
                 cur_tx = tx;
                 cur_ty = ty;
-                cur = tile_get(ft, z, ((tx % ntiles) + ntiles) % ntiles, ty);
-                if (!cur) missing = true;
+                bool hopeless = false;
+                cur = tile_get(ft, z, ((tx % ntiles) + ntiles) % ntiles, ty, &hopeless);
+                if (!cur && !hopeless) missing = true;
             }
             if (!cur) continue;
             const int lx = ((int)(Xp - tx_off * (float)TILE) & (TILE - 1)) >> 1;

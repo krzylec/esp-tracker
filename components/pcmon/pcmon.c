@@ -19,7 +19,7 @@
 #include "freertos/task.h"
 
 static const char *TAG = "pcmon";
-#define LINE_MAX 256
+#define PC_LINE_MAX 256
 #define CONNECTED_MS 3000
 
 static SemaphoreHandle_t s_mx;
@@ -42,9 +42,23 @@ static double jnum(const char *s, const char *key)
     return end == p ? NAN : v;
 }
 
-static int ipct(double v) { return isnan(v) || v < 0 ? -1 : v > 100 ? 100 : (int)(v + 0.5); }
-static int iint(double v) { return isnan(v) || v < 0 ? -1 : v > 999 ? 999 : (int)(v + 0.5); }
-static float fval(double v) { return isnan(v) || v < 0 ? -1.0f : (float)v; }
+#define MAX_VALUE 1e9   // above this a line is corrupt, not a measurement (also keeps the double -> float cast finite)
+
+// "inf", "nan" or a huge number would reach the UI as a bogus reading: report it as unknown and say so once.
+static bool s_warned_bad;
+static bool usable(double v)
+{
+    if (isfinite(v) && v >= 0 && v <= MAX_VALUE) return true;
+    if (!isnan(v) && !s_warned_bad) {   // NAN alone is the normal "field missing" case
+        s_warned_bad = true;
+        ESP_LOGW(TAG, "ignored an out-of-range value in a status line (further ones are not logged)");
+    }
+    return false;
+}
+
+static int ipct(double v) { return !usable(v) ? -1 : v > 100 ? 100 : (int)(v + 0.5); }
+static int iint(double v) { return !usable(v) ? -1 : v > 999 ? 999 : (int)(v + 0.5); }
+static float fval(double v) { return usable(v) ? (float)v : -1.0f; }
 
 static void parse_line(const char *line)
 {
@@ -90,7 +104,7 @@ static void parse_line(const char *line)
 
 static void reader_task(void *arg)
 {
-    char line[LINE_MAX + 1];
+    char line[PC_LINE_MAX + 1];
     size_t len = 0;
     bool overflow = false;
     uint8_t buf[64];
@@ -102,7 +116,7 @@ static void reader_task(void *arg)
                 if (len > 0 && !overflow) { line[len] = 0; parse_line(line); }
                 len = 0;
                 overflow = false;
-            } else if (len < LINE_MAX) {
+            } else if (len < PC_LINE_MAX) {
                 line[len++] = c;
             } else {
                 overflow = true;  // longer than 256 bytes: drop the whole line
@@ -114,7 +128,7 @@ static void reader_task(void *arg)
 esp_err_t pcmon_start(void)
 {
     if (s_started) return ESP_OK;
-    s_mx = xSemaphoreCreateMutex();
+    if (!s_mx) s_mx = xSemaphoreCreateMutex();   // kept after a failed start: a retry must not create (and leak) another
     if (!s_mx) return ESP_ERR_NO_MEM;
     memset(&s_d, 0, sizeof(s_d));
     s_d.cpu = s_d.ram = s_d.gpu = s_d.gpu_temp = s_d.vram = s_d.cpu_temp = s_d.disk = -1;

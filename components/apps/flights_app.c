@@ -1229,8 +1229,12 @@ static void apply_frame_rate(void)
         for (int i = 0; i < s_f.count && !moving; i++) moving = flights_aircraft_moves(&s_f.list[i]);
         if (moving) ms = sp->frame_ms;
     }
-    s_base_ms = s_cur_ms = ms;
-    lv_timer_set_period(s_frame, ms);
+    if (ms == s_base_ms) return;  // unchanged: leave the timer alone, or frame_tick's slow-down would be undone every second
+    s_base_ms = ms;
+    uint32_t adaptive = (uint32_t)(s_render_ema_us * 5 / 2000);  // same bound as frame_tick: at most ~40% of the time spent rendering
+    if (adaptive > 1000) adaptive = 1000;
+    s_cur_ms = ms > adaptive ? ms : adaptive;
+    lv_timer_set_period(s_frame, s_cur_ms);
 }
 
 static lv_obj_t *mk_label(lv_obj_t *p, const lv_font_t *f, uint32_t col);
@@ -1268,12 +1272,15 @@ static void stats_update(void)
         strlcpy(fs, s_f.status, sizeof(fs));
         char age[12] = "--";
         if (s_f.age_ms != UINT32_MAX) snprintf(age, sizeof(age), "%u s", (unsigned)(s_f.age_ms / 1000));
+        char src[40];  // the feed in use; the configured one too when another feed has taken over
+        const char *used = flights_source_name(flights_source_in_use()), *set = flights_source_name(s_cfg.source);
+        if (strcmp(used, set)) snprintf(src, sizeof(src), "%s (set %s)", used, set);
+        else strlcpy(src, used, sizeof(src));
         snprintf(k, sizeof(k), "Aircraft\nLimit\nData radius\nView radius\nSource\nRefresh\nLast update\nFeed\nWeather");
         snprintf(v, sizeof(v), "%d / %d\n%u\n%d nm / %d km\n%d nm / %d km\n%s\n%u s\n%s ago\n%s\nRainViewer %s",
                  s_f.count, s_f.total, (unsigned)s_cfg.max_aircraft, fetch, (int)(fetch * 1.852f + 0.5f), view,
                  (int)(view * 1.852f + 0.5f),
-                 s_cfg.source == SRC_AIRPLANES_LIVE ? "airplanes.live" : s_cfg.source == SRC_CUSTOM ? "custom" : "adsb.lol",
-                 (unsigned)st.refresh_s, age, fs, wx);
+                 src, (unsigned)st.refresh_s, age, fs, wx);
         snprintf(t, sizeof(t), "Radar  1/2");
     } else {
         wifi_status_t w;

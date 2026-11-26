@@ -80,6 +80,10 @@ void power_get(power_status_t *out)
 esp_err_t power_start(void)
 {
     s_mx = xSemaphoreCreateMutex();
+    if (!s_mx) {
+        ESP_LOGE(TAG, "mutex allocation failed: no battery telemetry");
+        return ESP_ERR_NO_MEM;
+    }
     memset(&s_st, 0, sizeof(s_st));
     s_st.percent = -1;
     i2c_master_bus_handle_t bus = bsp_i2c_get_handle();
@@ -88,10 +92,20 @@ esp_err_t power_start(void)
         return ESP_ERR_NOT_FOUND;
     }
     i2c_device_config_t cfg = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = AXP_ADDR, .scl_speed_hz = 400000};
-    if (i2c_master_bus_add_device(bus, &cfg, &s_dev) != ESP_OK) return ESP_FAIL;
-    set_bit(REG_ADC_CTRL, 0);    // battery voltage ADC on
-    set_bit(REG_GAUGE_CTRL, 3);  // fuel gauge on
-    xTaskCreate(power_task, "power", 3072, NULL, 3, NULL);
+    esp_err_t err = i2c_master_bus_add_device(bus, &cfg, &s_dev);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "cannot add the AXP2101 to the I2C bus: %s", esp_err_to_name(err));
+        s_dev = NULL;
+        return err;
+    }
+    if (!set_bit(REG_ADC_CTRL, 0)) ESP_LOGW(TAG, "could not enable the battery ADC");   // battery voltage ADC on
+    if (!set_bit(REG_GAUGE_CTRL, 3)) ESP_LOGW(TAG, "could not enable the fuel gauge");  // fuel gauge on
+    if (xTaskCreate(power_task, "power", 3072, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "task creation failed: no battery telemetry");
+        i2c_master_bus_rm_device(s_dev);
+        s_dev = NULL;
+        return ESP_ERR_NO_MEM;
+    }
     ESP_LOGI(TAG, "AXP2101 monitor started");
     return ESP_OK;
 }

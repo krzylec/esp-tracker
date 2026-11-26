@@ -518,6 +518,9 @@ let cur={},curTab='dash';
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2200)}
 async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(r.status);return r.json()}
 const J={method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'}};
+// Slow board jobs (scan, calendar test, device search): POST starts one, GET is polled until it stops running
+async function runJob(p,maxMs){const t0=Date.now();await api(p,{...J,body:'{}'});
+  for(;;){await new Promise(r=>setTimeout(r,800));const r=await api(p);if(r.state!=='running')return r;if(Date.now()-t0>maxMs)throw new Error('timeout')}}
 // text from the network (SSID, callsigns, status) must never be interpreted as HTML
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // accordion: one top-level section open per tab; sub-navigation chips split a tab into groups. Last choices are remembered per tab (optional: no storage, no problem).
@@ -608,8 +611,8 @@ async function loadStatus(){
   try{const s=await api('/api/status');const w=s.wifi;
     const tr=rows=>rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join(''),um=Math.floor(s.uptime_s/60);
     $('stn').innerHTML=tr([['Wi-Fi',w.connected?`<span class=ok>connected</span> (${esc(w.ssid)}, ${w.rssi} dBm)`:'<span class=bad>not connected</span>'],
-      ['IP address',w.ip||'—'],['Setup access point',w.ap?'on':'off']]);
-    $('st').innerHTML=tr([['Battery',batt(s.power)],['Firmware',s.fw],['Uptime',um+' min'],
+      ['IP address',esc(w.ip)||'—'],['Setup access point',w.ap?'on':'off']]);
+    $('st').innerHTML=tr([['Battery',batt(s.power)],['Firmware',esc(s.fw)],['Uptime',um+' min'],
       ['Free memory',Math.round(s.heap_free/1024)+' KB'],['Free PSRAM',(s.psram_free/1048576).toFixed(1)+' MB']]);
     $('dt_wf').textContent=w.connected?w.ssid:'—';$('dt_wf2').textContent=w.connected?(w.ip||'')+' · '+w.rssi+' dBm':'not connected';
     $('dt_up').textContent=um>=60?Math.floor(um/60)+' h '+um%60+' m':um+' min';$('dt_fw').textContent='fw '+s.fw;
@@ -620,7 +623,7 @@ async function loadStatus(){
 
 async function loadFw(){
   try{const s=await api('/api/status');
-    $('fwt').innerHTML=[['Firmware version',s.fw],['Running slot',s.partition],['Panel password',s.panel_password?'<span class=ok>set</span>':'<span class=mut>not set (optional)</span>']]
+    $('fwt').innerHTML=[['Firmware version',esc(s.fw)],['Running slot',esc(s.partition)],['Panel password',s.panel_password?'<span class=ok>set</span>':'<span class=mut>not set (optional)</span>']]
       .map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
   }catch(e){$('fwt').innerHTML='<tr><td>Cannot reach the board</td></tr>'}}
 $('pwsave').onclick=async()=>{
@@ -675,7 +678,7 @@ async function loadFcfg(){
     if(c.radar_item_names)RADAR_ITEMS=c.radar_item_names;
     itemsFill($('fc_radar_items'),c.radar_items);
     [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
-      if(c.layers)$(id).innerHTML=c.layers.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${n}</label>`).join('');
+      if(c.layers)$(id).innerHTML=c.layers.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
       document.querySelectorAll('#'+id+' input').forEach(x=>x.checked=!!((c[k]>>x.dataset.bit)&1))});
     FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{$('fc_'+k).value=c[k]});
     FCF.chk.forEach(k=>{$('fc_'+k).checked=!!c[k]});
@@ -735,11 +738,11 @@ async function calEvents(){
   catch(e){$('cal_events').textContent='Cannot read the event list'}}
 $('cal_conn').onclick=async()=>{const b=$('cal_conn'),m=$('cal_result');
   try{if(!await calSave())return;b.disabled=true;b.textContent='Testing…';m.className='mut';m.textContent='Downloading the calendar…';
-    const r=await api('/api/cal/test',{...J,body:'{}'});calShow(r);const s=r.status||{};
+    const r=await runJob('/api/cal/test',40000);calShow(r);const s=r.status||{};
     if(r.result==='ok'){m.className='ok';m.textContent='OK: '+(s.events||0)+' upcoming events'}
     else{m.className='bad';m.textContent=s.last_error||'Test failed'}
     calEvents()}
-  catch(e){m.className='bad';m.textContent=e.message==='409'?'A test is already running':'Test failed: board not reachable'}
+  catch(e){m.className='bad';m.textContent='Test failed: board not reachable'}
   finally{b.disabled=false;b.textContent='Test connection'}};
 async function calSave(){
   const lead=+$('cal_lead').value,ref=+$('cal_refresh').value;
@@ -772,7 +775,7 @@ function haRender(){const q=haQ.trim().toLowerCase();
   $('ha_lights').querySelectorAll('input[data-n]').forEach(n=>n.oninput=()=>{const l=haList[+n.dataset.n];const e=haSel.get(l.id);if(e)e.name=n.value.trim()})}
 $('ha_q').oninput=()=>{haQ=$('ha_q').value;haRender()};
 $('ha_find').onclick=async()=>{$('ha_lights').textContent='Searching…';
-  try{const r=await api('/api/ha/lights');if(!r.ok){$('ha_lights').innerHTML='<span class="bad">'+esc(r.error||'Could not list devices')+'</span>';return}
+  try{const r=await runJob('/api/ha/lights',20000);if(!r.ok){$('ha_lights').innerHTML='<span class="bad">'+esc(r.error||'Could not list devices')+'</span>';return}
     haList=(r.lights||[]).slice().sort((a,b)=>{const da=haDomOf(a.id),db=haDomOf(b.id);const ia=HA_DOMS.indexOf(da),ib=HA_DOMS.indexOf(db);
       return (ia<0?99:ia)-(ib<0?99:ib)||String(a.name||a.id).localeCompare(String(b.name||b.id))});
     haSel=new Map();(haFav||[]).forEach(f=>{if(haList.some(l=>l.id===f.id))haSel.set(f.id,{name:f.name})});
@@ -804,11 +807,11 @@ async function loadGps(){
       ['Satellites / HDOP',g.frames?`${g.sats} / ${g.hdop.toFixed(1)}`:'—'],
       ['GPS position',g.fix?`${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}`:'—'],
       ['Altitude / speed',g.fix?`${Math.round(g.alt)} m / ${g.speed_kn.toFixed(1)} kt`:'—'],
-      ['UTC time',g.frames?g.utc:'—'],
+      ['UTC time',g.frames?esc(g.utc):'—'],
       ['Last sentence age',g.age_ms<0?'—':(g.age_ms/1000).toFixed(1)+' s'],
       ['Sentences ok / bad',`${g.frames_ok} / ${g.frames_bad}`],
-      ['Link',g.link||'—'],
-      ['Location in use',`${g.location.lat.toFixed(4)}, ${g.location.lon.toFixed(4)} (${g.location.source})`]];
+      ['Link',esc(g.link)||'—'],
+      ['Location in use',`${g.location.lat.toFixed(4)}, ${g.location.lon.toFixed(4)} (${esc(g.location.source)})`]];
     $('gpst').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
     $('gpssim').checked=g.sim;
     $('nmea').textContent=g.nmea.length?g.nmea.join('\n'):'(none)';
@@ -854,10 +857,10 @@ let undoSnap=null,undoDirty=false;
 function undoUi(){const on=!!DEF_AREA[curTab];$('undobar').style.display=on?'flex':'none';$('undo').disabled=!undoSnap||!undoDirty}
 (async()=>{try{undoSnap=await api('/api/backup');undoUi()}catch(e){}})();
 $('undo').onclick=async()=>{if(!confirm('Undo every change made since this page was opened?'))return;
-  try{await api('/api/restore',{...J,body:JSON.stringify(undoSnap)});undoDirty=false;liveMark('↺ UNDONE');show(curTab)}catch(e){liveMark('ERROR: NOT UNDONE',1)}};
+  try{const ur=await api('/api/restore',{...J,body:JSON.stringify(undoSnap)});if(!ur.ok)throw new Error('not applied');undoDirty=false;liveMark('↺ UNDONE');show(curTab)}catch(e){liveMark('ERROR: NOT UNDONE',1)}};
 $('defs').onclick=async()=>{const a=DEF_AREA[curTab];
   if(!a||!confirm('Restore the default '+a+' settings? Location, Wi-Fi, passwords, time zone, rotation, screen fit, alarms and Home Assistant stay. Undo changes can bring them back.'))return;
-  try{await api('/api/defaults',{...J,body:JSON.stringify({parts:[a]})});undoDirty=true;liveMark('DEFAULTS');show(curTab)}catch(e){liveMark('ERROR: NOT RESET',1)}};
+  try{const dr=await api('/api/defaults',{...J,body:JSON.stringify({parts:[a]})});if(!dr.ok)throw new Error('not applied');undoDirty=true;liveMark('DEFAULTS');show(curTab)}catch(e){liveMark('ERROR: NOT RESET',1)}};
 // Auto-rotation calibration: pose A = upright, pose B = turned 90 degrees clockwise (right edge down)
 function rotUi(){$('rotcal').style.display=$('rot').value==='4'?'block':'none'}
 $('rot').onchange=async()=>{rotUi();try{await api('/api/settings',{...J,body:JSON.stringify({rotation:+$('rot').value})})}catch(e){}loadRot()};
@@ -893,7 +896,7 @@ async function loadSaved(){
       box.appendChild(d)})
   }catch(e){$('saved').textContent='Cannot reach the board'}}
 $('scan').onclick=async()=>{$('nets').innerHTML='<p class=mut>Scanning…</p>';
-  try{const l=(await api('/api/wifi/scan')).sort((a,b)=>b.rssi-a.rssi);
+  try{const l=((await runJob('/api/wifi/scan',30000)).networks||[]).sort((a,b)=>b.rssi-a.rssi);
     $('nets').innerHTML=l.length?'':'<p class=mut>No networks found</p>';
     l.forEach(n=>{const d=document.createElement('div');d.className='net';
       d.innerHTML=`<span></span><span class=mut>${n.saved?'saved · ':''}${n.open?'open':'🔒'} ${n.rssi} dBm</span>`;d.firstChild.textContent=n.ssid;
@@ -1100,10 +1103,11 @@ async function loadDiag(){try{const d=await api('/api/diag');
   catch(e){$('diagt').innerHTML='<tr><td>Cannot reach the board</td></tr>'}}
 $('bkdl').onclick=async()=>{try{const r=await fetch('/api/backup');if(!r.ok)throw 0;const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='esp-tracker-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);toast('Backup downloaded')}catch(e){toast('Backup failed')}};
 $('bkgo').onclick=async()=>{const f=$('bkfile').files[0];if(!f)return toast('Choose a backup file first');
-  if(f.size>12000)return toast('That file is too large for a backup');
+  if(f.size>16000)return toast('That file is too large for a backup');
   if(!confirm('Restore settings from "'+f.name+'"? Current radar, display, alarm, menu and Home Assistant device settings will be replaced.'))return;
   try{const r=await api('/api/restore',{...J,body:await f.text()});
-    $('bkmsg').innerHTML=r.ok?'<b class=ok>Restored:</b> '+r.applied.map(esc).join(', ')+'.':'<b class=bad>Nothing was restored.</b>';
+    const ap=r.applied||[],fl=r.failed||[];
+    $('bkmsg').innerHTML=(ap.length?'<b class=ok>Restored:</b> '+ap.map(esc).join(', ')+'.':'<b class=bad>Nothing was restored.</b>')+(fl.length?' <b class=bad>Not applied:</b> '+fl.map(x=>esc(x.part)+' ('+esc(x.err)+')').join(', ')+'.':'');
     try{fill(await api('/api/settings'))}catch(e){}}
   catch(e){$('bkmsg').innerHTML='<b class=bad>Restore failed</b> (is this an ESP Tracker backup file?).'}};
 
@@ -1276,7 +1280,7 @@ window.loadBg=async function(){
   try{const [g,u]=await Promise.all([api('/api/bg'),api('/api/ui')]);LIM=g.limits;loaded=true;
     $('bg_quota').textContent=`Pictures use ${kb(g.quota.used)} of ${kb(g.quota.total)} (${kb(g.quota.free)} can still be added; the map cache shares the same flash).`;
     g.slots.forEach(s=>{const i=s.slot;
-      $('bg_st'+i).innerHTML=s.present?`On the board: <b class="${s.ok?'ok':'bad'}">${s.kind.toUpperCase()} ${s.w} x ${s.h}${s.frames>1?', '+s.frames+' frames':''}, ${kb(s.bytes)}</b>${s.ok?'':' &mdash; '+esc(s.err)}`:'No picture on the board.';
+      $('bg_st'+i).innerHTML=s.present?`On the board: <b class="${s.ok?'ok':'bad'}">${esc(s.kind.toUpperCase())} ${s.w} x ${s.h}${s.frames>1?', '+s.frames+' frames':''}, ${kb(s.bytes)}</b>${s.ok?'':' &mdash; '+esc(s.err)}`:'No picture on the board.';
       $('ui_bg_on'+i).checked=!!((u.bg_on>>i)&1);$('ui_bg_dim'+i).value=u['bg_dim'+i]});lbl()}
   catch(e){}};
 lbl();if(curTab==='disp')loadBg();

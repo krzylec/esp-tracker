@@ -50,30 +50,44 @@ try {
 } catch { }
 $hostName = $env:COMPUTERNAME.Substring(0, [Math]::Min(20, $env:COMPUTERNAME.Length))
 $hasNvidia = [bool](Get-Command nvidia-smi -ErrorAction SilentlyContinue)
-$diskPct = 0
+$script:diskPct = 0
+$script:gpuCache = $null
+$script:tempCache = $null
 
 function Get-GpuStats {
+    # per-field parsing: one "[N/A]" must not drop the other values; with several GPUs the busiest one is reported
     if (-not $hasNvidia) { return $null }
     try {
-        $o = & nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>$null
-        $p = ($o | Select-Object -First 1).Split(',') | ForEach-Object { [double]($_.Trim()) }
-        return @{ gpu = [int]$p[0]; gtemp = [int]$p[1]; vram = [int][Math]::Round(100 * $p[2] / $p[3]) }
+        $best = $null
+        foreach ($row in (& nvidia-smi --query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total --format=csv,noheader,nounits 2>$null)) {
+            $f = @($row.Split(',') | ForEach-Object { $v = 0.0; if ([double]::TryParse($_.Trim(), [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v)) { $v } else { $null } })
+            if ($f.Count -ne 4) { continue }
+            $g = @{ gpu = $null; gtemp = $null; vram = $null }
+            if ($null -ne $f[0]) { $g.gpu = [int]$f[0] }
+            if ($null -ne $f[1]) { $g.gtemp = [int]$f[1] }
+            if ($null -ne $f[2] -and $f[3]) { $g.vram = [int][Math]::Round(100 * $f[2] / $f[3]) }
+            if (-not $best -or [int]$g.gpu -gt [int]$best.gpu) { $best = $g }
+        }
+        return $best
     } catch { return $null }
 }
 
-function Get-CpuTemp {
-    try {
-        $j = Invoke-RestMethod -Uri $LhmUrl -TimeoutSec 1
-        $stack = New-Object System.Collections.Stack; $stack.Push($j)
-        while ($stack.Count) {
-            $n = $stack.Pop()
-            if ($n.Type -eq 'Temperature' -or $n.Text -match 'CPU Package|Core \(Tctl') {
-                if ($n.Value -match '([\d\.,]+)') { return [int][double]($Matches[1] -replace ',', '.') }
-            }
-            if ($n.Children) { foreach ($c in $n.Children) { $stack.Push($c) } }
-        }
-    } catch { }
+function Find-CpuTemp($node, $path) {
+    # only sensors under CPU-named nodes count (a GPU "Temperature" must not be shown as the CPU one); depth-first, first match wins
+    $p = "$path/$($node.Text)".ToLower()
+    if ($node.Value -match '([\d\.,]+)\s*\S?C' -and $p -match 'cpu package|cpu \(tctl|tdie|core \(tctl|cpu total') {
+        return [int][Math]::Round([double]($Matches[1] -replace ',', '.'), [MidpointRounding]::AwayFromZero)
+    }
+    foreach ($c in @($node.Children)) {
+        if (-not $c) { continue }
+        $t = Find-CpuTemp $c $p
+        if ($null -ne $t) { return $t }
+    }
     return $null
+}
+
+function Get-CpuTemp {
+    try { return Find-CpuTemp (Invoke-RestMethod -Uri $LhmUrl -TimeoutSec 1) "" } catch { return $null }
 }
 
 function New-Sample($tick) {
@@ -89,10 +103,10 @@ function New-Sample($tick) {
     $s = [ordered]@{
         cpu = [int][Math]::Round($cpuCtr.NextValue()); ram = [int][Math]::Round(100 * $usedGb / $totalGb)
         ramgb = [Math]::Round($usedGb, 1); ramtot = [Math]::Round($totalGb, 1)
-        up = [Math]::Round($up / 1024, 1); dn = [Math]::Round($dn / 1024, 1); disk = $diskPct; host = $hostName
+        up = [Math]::Round($up / 1024, 1); dn = [Math]::Round($dn / 1024, 1); disk = $script:diskPct; host = $hostName
     }
     if ($tick % 2 -eq 0) { $script:gpuCache = Get-GpuStats; if ($tick % 6 -eq 0) { $script:tempCache = Get-CpuTemp } }
-    if ($script:gpuCache) { $s.gpu = $script:gpuCache.gpu; $s.gtemp = $script:gpuCache.gtemp; $s.vram = $script:gpuCache.vram }
+    if ($script:gpuCache) { foreach ($k in 'gpu', 'gtemp', 'vram') { if ($null -ne $script:gpuCache[$k]) { $s[$k] = $script:gpuCache[$k] } } }
     if ($null -ne $script:tempCache) { $s.ctemp = $script:tempCache }
     return "PC " + ($s | ConvertTo-Json -Compress)
 }
@@ -106,7 +120,12 @@ try {
             $name = if ($Port) { $Port } else { Find-BoardPortCheap }
             if (-not $name) { $tick++; if ($tick % 60 -eq 1) { Write-Host "waiting for the board on USB..." }; Start-Sleep -Seconds 1; continue }
         }
-        $line = New-Sample $tick
+        try { $line = New-Sample $tick }
+        catch {
+            # one failing query (WMI, counters) must not stop the agent
+            Write-Host "sample failed ($($_.Exception.Message))"
+            $tick++; Start-Sleep -Seconds 1; continue
+        }
         $tick++
         if ($DryRun) { Write-Host $line }
         else {

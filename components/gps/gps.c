@@ -31,9 +31,19 @@ static SemaphoreHandle_t s_mx;
 static gps_status_t s_st;
 static char s_recent[GPS_RECENT_LINES][GPS_LINE_MAX];
 static int s_recent_n;
-static int64_t s_last_frame_us;
+static int64_t s_last_frame_us;  // 64-bit: read and written only with s_mx held
+static int64_t s_last_ack_us;    // same
 static volatile bool s_sim;
 static int s_gsa_fix;
+static bool s_have_pos;          // a position was parsed (s_mx): without one lat / lon are the (0,0) of the zeroed status, not a fix
+
+static int64_t last_frame_us(void)
+{
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    const int64_t t = s_last_frame_us;
+    xSemaphoreGive(s_mx);
+    return t;
+}
 
 // ---------- NMEA ----------
 static bool nmea_checksum_ok(const char *s)
@@ -46,14 +56,32 @@ static bool nmea_checksum_ok(const char *s)
     return strtol(p + 1, NULL, 16) == c;
 }
 
-static double nmea_coord(const char *f, const char *hemi)
+// ddmm.mmmm / dddmm.mmmm + hemisphere -> degrees; NAN when the field is empty or not a coordinate (range, minutes >= 60, hemisphere)
+static double nmea_coord(const char *f, const char *hemi, int max_deg)
 {
     if (!f[0]) return NAN;
-    double v = atof(f);
-    int deg = (int)(v / 100);
-    double r = deg + (v - deg * 100) / 60.0;
-    if (hemi[0] == 'S' || hemi[0] == 'W') r = -r;
+    const double v = atof(f);
+    if (!(v >= 0.0 && v < (max_deg + 1) * 100.0)) return NAN;  // also NaN / inf
+    const int deg = (int)(v / 100);
+    const double min = v - deg * 100;
+    if (min >= 60.0 || deg > max_deg) return NAN;
+    double r = deg + min / 60.0;
+    if (r > max_deg) return NAN;  // e.g. 90 deg 30 min
+    const char h = hemi[0];
+    if (h == 'S' || h == 'W') r = -r;
+    else if (h != 'N' && h != 'E') return NAN;
     return r;
+}
+
+// Both coordinates valid -> stored in s_st (s_mx held). A sentence that claims a fix with a bad position is counted and ignored.
+static bool store_pos(const char *lat, const char *lat_h, const char *lon, const char *lon_h)
+{
+    const double la = nmea_coord(lat, lat_h, 90), lo = nmea_coord(lon, lon_h, 180);
+    if (isnan(la) || isnan(lo)) { s_st.pos_rejected++; return false; }
+    s_st.lat = la;
+    s_st.lon = lo;
+    s_have_pos = true;
+    return true;
 }
 
 static int split(char *s, char **f, int max)
@@ -91,9 +119,7 @@ static void parse_line(const char *line)
         s_st.alt_m = atof(f[9]);
         fmt_utc(f[1], s_st.utc);
         if (q > 0) {
-            double la = nmea_coord(f[2], f[3]), lo = nmea_coord(f[4], f[5]);
-            if (!isnan(la) && !isnan(lo)) { s_st.lat = la; s_st.lon = lo; }
-            s_st.fix = s_gsa_fix >= 2 ? s_gsa_fix : 3;
+            s_st.fix = store_pos(f[2], f[3], f[4], f[5]) ? (s_gsa_fix >= 2 ? s_gsa_fix : 3) : 0;  // no position, no fix
         } else {
             s_st.fix = 0;
         }
@@ -102,9 +128,8 @@ static void parse_line(const char *line)
         if (f[2][0] == 'A') {
             s_st.speed_kn = atof(f[7]);
             s_st.course = atof(f[8]);
-            double la = nmea_coord(f[3], f[4]), lo = nmea_coord(f[5], f[6]);
-            if (!isnan(la) && !isnan(lo)) { s_st.lat = la; s_st.lon = lo; }
-            if (!s_st.fix) s_st.fix = 2;
+            if (store_pos(f[3], f[4], f[5], f[6])) { if (!s_st.fix) s_st.fix = 2; }
+            else s_st.fix = 0;
         } else {
             s_st.fix = 0;
         }
@@ -148,6 +173,11 @@ static bool lastpos_load(double *lat, double *lon)
         ok = nvs_get_blob(h, "lastpos", v, &len) == ESP_OK && len == sizeof(v);
         nvs_close(h);
     }
+    // NVS content is untrusted too: a damaged blob must not become the radar center
+    if (ok && !(isfinite(v[0]) && isfinite(v[1]) && fabs(v[0]) <= 90.0 && fabs(v[1]) <= 180.0)) {
+        ESP_LOGW(TAG, "stored last position is out of range: ignored");
+        ok = false;
+    }
     if (ok) { *lat = v[0]; *lon = v[1]; }
     return ok;
 }
@@ -161,14 +191,17 @@ static void lastpos_save(double lat, double lon)
     int64_t now = esp_timer_get_time();
     double dlat = (lat - s_lat) * 111000.0, dlon = (lon - s_lon) * 111000.0 * cos(lat * M_PI / 180.0);
     if (s_have && (now - s_t < 600000000LL || dlat * dlat + dlon * dlon < 200.0 * 200.0)) return;
-    s_have = true; s_lat = lat; s_lon = lon; s_t = now;
+    s_t = now;  // also after a failure: the retry comes with the next 10 minute window, not every minute
     nvs_handle_t h;
     double v[2] = {lat, lon};
-    if (nvs_open("tracker", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_set_blob(h, "lastpos", v, sizeof(v));
-        nvs_commit(h);
+    esp_err_t err = nvs_open("tracker", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, "lastpos", v, sizeof(v));
+        if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
+    if (err != ESP_OK) { ESP_LOGW(TAG, "saving the last position failed: %s", esp_err_to_name(err)); return; }
+    s_have = true; s_lat = lat; s_lon = lon;
 }
 
 void location_get(double *lat, double *lon, const char **src)
@@ -224,7 +257,8 @@ static void set_combo(int i)
 #define LC76G_ADDR_R 0x54
 static i2c_master_dev_handle_t s_dev_w, s_dev_r;
 static bool s_i2c;
-static int64_t s_last_ack_us;
+#define I2C_LEN_MAX 4096  // a module buffer is never this full: a larger "length" is line noise (also what answers on 0x50/0x54 when no GPS is fitted)
+#define I2C_REPROBE_US (30 * 1000000LL)
 static char s_line[GPS_LINE_MAX];
 static int s_ll;
 
@@ -262,9 +296,13 @@ static bool i2c_init_dev(void)
     if (!bus || i2c_master_probe(bus, LC76G_ADDR_W, 100) != ESP_OK) return false;
     i2c_device_config_t c = {.dev_addr_length = I2C_ADDR_BIT_LEN_7, .scl_speed_hz = 100000};
     c.device_address = LC76G_ADDR_W;
-    if (i2c_master_bus_add_device(bus, &c, &s_dev_w) != ESP_OK) return false;
+    if (i2c_master_bus_add_device(bus, &c, &s_dev_w) != ESP_OK) { s_dev_w = NULL; return false; }
     c.device_address = LC76G_ADDR_R;
-    if (i2c_master_bus_add_device(bus, &c, &s_dev_r) != ESP_OK) return false;
+    if (i2c_master_bus_add_device(bus, &c, &s_dev_r) != ESP_OK) {
+        i2c_master_bus_rm_device(s_dev_w);  // do not leak the first handle: this is retried periodically
+        s_dev_w = s_dev_r = NULL;
+        return false;
+    }
     return true;
 }
 
@@ -280,11 +318,20 @@ static bool i2c_poll(void)
         vTaskDelay(pdMS_TO_TICKS(30));
         if (i2c_master_receive(s_dev_r, lenb, 4, 200) != ESP_OK) return acked;
         acked = true;
+        xSemaphoreTake(s_mx, portMAX_DELAY);
         s_last_ack_us = esp_timer_get_time();
+        xSemaphoreGive(s_mx);
         uint32_t len = lenb[0] | lenb[1] << 8 | lenb[2] << 16 | (uint32_t)lenb[3] << 24;
         static int dbg;
         if (dbg++ % 20 == 0) ESP_LOGD(TAG, "i2c poll: len=%u", (unsigned)len);
         if (len == 0) return true;
+        if (len > I2C_LEN_MAX) {
+            xSemaphoreTake(s_mx, portMAX_DELAY);
+            const uint32_t bad = ++s_st.i2c_bad_len;
+            xSemaphoreGive(s_mx);
+            if (bad == 1 || bad % 100 == 0) ESP_LOGW(TAG, "i2c length %u rejected (limit %d), %u so far", (unsigned)len, I2C_LEN_MAX, (unsigned)bad);
+            return true;
+        }
         uint32_t n = len > sizeof(buf) ? sizeof(buf) : len;
         uint8_t cmd[8] = {0x00, 0x20, 0x51, 0xAA, n & 0xFF, (n >> 8) & 0xFF, (n >> 16) & 0xFF, (n >> 24) & 0xFF};
         if (i2c_master_transmit(s_dev_w, cmd, sizeof(cmd), 200) != ESP_OK) return true;
@@ -305,6 +352,7 @@ static void gps_task(void *arg)
     bool locked = false;
     int64_t probe_start = 0, last_save = 0;
     int simt = 0;
+    int64_t next_i2c_probe_us = esp_timer_get_time();
     if (s_i2c) {
         set_link("I2C 0x50/0x54 (LC76G)", -1, -1, 0);
         ESP_LOGI(TAG, "LC76G found on I2C (0x50/0x54)");
@@ -330,7 +378,12 @@ static void gps_task(void *arg)
             bool was_sim = s_st.sim;
             s_st.sim = false;
             xSemaphoreGive(s_mx);
-            if (was_sim) { locked = false; s_last_frame_us = 0; }
+            if (was_sim) {
+                locked = false;
+                xSemaphoreTake(s_mx, portMAX_DELAY);
+                s_last_frame_us = 0;
+                xSemaphoreGive(s_mx);
+            }
 
             if (s_i2c) {
                 i2c_poll();
@@ -345,12 +398,24 @@ static void gps_task(void *arg)
                 }
                 int64_t now = esp_timer_get_time();
                 if (!locked) {
+                    if (now - next_i2c_probe_us > I2C_REPROBE_US) {  // the module may only have been slow to start on the first look
+                        next_i2c_probe_us = now;
+                        xSemaphoreTake(s_mx, portMAX_DELAY);
+                        s_st.i2c_reprobes++;
+                        xSemaphoreGive(s_mx);
+                        if (i2c_init_dev()) {
+                            s_i2c = true;
+                            set_link("I2C 0x50/0x54 (LC76G)", -1, -1, 0);
+                            ESP_LOGI(TAG, "LC76G found on I2C (0x50/0x54) on a later probe");
+                            continue;
+                        }
+                    }
                     if (now - probe_start > 2500000) {  // next combination
                         idx = (idx + 1) % NCOMBOS;
                         set_combo(idx);
                         probe_start = now;
                     }
-                } else if (now - s_last_frame_us > 10000000) {
+                } else if (now - last_frame_us() > 10000000) {
                     locked = false;
                     probe_start = now;
                     ESP_LOGW(TAG, "lost data from GPS module");
@@ -370,6 +435,7 @@ static void gps_task(void *arg)
 
 void gps_get_status(gps_status_t *out)
 {
+    if (!s_mx) { memset(out, 0, sizeof(*out)); out->last_frame_age_ms = UINT32_MAX; return; }  // gps_start failed
     xSemaphoreTake(s_mx, portMAX_DELAY);
     *out = s_st;
     int64_t now = esp_timer_get_time();
@@ -377,12 +443,13 @@ void gps_get_status(gps_status_t *out)
     out->module_present = (s_last_frame_us && (now - s_last_frame_us) < 10000000) ||
                           (s_last_ack_us && (now - s_last_ack_us) < 5000000);
     out->frames_recent = s_last_frame_us && (now - s_last_frame_us) < 10000000;
-    if (!out->frames_recent) out->fix = 0;
+    if (!out->frames_recent || !s_have_pos) out->fix = 0;
     xSemaphoreGive(s_mx);
 }
 
 int gps_get_recent(char out[][GPS_LINE_MAX], int max)
 {
+    if (!s_mx) return 0;
     xSemaphoreTake(s_mx, portMAX_DELAY);
     int n = s_recent_n < max ? s_recent_n : max;
     for (int i = 0; i < n; i++) strlcpy(out[i], s_recent[s_recent_n - n + i], GPS_LINE_MAX);
@@ -398,8 +465,14 @@ void gps_set_sim(bool on)
 esp_err_t gps_start(void)
 {
     s_mx = xSemaphoreCreateMutex();
+    if (!s_mx) { ESP_LOGE(TAG, "no memory for the mutex"); return ESP_ERR_NO_MEM; }
     memset(&s_st, 0, sizeof(s_st));
     strcpy(s_st.utc, "--:--:--");
-    xTaskCreate(gps_task, "gps", 4096, NULL, 4, NULL);
+    if (xTaskCreate(gps_task, "gps", 4096, NULL, 4, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "no memory for the task");
+        vSemaphoreDelete(s_mx);
+        s_mx = NULL;
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }

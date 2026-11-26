@@ -338,11 +338,11 @@ esp_codec_dev_handle_t bsp_audio_codec_microphone_init(void)
 #define LCD_LEDC_CH (CONFIG_BSP_DISPLAY_BRIGHTNESS_LEDC_CH)
 #define LVGL_TICK_PERIOD_MS (CONFIG_BSP_DISPLAY_LVGL_TICK)
 #define LVGL_MAX_SLEEP_MS (CONFIG_BSP_DISPLAY_LVGL_MAX_SLEEP)
+#define BRIGHTNESS_LOCK_TIMEOUT_MS 200
 
 esp_err_t bsp_display_brightness_init(void)
 {
-    bsp_display_brightness_set(100);
-    return ESP_OK;
+    return bsp_display_brightness_set(100);
 }
 
 esp_err_t bsp_display_brightness_set(int brightness_percent)
@@ -359,20 +359,32 @@ esp_err_t bsp_display_brightness_set(int brightness_percent)
         return ESP_ERR_INVALID_ARG;
     }
 
-    brightness = (uint8_t)(brightness_percent * 255 / 100);
+    const uint8_t new_brightness = (uint8_t)(brightness_percent * 255 / 100);
 
     uint32_t lcd_cmd = 0x51;
     lcd_cmd &= 0xff;
     lcd_cmd <<= 8;
     lcd_cmd |= 0x02 << 24;
-    uint8_t param = brightness;
+    uint8_t param = new_brightness;
     // local patch: the panel IO is not thread-safe. A command sent from app_main while the LVGL task flushes the first frame right after
     // boot left the SPI transfer waiting forever (white screen, no Wi-Fi). A flush runs synchronously under the adapter lock, so holding
     // it here keeps the two apart; the lock is recursive (LVGL-thread callers are fine) and fails harmlessly before the adapter exists.
-    const bool locked = esp_lv_adapter_lock(-1) == ESP_OK;
-    esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, &param, 1);
-    if (locked) esp_lv_adapter_unlock();
+    // The wait is bounded (an unbounded one could hang a web request or the launcher): on a timeout nothing is sent and the caller retries.
+    const esp_err_t lock_err = esp_lv_adapter_lock(BRIGHTNESS_LOCK_TIMEOUT_MS);
+    if (lock_err == ESP_ERR_TIMEOUT)
+    {
+        ESP_LOGW(TAG, "brightness %d%%: display lock timeout after %d ms, retry later", brightness_percent, BRIGHTNESS_LOCK_TIMEOUT_MS);
+        return ESP_ERR_TIMEOUT;
+    }
+    const esp_err_t err = esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, &param, 1);
+    if (lock_err == ESP_OK) esp_lv_adapter_unlock();
 
+    if (err != ESP_OK)
+    {
+        ESP_LOGW(TAG, "brightness %d%%: panel command failed: %s", brightness_percent, esp_err_to_name(err));
+        return err;
+    }
+    brightness = new_brightness;
     return ESP_OK;
 }
 

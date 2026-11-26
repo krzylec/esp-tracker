@@ -8,6 +8,10 @@
 #include "imu.h"
 #include "nvs.h"
 #include "esp_random.h"
+#include "esp_log.h"
+#include "settings.h"
+
+static const char *TAG = "tilt";
 
 #define CX 233
 #define CY 233
@@ -62,22 +66,19 @@ static void load_nvs(void)
     nvs_close(h);
 }
 
+// Both writes are queued for the settings writer task: they run on the LVGL thread and flash must not stall it.
+_Static_assert(sizeof(cal_t) <= SETTINGS_DEFER_MAX, "tilt calibration does not fit a deferred NVS slot");
+
 static void save_cal(void)
 {
-    nvs_handle_t h;
-    if (nvs_open("tracker", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, "tilt_cal2", &s_cal, sizeof(s_cal));
-    nvs_commit(h);
-    nvs_close(h);
+    esp_err_t e = settings_defer_blob("tilt_cal2", &s_cal, sizeof(s_cal));
+    if (e != ESP_OK) ESP_LOGE(TAG, "tilt calibration not saved: %s", esp_err_to_name(e));
 }
 
 static void save_best(void)
 {
-    nvs_handle_t h;
-    if (nvs_open("tracker", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_i32(h, "tilt_best", s_best);
-    nvs_commit(h);
-    nvs_close(h);
+    esp_err_t e = settings_defer_i32("tilt_best", s_best);
+    if (e != ESP_OK) ESP_LOGE(TAG, "tilt record not saved: %s", esp_err_to_name(e));
 }
 
 // ---------- UI helpers ----------
@@ -114,8 +115,9 @@ static lv_obj_t *label(lv_obj_t *p, const lv_font_t *f, uint32_t col, int y)
 
 static void show_msg(const char *big, const char *small)
 {
-    lv_label_set_text(s_msg, big);
-    lv_label_set_text(s_sub, small);
+    // called every 16 ms by the tick: setting identical text would invalidate and re-layout the labels each time
+    if (strcmp(lv_label_get_text(s_msg), big) != 0) lv_label_set_text(s_msg, big);
+    if (strcmp(lv_label_get_text(s_sub), small) != 0) lv_label_set_text(s_sub, small);
     lv_obj_remove_flag(s_msg, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_sub, LV_OBJ_FLAG_HIDDEN);
 }

@@ -5,6 +5,9 @@ build_fix/
 managed_components/
 sdkconfig.old
 __pycache__/
+# PyInstaller output of tools/pc_agent.py (see tools/README_pc_agent.md)
+dist/
+*.spec
 
 # local data: flash dump of the original firmware, serial captures, scratch scripts
 backup/

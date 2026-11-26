@@ -49,19 +49,38 @@ def open_port(name):
     return ser
 
 
+def _num(field):
+    """Float of one nvidia-smi CSV field; None for '[N/A]', '[Not Supported]' or garbage."""
+    try:
+        return float(field.strip())
+    except ValueError:
+        return None
+
+
 def gpu_stats():
-    """GPU load %, temperature C, VRAM used % via nvidia-smi (None when not available)."""
+    """GPU load %, temperature C, VRAM used % via nvidia-smi (None when not available).
+    Each field is parsed on its own so one '[N/A]' does not drop the others. With several GPUs the busiest one
+    is reported (highest load, with its own temperature and VRAM)."""
     try:
         out = subprocess.run(
             ["nvidia-smi", "--query-gpu=utilization.gpu,temperature.gpu,memory.used,memory.total",
              "--format=csv,noheader,nounits"],
             capture_output=True, text=True, timeout=2, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if out.returncode != 0:
-            return None
-        load, temp, used, total = [float(x) for x in out.stdout.strip().splitlines()[0].split(",")]
-        return int(load), int(temp), int(used * 100 / total) if total else None
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         return None
+    if out.returncode != 0:
+        return None
+    best = None
+    for line in out.stdout.strip().splitlines():
+        f = [_num(x) for x in line.split(",")]
+        if len(f) != 4:
+            continue
+        load, temp, used, total = f
+        vram = int(used * 100 / total) if used is not None and total else None
+        row = (int(load) if load is not None else None, int(temp) if temp is not None else None, vram)
+        if best is None or (row[0] or 0) > (best[0] or 0):
+            best = row
+    return best
 
 
 def lhm_cpu_temp():
@@ -118,9 +137,9 @@ class Sampler:
             self.gpu = gpu_stats()
             self.ctemp = lhm_cpu_temp()
         if self.gpu:
-            d["gpu"], d["gtemp"] = self.gpu[0], self.gpu[1]
-            if self.gpu[2] is not None:
-                d["vram"] = self.gpu[2]
+            for key, val in zip(("gpu", "gtemp", "vram"), self.gpu):
+                if val is not None:
+                    d[key] = val
         if self.ctemp is not None:
             d["ctemp"] = self.ctemp
         self.tick += 1

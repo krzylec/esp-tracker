@@ -180,7 +180,14 @@ esp_err_t ha_cfg_set(const char *url, const char *token, const ha_fav_t *fav, in
     if (nfav < 0) nfav = 0;
 
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    if (u[0] && strcmp(s_cfg.url, u)) { strlcpy(s_cfg.url, u, sizeof(s_cfg.url)); s_cfg_gen++; }
+    // The stored token belongs to the stored address: a new address without a new token must never get it (a request could point
+    // the board at another host and have it send the Bearer token there), so the token is cleared and has to be entered again.
+    const bool url_changed = u[0] && strcmp(s_cfg.url, u);
+    if (url_changed) { strlcpy(s_cfg.url, u, sizeof(s_cfg.url)); s_cfg_gen++; }
+    if (url_changed && !(token && token[0]) && s_cfg.token[0]) {
+        s_cfg.token[0] = 0;
+        ESP_LOGW(TAG, "address changed without a token: the stored token was cleared");
+    }
     if (token && strcmp(s_cfg.token, token)) { strlcpy(s_cfg.token, token, sizeof(s_cfg.token)); s_cfg_gen++; }
     if (fav) {
         int k = 0;
@@ -512,6 +519,10 @@ static void job_finish(uint32_t seq, bool ok, const char *msg, int n)
 
 static void do_test(uint32_t seq)
 {
+    if (!ha_configured()) {  // e.g. the address was just changed and cleared the token
+        job_finish(seq, false, "Enter the access token for this address", 0);
+        return;
+    }
     int code = http_do(HTTP_METHOD_GET, "/api/", NULL);
     if (code == 200 && strstr(s_buf, "API running")) {
         job_finish(seq, true, "Connected to Home Assistant", 0);

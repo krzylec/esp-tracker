@@ -30,7 +30,17 @@ uint32_t weather_frame_time(int idx);
 /** Increases whenever a tile or the frame list arrived: repaint the overlay when it changes. */
 uint32_t weather_generation(void);
 
-#define WEATHER_COLOR_RAINVIEWER 0  // same values as flight_cfg_t.wx_color_mode
+/** Tile download outcomes since boot (for /api/status or /api/diag). */
+typedef struct {
+    uint32_t tiles_ok;      // tiles decoded and cached
+    uint32_t tiles_404;     // the server has no such tile (negative-cached for 2 minutes)
+    uint32_t decode_fail;   // PNG did not decode (negative-cached)
+    uint32_t net_errors;    // network / server errors (the overlay backs off for a minute)
+    uint32_t queue_full;    // a request that could not be queued
+} weather_diag_t;
+void weather_diag_get(weather_diag_t *out);
+
+#define WEATHER_COLOR_RAINVIEWER 0 // same values as flight_cfg_t.wx_color_mode
 #define WEATHER_COLOR_GRAY 1
 #define WEATHER_COLOR_CUSTOM 2
 

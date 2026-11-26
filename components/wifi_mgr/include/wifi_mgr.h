@@ -56,6 +56,12 @@ void wifi_mgr_request_setup(void);
 /** Password of the setup access point (random per device, stored in NVS). Shown on screen and in the QR code only. */
 bool wifi_mgr_ap_password(char out[16]);
 
+/** Diagnostics for /api/status: STA connect attempts since boot (esp_wifi_connect calls), STA link losses since boot, and the last
+ *  disconnect reason (esp wifi_err_reason_t, 0 = none yet). */
+uint32_t wifi_mgr_connect_attempts(void);
+uint32_t wifi_mgr_link_drops(void);
+int wifi_mgr_last_disc_reason(void);
+
 /** Compatibility wrapper: add_network(ssid, pass). */
 esp_err_t wifi_mgr_set_credentials(const char *ssid, const char *pass);
 

@@ -3,6 +3,7 @@
 #include <math.h>
 #include "webui.h"
 #include "history.h"
+#include "webui_priv.h"
 #include "settings.h"
 #include "wifi_mgr.h"
 #include "gps.h"
@@ -22,6 +23,7 @@
 #include "calfeed.h"
 #include "notify.h"
 #include "weather.h"
+#include "sound.h"
 #include "pcmon.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -133,21 +135,47 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *root)
     return r;
 }
 
+// Reads and parses the JSON request body. On failure the answer (400 / 408 / 413 / 500) has been sent already and NULL is returned:
+// the caller then just returns ESP_OK.
 static cJSON *read_json(httpd_req_t *req)
 {
-    if (req->content_len == 0 || req->content_len > 2048) return NULL;
-    char *buf = malloc(req->content_len + 1);
-    if (!buf) return NULL;
-    int got = 0;
-    while (got < (int)req->content_len) {
+    if (req->content_len == 0) {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+        return NULL;
+    }
+    if (req->content_len > WEBUI_JSON_MAX) {
+        ESP_LOGW(TAG, "request body of %u bytes refused (limit %d)", (unsigned)req->content_len, WEBUI_JSON_MAX);
+        httpd_resp_send_err(req, HTTPD_413_CONTENT_TOO_LARGE, "Request too large (limit 16 KB)");
+        return NULL;
+    }
+    char *buf = heap_caps_malloc(req->content_len + 1, MALLOC_CAP_SPIRAM);
+    if (!buf) {
+        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        return NULL;
+    }
+    size_t got = 0;
+    while (got < req->content_len) {
         int n = httpd_req_recv(req, buf + got, req->content_len - got);
-        if (n <= 0) { free(buf); return NULL; }
-        got += n;
+        if (n <= 0) {
+            heap_caps_free(buf);
+            httpd_resp_send_err(req, HTTPD_408_REQ_TIMEOUT, "upload interrupted");
+            return NULL;
+        }
+        got += (size_t)n;
     }
     buf[got] = 0;
     cJSON *j = cJSON_Parse(buf);
-    free(buf);
+    heap_caps_free(buf);
+    if (!j) httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
     return j;
+}
+
+// Answer for a failed save: a value the component refused is the client's mistake (400), anything else is ours (500).
+static esp_err_t send_save_err(httpd_req_t *req, esp_err_t r, const char *what)
+{
+    ESP_LOGW(TAG, "%s not saved: %s", what, esp_err_to_name(r));
+    if (r == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "A value is out of range");
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Saving failed");
 }
 
 static esp_err_t index_get(httpd_req_t *req)
@@ -168,7 +196,6 @@ static cJSON *settings_to_json(const settings_t *s)
     cJSON_AddNumberToObject(o, "refresh_s", s->refresh_s);
     cJSON_AddNumberToObject(o, "brightness", s->brightness);
     cJSON_AddNumberToObject(o, "loc_source", s->loc_source);
-    cJSON_AddNumberToObject(o, "start_app", s->start_app);
     cJSON_AddNumberToObject(o, "rotation", s->rotation);
     cJSON_AddNumberToObject(o, "flights_demo", s->flights_demo);
     cJSON_AddNumberToObject(o, "saver_s", s->saver_s);
@@ -193,34 +220,38 @@ static double clampd(double v, double hi) { return v != v ? 0 : v < 0 ? 0 : v > 
 
 static esp_err_t map_prefetch_now(int *total);  // defined with the other map handlers below
 
-// Applies the known fields of a JSON object to a settings copy (the sanitizer in settings_update clamps the rest).
-static void settings_apply_json(cJSON *j, settings_t *sp)
+// Applies the known fields of a JSON object to a settings copy. Returns NULL, or the reason when the location is out of range
+// (nothing is applied then); the other fields are range-checked by settings_update.
+static const char *settings_apply_json(cJSON *j, settings_t *sp)
 {
     settings_t s = *sp;
     num(j, "lat", &s.lat);
     num(j, "lon", &s.lon);
+    if (!isfinite(s.lat) || !isfinite(s.lon) || fabs(s.lat) > 90.0 || fabs(s.lon) > 180.0) return "lat must be -90..90 and lon -180..180";
     NUMI(j, "radius_nm", s.radius_nm);
     NUMI(j, "refresh_s", s.refresh_s);
     NUMI(j, "brightness", s.brightness);
     NUMI(j, "loc_source", s.loc_source);
-    NUMI(j, "start_app", s.start_app);
     NUMI(j, "rotation", s.rotation);
     NUMI(j, "flights_demo", s.flights_demo);
     NUMI(j, "saver_s", s.saver_s);
     *sp = s;
+    return NULL;
 }
 
 static esp_err_t settings_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    if (!j) return ESP_OK;  // read_json has answered
     settings_t s;
     settings_get(&s);
     const double old_lat = s.lat, old_lon = s.lon;
-    settings_apply_json(j, &s);
+    const char *bad = settings_apply_json(j, &s);
     cJSON_Delete(j);
-    if (settings_update(&s) != ESP_OK) return httpd_resp_send_500(req);
+    if (bad) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, bad);
+    const esp_err_t ur = settings_update(&s);
+    if (ur != ESP_OK) return send_save_err(req, ur, "settings");
     flights_refresh_now();
     settings_get(&s);  // values after validation
     if (fabs(s.lat - old_lat) > 1e-4 || fabs(s.lon - old_lon) > 1e-4) {  // the user moved the radar center: fetch its map once
@@ -236,7 +267,7 @@ static esp_err_t wifi_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    if (!j) return ESP_OK;  // read_json has answered
     cJSON *ssid = cJSON_GetObjectItem(j, "ssid");
     cJSON *pass = cJSON_GetObjectItem(j, "pass");
     if (!cJSON_IsString(ssid) || !ssid->valuestring[0] || strlen(ssid->valuestring) > 32) {
@@ -256,7 +287,8 @@ static esp_err_t wifi_forget_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    cJSON *ssid = j ? cJSON_GetObjectItem(j, "ssid") : NULL;
+    if (!j) return ESP_OK;  // read_json has answered
+    cJSON *ssid = cJSON_GetObjectItem(j, "ssid");
     if (!cJSON_IsString(ssid)) {
         cJSON_Delete(j);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "ssid required");
@@ -285,22 +317,41 @@ static esp_err_t wifi_networks_get_h(httpd_req_t *req)
     return send_json(req, arr);
 }
 
+// The scan takes seconds: POST /api/wifi/scan starts it (idempotent), GET returns {"state":"idle|running|done","networks":[...]}
+static esp_err_t scan_post_h(httpd_req_t *req)
+{
+    AUTH();
+    const esp_err_t r = webui_job_start(JOB_WIFI_SCAN);
+    if (r != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot start the scan");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "state", "running");
+    return send_json(req, o);
+}
+
+static const char *job_state_name(job_state_t s)
+{
+    return s == JOB_RUNNING ? "running" : s == JOB_DONE ? "done" : "idle";
+}
+
 static esp_err_t scan_get_h(httpd_req_t *req)
 {
     AUTH();
-    wifi_scan_entry_t *e = malloc(20 * sizeof(*e));
-    int n = e ? wifi_mgr_scan(e, 20) : 0;
-    cJSON *arr = cJSON_CreateArray();
+    const job_state_t st = webui_job_state(JOB_WIFI_SCAN, NULL);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "state", job_state_name(st));
+    cJSON *arr = cJSON_AddArrayToObject(o, "networks");
+    wifi_scan_entry_t *e = st == JOB_DONE ? heap_caps_malloc(WEBUI_WIFI_SCAN_MAX * sizeof(*e), MALLOC_CAP_SPIRAM) : NULL;
+    const int n = e ? webui_job_wifi_results(e, WEBUI_WIFI_SCAN_MAX) : 0;
     for (int i = 0; i < n; i++) {
-        cJSON *o = cJSON_CreateObject();
-        cJSON_AddStringToObject(o, "ssid", e[i].ssid);
-        cJSON_AddNumberToObject(o, "rssi", e[i].rssi);
-        cJSON_AddBoolToObject(o, "open", e[i].open);
-        cJSON_AddBoolToObject(o, "saved", e[i].saved);
-        cJSON_AddItemToArray(arr, o);
+        cJSON *a = cJSON_CreateObject();
+        cJSON_AddStringToObject(a, "ssid", e[i].ssid);
+        cJSON_AddNumberToObject(a, "rssi", e[i].rssi);
+        cJSON_AddBoolToObject(a, "open", e[i].open);
+        cJSON_AddBoolToObject(a, "saved", e[i].saved);
+        cJSON_AddItemToArray(arr, a);
     }
-    free(e);
-    return send_json(req, arr);
+    heap_caps_free(e);
+    return send_json(req, o);
 }
 
 static esp_err_t status_get_h(httpd_req_t *req)
@@ -345,6 +396,9 @@ static esp_err_t status_get_h(httpd_req_t *req)
     cJSON_AddStringToObject(wf, "ssid", w.ssid);
     cJSON_AddStringToObject(wf, "ip", w.ip);
     cJSON_AddNumberToObject(wf, "rssi", w.rssi);
+    cJSON_AddNumberToObject(wf, "connect_attempts", wifi_mgr_connect_attempts());
+    cJSON_AddNumberToObject(wf, "link_drops", wifi_mgr_link_drops());
+    cJSON_AddNumberToObject(wf, "last_disc_reason", wifi_mgr_last_disc_reason());  // esp_wifi reason code, 0 = none yet
     bool pc_running;
     uint32_t pc_start;
     const char *pc_reason;
@@ -381,6 +435,9 @@ static esp_err_t status_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(sj, "h", bi.h);
         cJSON_AddItemToArray(bsl, sj);
     }
+    cJSON *sf = cJSON_AddObjectToObject(o, "settings");  // the NVS write is deferred: a failure shows up here, not in the save answer
+    cJSON_AddStringToObject(sf, "flush_err", esp_err_to_name(settings_flush_error()));
+    cJSON_AddNumberToObject(sf, "flush_fails", settings_flush_fail_count());
     return send_json(req, o);
 }
 
@@ -408,6 +465,9 @@ static esp_err_t gps_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "baud", g.baud);
     cJSON_AddNumberToObject(o, "frames_ok", g.frames_ok);
     cJSON_AddNumberToObject(o, "frames_bad", g.frames_bad);
+    cJSON_AddNumberToObject(o, "pos_rejected", g.pos_rejected);
+    cJSON_AddNumberToObject(o, "i2c_bad_len", g.i2c_bad_len);
+    cJSON_AddNumberToObject(o, "i2c_reprobes", g.i2c_reprobes);
     double la, lo;
     const char *src;
     location_get(&la, &lo, &src);
@@ -427,7 +487,7 @@ static esp_err_t gps_sim_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    if (!j) return ESP_OK;  // read_json has answered
     cJSON *on = cJSON_GetObjectItem(j, "on");
     if (cJSON_IsBool(on)) gps_set_sim(cJSON_IsTrue(on));
     cJSON_Delete(j);
@@ -658,7 +718,25 @@ static void fcfg_apply_color(const cJSON *it, uint8_t rgb[3])
     memcpy(rgb, v, sizeof(v));
 }
 
-static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
+// A string field that has to fit its buffer: too long (or with control characters) is refused instead of cut. Absent key: unchanged.
+static bool fstr_strict(const cJSON *j, const char *key, char *dst, size_t n)
+{
+    const cJSON *v = cJSON_GetObjectItem(j, key);
+    if (!cJSON_IsString(v)) return true;
+    if (strlen(v->valuestring) >= n) return false;
+    for (const unsigned char *p = (const unsigned char *)v->valuestring; *p; p++)
+        if (*p < 0x20 || *p == 0x7f) return false;
+    strlcpy(dst, v->valuestring, n);
+    return true;
+}
+
+static bool url_scheme_ok(const char *u)  // empty clears the custom source
+{
+    return !u[0] || !strncasecmp(u, "http://", 7) || !strncasecmp(u, "https://", 8);
+}
+
+// Returns NULL, or the reason a text field was refused (nothing is applied then).
+static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
 {
     flight_cfg_t c = *cp;
     FNUM(j, "unit_alt", c.unit_alt);
@@ -671,7 +749,7 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "alt_min_ft", c.alt_min_ft);
     FNUM(j, "alt_max_ft", c.alt_max_ft);
     FNUM(j, "callsign_only", c.callsign_only);
-    FSTR(j, "callsigns", c.callsigns);
+    if (!fstr_strict(j, "callsigns", c.callsigns, sizeof(c.callsigns))) return "callsigns: at most 39 characters";
     FNUM(j, "rings", c.rings);
     FNUM(j, "labels", c.labels);
     FNUM(j, "label_count", c.label_count);
@@ -691,7 +769,7 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "source", c.source);
     FNUM(j, "source_strict", c.source_strict);
     FNUM(j, "demo_count", c.demo_count);
-    FSTR(j, "custom_url", c.custom_url);
+    if (!fstr_strict(j, "custom_url", c.custom_url, sizeof(c.custom_url)) || !url_scheme_ok(c.custom_url)) return "custom_url: http:// or https:// only, at most 95 characters";
     FNUM(j, "map_mode", c.map_mode);
     FNUM(j, "sweep_style", c.sweep_style);
     FNUM(j, "map_kind", c.map_kind);
@@ -729,6 +807,7 @@ static void fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     if (c.theme >= vm_theme_count()) c.theme = cp->theme;  // unknown theme: keep the current one
     if (c.saver_theme >= vm_theme_count()) c.saver_theme = cp->saver_theme;
     *cp = c;
+    return NULL;
 }
 
 // after a flight config change: switching to the satellite map downloads it at once (the follow check would do it within a minute)
@@ -753,13 +832,15 @@ static esp_err_t fcfg_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    if (!j) return ESP_OK;  // read_json has answered
     flight_cfg_t c;
     flights_cfg_get(&c);
     const uint8_t old_kind = c.map_kind;  // switching to the satellite map starts its download (tiles_follow_cfg)
-    fcfg_apply_json(j, &c);
+    const char *bad = fcfg_apply_json(j, &c);
     cJSON_Delete(j);
-    if (flights_cfg_set(&c) != ESP_OK) return httpd_resp_send_500(req);
+    if (bad) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, bad);
+    const esp_err_t fr = flights_cfg_set(&c);
+    if (fr != ESP_OK) return send_save_err(req, fr, "radar settings");
     tiles_follow_cfg(old_kind);
     flights_cfg_get(&c);  // values after validation
     return send_json(req, fcfg_to_json(&c));
@@ -809,8 +890,9 @@ static esp_err_t ha_get_h(httpd_req_t *req)
     return send_json(req, ha_to_json());
 }
 
-// Applies url / token (omitted or empty token keeps the stored one) from a request body; returns false on invalid input.
-static bool ha_apply_body(cJSON *j, bool with_fav)
+// Applies url / token / favorites from a request body. An omitted or empty token keeps the stored one, except that ha_cfg_set drops
+// it when the address changes (it must never be sent to a host it was not entered for).
+static esp_err_t ha_apply_body(cJSON *j, bool with_fav)
 {
     cJSON *url = cJSON_GetObjectItem(j, "url"), *tok = cJSON_GetObjectItem(j, "token"), *fav = cJSON_GetObjectItem(j, "fav");
     ha_fav_t f[HA_MAX_LIGHTS];
@@ -820,36 +902,41 @@ static bool ha_apply_body(cJSON *j, bool with_fav)
         cJSON_ArrayForEach(it, fav)
         {
             cJSON *id = cJSON_GetObjectItem(it, "id"), *nm = cJSON_GetObjectItem(it, "name");
-            if (n >= HA_MAX_LIGHTS || !cJSON_IsString(id)) continue;
+            if (!cJSON_IsString(id)) continue;
+            if (strlen(id->valuestring) >= sizeof(f[n].id)) return ESP_ERR_INVALID_ARG;  // a cut id could name another entity
+            if (n >= HA_MAX_LIGHTS) continue;
             memset(&f[n], 0, sizeof(f[n]));
             strlcpy(f[n].id, id->valuestring, sizeof(f[n].id));
-            strlcpy(f[n].name, cJSON_IsString(nm) ? nm->valuestring : "", sizeof(f[n].name));
+            strlcpy(f[n].name, cJSON_IsString(nm) ? nm->valuestring : "", sizeof(f[n].name));  // a display name: cutting is harmless
             n++;
         }
     }
     const char *t = (cJSON_IsString(tok) && tok->valuestring[0]) ? tok->valuestring : NULL;
-    return ha_cfg_set(cJSON_IsString(url) ? url->valuestring : NULL, t, (with_fav && cJSON_IsArray(fav)) ? f : NULL, n) != ESP_ERR_INVALID_ARG;
+    return ha_cfg_set(cJSON_IsString(url) ? url->valuestring : NULL, t, (with_fav && cJSON_IsArray(fav)) ? f : NULL, n);
 }
 
 static esp_err_t ha_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
-    bool ok = ha_apply_body(j, true);
+    if (!j) return ESP_OK;  // read_json has answered
+    const esp_err_t r = ha_apply_body(j, true);
     cJSON_Delete(j);
-    if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.10:8123");
+    if (r == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.10:8123");
+    if (r != ESP_OK) return send_save_err(req, r, "Home Assistant settings");
     return send_json(req, ha_to_json());
 }
 
 static esp_err_t ha_test_post_h(httpd_req_t *req)
 {
     AUTH();
-    cJSON *j = req->content_len ? read_json(req) : NULL;
-    if (j) {  // optional url / token to test: they are saved first
-        bool ok = ha_apply_body(j, false);
+    if (req->content_len) {  // optional url / token to test: they are saved first. A new address drops the stored token, so the
+        cJSON *j = read_json(req);  // test can only ever use credentials that belong to the address under test.
+        if (!j) return ESP_OK;
+        const esp_err_t r = ha_apply_body(j, false);
         cJSON_Delete(j);
-        if (!ok) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.10:8123");
+        if (r == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "URL must look like http://192.168.1.10:8123");
+        if (r != ESP_OK) return send_save_err(req, r, "Home Assistant settings");
     }
     char msg[96];
     esp_err_t r = ha_test(msg, sizeof(msg));
@@ -859,24 +946,42 @@ static esp_err_t ha_test_post_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
+// The device search takes a few seconds: POST starts it (idempotent), GET returns {"state","ok","lights":[],"error"}.
+static esp_err_t ha_lights_post_h(httpd_req_t *req)
+{
+    AUTH();
+    if (webui_job_start(JOB_HA_LIST) != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot start the search");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "state", "running");
+    return send_json(req, o);
+}
+
 static esp_err_t ha_lights_get_h(httpd_req_t *req)
 {
     AUTH();
-    ha_fav_t *l = heap_caps_malloc(sizeof(ha_fav_t) * 100, MALLOC_CAP_SPIRAM);  // up to 100 discovered entities
-    if (!l) return httpd_resp_send_500(req);
-    char err[96] = "";
-    int n = ha_discover(l, 100, err, sizeof(err));
+    const job_state_t st = webui_job_state(JOB_HA_LIST, NULL);
     cJSON *o = cJSON_CreateObject();
-    cJSON_AddBoolToObject(o, "ok", n >= 0);
+    cJSON_AddStringToObject(o, "state", job_state_name(st));
     cJSON *a = cJSON_AddArrayToObject(o, "lights");
-    for (int i = 0; i < n; i++) {
-        cJSON *f = cJSON_CreateObject();
-        cJSON_AddStringToObject(f, "id", l[i].id);
-        cJSON_AddStringToObject(f, "name", l[i].name);
-        cJSON_AddItemToArray(a, f);
+    char err[96] = "";
+    int n = 0;
+    if (st == JOB_DONE) {
+        ha_fav_t *l = heap_caps_malloc(sizeof(ha_fav_t) * WEBUI_HA_LIST_MAX, MALLOC_CAP_SPIRAM);
+        if (!l) {
+            cJSON_Delete(o);
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+        }
+        n = webui_job_ha_results(l, WEBUI_HA_LIST_MAX, err, sizeof(err));
+        for (int i = 0; i < n; i++) {
+            cJSON *f = cJSON_CreateObject();
+            cJSON_AddStringToObject(f, "id", l[i].id);
+            cJSON_AddStringToObject(f, "name", l[i].name);
+            cJSON_AddItemToArray(a, f);
+        }
+        heap_caps_free(l);
     }
-    cJSON_AddStringToObject(o, "error", n >= 0 ? "" : err);
-    free(l);
+    cJSON_AddBoolToObject(o, "ok", st == JOB_DONE && n >= 0);
+    cJSON_AddStringToObject(o, "error", err);
     return send_json(req, o);
 }
 
@@ -1032,12 +1137,13 @@ static esp_err_t ui_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    if (!j) return ESP_OK;  // read_json has answered
     ui_cfg_t u;
     uicfg_get(&u);
     ui_apply_json(j, &u);
     cJSON_Delete(j);
-    if (uicfg_update(&u) != ESP_OK) return httpd_resp_send_500(req);
+    const esp_err_t ur = uicfg_update(&u);
+    if (ur != ESP_OK) return send_save_err(req, ur, "display settings");
     launcher_refresh_brightness();
     launcher_fit_changed();
     bg_image_changed(false);
@@ -1113,7 +1219,7 @@ static esp_err_t bg_post_h(httpd_req_t *req)
     if (slot < 0) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "slot=0..3");
     char err[BG_ERR_LEN] = "";
     bg_upload_t *u = bg_upload_begin(slot, req->content_len, err);
-    uint8_t *buf = req->content_len <= 4 * BG_FILE_MAX ? heap_caps_malloc(BG_CHUNK, MALLOC_CAP_SPIRAM) : NULL;
+    uint8_t *buf = req->content_len <= WEBUI_BG_BODY_MAX ? heap_caps_malloc(BG_CHUNK, MALLOC_CAP_SPIRAM) : NULL;
     const bool have_buf = buf != NULL;
     if (u && !have_buf) {
         bg_upload_abort(u);
@@ -1178,7 +1284,8 @@ static esp_err_t orient_cal_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    cJSON *p = j ? cJSON_GetObjectItem(j, "pose") : NULL;
+    if (!j) return ESP_OK;  // read_json has answered
+    cJSON *p = cJSON_GetObjectItem(j, "pose");
     if (!cJSON_IsString(p) || (p->valuestring[0] != 'A' && p->valuestring[0] != 'B')) {
         cJSON_Delete(j);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "pose must be A or B");
@@ -1201,7 +1308,8 @@ static esp_err_t password_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    cJSON *pw = j ? cJSON_GetObjectItem(j, "pw") : NULL;
+    if (!j) return ESP_OK;  // read_json has answered
+    cJSON *pw = cJSON_GetObjectItem(j, "pw");
     if (!cJSON_IsString(pw) || strlen(pw->valuestring) > 32) {
         cJSON_Delete(j);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "pw must be a string of at most 32 characters");
@@ -1217,11 +1325,26 @@ static esp_err_t password_post_h(httpd_req_t *req)
 
 static void restart_cb(void *arg) { settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); }
 
-static esp_err_t ota_fail(httpd_req_t *req, esp_ota_handle_t h, char *buf, httpd_err_code_t code, const char *msg)
+// Diagnostics (/api/diag): outcome of the last firmware upload and of the last restore, with uptime in ms
+typedef struct {
+    esp_err_t last_result;
+    int64_t last_ms;
+    int n_applied;  // restore only
+    int n_failed;
+} op_diag_t;
+static op_diag_t s_ota_diag, s_restore_diag;
+static void ota_note(esp_err_t r)
+{
+    s_ota_diag.last_result = r;
+    s_ota_diag.last_ms = esp_timer_get_time() / 1000;
+}
+
+static esp_err_t ota_fail(httpd_req_t *req, esp_ota_handle_t h, char *buf, httpd_err_code_t code, esp_err_t why, const char *msg)
 {
     if (h) esp_ota_abort(h);
     free(buf);
-    ESP_LOGW(TAG, "OTA rejected: %s", msg);
+    ota_note(why);
+    ESP_LOGW(TAG, "OTA rejected: %s (%s)", msg, esp_err_to_name(why));
     return httpd_resp_send_err(req, code, msg);
 }
 
@@ -1234,13 +1357,21 @@ static esp_err_t ota_post_inner(httpd_req_t *req)
     if (OTA_REQUIRE_PASSWORD && !panel_password_get(pw))
         return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Set a panel password first");
     const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
-    if (!part || req->content_len < 100000 || req->content_len > part->size)
+    if (!part || req->content_len < 100000 || req->content_len > part->size) {
+        ota_note(ESP_ERR_INVALID_SIZE);
+        ESP_LOGW(TAG, "OTA rejected: firmware size %u", (unsigned)req->content_len);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad firmware size");
+    }
     esp_ota_handle_t h = 0;
     // erase sector by sector while writing: erasing the whole ~4.7 MB up front kept core 0 busy for seconds (IDLE0 task watchdog)
-    if (esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h) != ESP_OK) return httpd_resp_send_500(req);
+    const esp_err_t be = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h);
+    if (be != ESP_OK) {
+        ota_note(be);
+        ESP_LOGW(TAG, "OTA begin failed: %s", esp_err_to_name(be));
+        return httpd_resp_send_500(req);
+    }
     char *buf = malloc(4096);
-    if (!buf) return ota_fail(req, h, NULL, HTTPD_500_INTERNAL_SERVER_ERROR, "Out of memory");
+    if (!buf) return ota_fail(req, h, NULL, HTTPD_500_INTERNAL_SERVER_ERROR, ESP_ERR_NO_MEM, "Out of memory");
     uint8_t hdr[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)];
     size_t hlen = 0;
     bool checked = false;
@@ -1250,11 +1381,11 @@ static esp_err_t ota_post_inner(httpd_req_t *req)
         size_t want = req->content_len - got < 4096 ? req->content_len - got : 4096;
         int n = httpd_req_recv(req, buf, want);
         if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            if (++timeouts > 10) return ota_fail(req, h, buf, HTTPD_408_REQ_TIMEOUT, "Upload timed out");
+            if (++timeouts > 10) return ota_fail(req, h, buf, HTTPD_408_REQ_TIMEOUT, ESP_ERR_TIMEOUT, "Upload timed out");
             continue;
         }
         timeouts = 0;
-        if (n <= 0) return ota_fail(req, h, buf, HTTPD_500_INTERNAL_SERVER_ERROR, "Upload interrupted");
+        if (n <= 0) return ota_fail(req, h, buf, HTTPD_500_INTERNAL_SERVER_ERROR, ESP_FAIL, "Upload interrupted");
         if (!checked) {  // verify this is an ESP Tracker image before writing much
             size_t take = sizeof(hdr) - hlen < (size_t)n ? sizeof(hdr) - hlen : (size_t)n;
             memcpy(hdr + hlen, buf, take);
@@ -1263,20 +1394,31 @@ static esp_err_t ota_post_inner(httpd_req_t *req)
                 const esp_app_desc_t *d = (const esp_app_desc_t *)(hdr + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t));
                 if (hdr[0] != ESP_IMAGE_HEADER_MAGIC || d->magic_word != ESP_APP_DESC_MAGIC_WORD ||
                     strncmp(d->project_name, esp_app_get_description()->project_name, sizeof(d->project_name)) != 0)
-                    return ota_fail(req, h, buf, HTTPD_400_BAD_REQUEST, "Not an ESP Tracker firmware image");
+                    return ota_fail(req, h, buf, HTTPD_400_BAD_REQUEST, ESP_ERR_INVALID_ARG, "Not an ESP Tracker firmware image");
                 checked = true;
             }
         }
-        if (esp_ota_write(h, buf, n) != ESP_OK)
-            return ota_fail(req, h, buf, HTTPD_500_INTERNAL_SERVER_ERROR, "Flash write failed");
+        const esp_err_t we = esp_ota_write(h, buf, n);
+        if (we != ESP_OK) return ota_fail(req, h, buf, HTTPD_500_INTERNAL_SERVER_ERROR, we, "Flash write failed");
         // a fast upload never blocks in recv: give core 0's idle task a tick now and then (task watchdog)
         if ((got / OTA_YIELD_BYTES) != ((got + n) / OTA_YIELD_BYTES)) vTaskDelay(1);
         got += n;
     }
     free(buf);
-    if (!checked) return ota_fail(req, h, NULL, HTTPD_400_BAD_REQUEST, "Image too short");
-    if (esp_ota_end(h) != ESP_OK) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Image verification failed");
-    if (esp_ota_set_boot_partition(part) != ESP_OK) return httpd_resp_send_500(req);
+    if (!checked) return ota_fail(req, h, NULL, HTTPD_400_BAD_REQUEST, ESP_ERR_INVALID_SIZE, "Image too short");
+    esp_err_t er = esp_ota_end(h);
+    if (er != ESP_OK) {
+        ota_note(er);
+        ESP_LOGW(TAG, "OTA image verification failed: %s", esp_err_to_name(er));
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Image verification failed");
+    }
+    er = esp_ota_set_boot_partition(part);
+    if (er != ESP_OK) {
+        ota_note(er);
+        ESP_LOGW(TAG, "OTA set boot partition failed: %s", esp_err_to_name(er));
+        return httpd_resp_send_500(req);
+    }
+    ota_note(ESP_OK);
     ESP_LOGI(TAG, "OTA ok: %u bytes -> %s, restarting", (unsigned)got, part->label);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
@@ -1392,7 +1534,7 @@ static cJSON *menu_to_json(void)
 }
 
 // Applies {apps:[{id,hidden}], start} (ids that are not listed apps are ignored)
-static void menu_apply_json(cJSON *j)
+static esp_err_t menu_apply_json(cJSON *j)
 {
     menu_cfg_t m;
     menucfg_get(&m);
@@ -1413,8 +1555,9 @@ static void menu_apply_json(cJSON *j)
     }
     cJSON *st = cJSON_GetObjectItem(j, "start");
     if (cJSON_IsNumber(st)) m.start_id = (st->valuedouble >= 1 && st->valuedouble <= 65535 && menu_find_app((uint16_t)st->valuedouble) >= 0) ? (uint16_t)st->valuedouble : 0;
-    menucfg_update(&m);
-    launcher_menu_changed();
+    const esp_err_t r = menucfg_update(&m);
+    if (r == ESP_OK) launcher_menu_changed();
+    return r;
 }
 
 static esp_err_t menu_get_h(httpd_req_t *req)
@@ -1427,9 +1570,10 @@ static esp_err_t menu_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
-    menu_apply_json(j);
+    if (!j) return ESP_OK;  // read_json has answered
+    const esp_err_t r = menu_apply_json(j);
     cJSON_Delete(j);
+    if (r != ESP_OK) return send_save_err(req, r, "menu");
     return send_json(req, menu_to_json());
 }
 
@@ -1455,7 +1599,7 @@ static cJSON *alarms_to_json(void)
     return o;
 }
 
-static void alarms_apply_json(cJSON *j)
+static esp_err_t alarms_apply_json(cJSON *j)
 {
     alarm_cfg_t c;
     alarm_get(&c);
@@ -1478,7 +1622,7 @@ static void alarms_apply_json(cJSON *j)
         if (cJSON_IsNumber(v)) c.world_tz[k] = (uint8_t)clampd(v->valuedouble, 255.0);
     }
     NUMI(j, "snooze_min", c.snooze_min);
-    alarm_set(&c);  // the component validates (hours, minutes, weekday mask, snooze 1..30)
+    return alarm_set(&c);  // the component validates (hours, minutes, weekday mask, snooze 1..30)
 }
 
 static esp_err_t alarms_get_h(httpd_req_t *req)
@@ -1494,9 +1638,10 @@ static esp_err_t alarms_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
-    alarms_apply_json(j);
+    if (!j) return ESP_OK;  // read_json has answered
+    const esp_err_t r = alarms_apply_json(j);
     cJSON_Delete(j);
+    if (r != ESP_OK) return send_save_err(req, r, "alarms");
     return send_json(req, alarms_to_json());
 }
 
@@ -1548,7 +1693,7 @@ static cJSON *cal_to_json(bool with_status)
 }
 
 // Absent URL keeps the stored one, a non-empty string replaces it, clear_url_N empties it.
-static void cal_apply_json(cJSON *j)
+static esp_err_t cal_apply_json(cJSON *j)
 {
     cal_cfg_t c;
     calfeed_get(&c);
@@ -1566,9 +1711,12 @@ static void cal_apply_json(cJSON *j)
         if (cJSON_IsTrue(cJSON_GetObjectItem(j, k))) c.url[i][0] = 0;
         snprintf(k, sizeof(k), "url_%d", i + 1);
         v = cJSON_GetObjectItem(j, k);
-        if (cJSON_IsString(v) && v->valuestring[0] && strlen(v->valuestring) < CAL_URL_MAX) strlcpy(c.url[i], v->valuestring, CAL_URL_MAX);
+        if (cJSON_IsString(v) && v->valuestring[0]) {
+            if (strlen(v->valuestring) >= CAL_URL_MAX) return ESP_ERR_INVALID_ARG;  // never store a cut address
+            strlcpy(c.url[i], v->valuestring, CAL_URL_MAX);
+        }
     }
-    calfeed_set(&c);  // the component sanitizes (lead 1..60, refresh 2..60, hours 0..23)
+    return calfeed_set(&c);  // the component sanitizes (lead 1..60, refresh 2..60, hours 0..23)
 }
 
 static esp_err_t cal_get_h(httpd_req_t *req)
@@ -1581,9 +1729,10 @@ static esp_err_t cal_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
-    cal_apply_json(j);
+    if (!j) return ESP_OK;  // read_json has answered
+    const esp_err_t r = cal_apply_json(j);
     cJSON_Delete(j);
+    if (r != ESP_OK) return send_save_err(req, r, "calendar settings");
     return send_json(req, cal_to_json(true));
 }
 
@@ -1595,7 +1744,6 @@ static esp_err_t cal_sync_post_h(httpd_req_t *req)
 }
 
 #define CAL_EVENTS_MAX 24
-#define CAL_TEST_TIMEOUT_MS 25000   // two sources at up to 15 s each; this only blocks this server's task, the other server keeps serving
 
 static esp_err_t cal_events_get_h(httpd_req_t *req)
 {
@@ -1616,16 +1764,26 @@ static esp_err_t cal_events_get_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
+// The test takes up to 25 s: POST /api/cal/test starts it (idempotent), GET returns the calendar status plus
+// "state":"idle|running|done" and, when done, "result":"ok|timeout|busy|error".
 static esp_err_t cal_test_post_h(httpd_req_t *req)
 {
     AUTH();
-    const esp_err_t r = calfeed_test(CAL_TEST_TIMEOUT_MS);
-    if (r == ESP_ERR_INVALID_STATE) {  // IDF has no HTTPD_409 constant
-        httpd_resp_set_status(req, "409 Conflict");
-        return httpd_resp_sendstr(req, "a test is already running");
-    }
+    if (webui_job_start(JOB_CAL_TEST) != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Cannot start the test");
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "state", "running");
+    return send_json(req, o);
+}
+
+static esp_err_t cal_test_get_h(httpd_req_t *req)
+{
+    AUTH();
+    esp_err_t r = ESP_OK;
+    const job_state_t st = webui_job_state(JOB_CAL_TEST, &r);
     cJSON *o = cal_to_json(true);
-    cJSON_AddStringToObject(o, "result", r == ESP_OK ? "ok" : "error");
+    cJSON_AddStringToObject(o, "state", job_state_name(st));
+    if (st == JOB_DONE)
+        cJSON_AddStringToObject(o, "result", r == ESP_OK ? "ok" : r == ESP_ERR_TIMEOUT ? "timeout" : r == ESP_ERR_INVALID_STATE ? "busy" : "error");
     return send_json(req, o);
 }
 
@@ -1640,7 +1798,7 @@ static esp_err_t notify_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    if (!j) return ESP_OK;  // read_json has answered
     char title[64] = "Test", text[160] = "";
     FSTR(j, "title", title);
     FSTR(j, "text", text);
@@ -1757,6 +1915,39 @@ static esp_err_t diag_get_h(httpd_req_t *req)
             cJSON_AddItemToArray(mbt, cJSON_CreateString(a));
         }
     }
+    {   // tile overlays, sound and calendar sync health: counters that explain a missing overlay, a silent alarm or skipped events
+        weather_diag_t wd;
+        weather_diag_get(&wd);
+        cJSON *wo = cJSON_AddObjectToObject(o, "weather_tiles");
+        cJSON_AddNumberToObject(wo, "ok", wd.tiles_ok);
+        cJSON_AddNumberToObject(wo, "not_found", wd.tiles_404);
+        cJSON_AddNumberToObject(wo, "decode_fail", wd.decode_fail);
+        cJSON_AddNumberToObject(wo, "net_errors", wd.net_errors);
+        cJSON_AddNumberToObject(wo, "queue_full", wd.queue_full);
+        cJSON *mo = cJSON_AddObjectToObject(o, "map_tiles");
+        cJSON_AddNumberToObject(mo, "task_stack_free", maptiles_diag_stack_free());
+        cJSON_AddNumberToObject(mo, "queue_drops", maptiles_diag_queue_drops());
+        uint32_t played, failed;
+        sound_get_stats(&played, &failed);
+        cJSON *so = cJSON_AddObjectToObject(o, "sound");
+        cJSON_AddNumberToObject(so, "played", played);
+        cJSON_AddNumberToObject(so, "failed", failed);
+        calfeed_status_t cs;
+        calfeed_status(&cs);
+        cJSON_AddNumberToObject(o, "calendar_skipped_rules", cs.skipped_rules);
+    }
+    {   // outcome of the last firmware upload / restore (last_ms 0 = none since boot)
+        cJSON *oo = cJSON_AddObjectToObject(o, "ota");
+        cJSON_AddNumberToObject(oo, "last_result", s_ota_diag.last_result);
+        cJSON_AddStringToObject(oo, "last_name", esp_err_to_name(s_ota_diag.last_result));
+        cJSON_AddNumberToObject(oo, "last_ms", (double)s_ota_diag.last_ms);
+        cJSON *ro = cJSON_AddObjectToObject(o, "restore");
+        cJSON_AddNumberToObject(ro, "last_result", s_restore_diag.last_result);
+        cJSON_AddStringToObject(ro, "last_name", esp_err_to_name(s_restore_diag.last_result));
+        cJSON_AddNumberToObject(ro, "last_ms", (double)s_restore_diag.last_ms);
+        cJSON_AddNumberToObject(ro, "applied", s_restore_diag.n_applied);
+        cJSON_AddNumberToObject(ro, "failed", s_restore_diag.n_failed);
+    }
 #if (configUSE_TRACE_FACILITY == 1)
     cJSON *tasks = cJSON_AddArrayToObject(o, "tasks");
     UBaseType_t n = uxTaskGetNumberOfTasks();
@@ -1810,83 +2001,122 @@ static esp_err_t backup_get_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
-#define RESTORE_MAX 12288
+static bool ha_url_same(const char *a, const char *b)  // the same address, ignoring trailing slashes (ha_cfg_set strips them too)
+{
+    size_t la = strlen(a), lb = strlen(b);
+    while (la > 8 && a[la - 1] == '/') la--;
+    while (lb > 8 && b[lb - 1] == '/') lb--;
+    return la == lb && !strncmp(a, b, la);
+}
+
+// A backup has no token. A different address would make the board send the stored token to a new host, so it is only taken
+// together with a token in the same file; otherwise the Home Assistant part is refused (ESP_ERR_INVALID_STATE).
+static esp_err_t restore_ha(cJSON *part)
+{
+    const cJSON *url = cJSON_GetObjectItem(part, "url"), *tok = cJSON_GetObjectItem(part, "token");
+    if (cJSON_IsString(url) && url->valuestring[0] && !(cJSON_IsString(tok) && tok->valuestring[0])) {
+        ha_cfg_view_t v;
+        ha_cfg_get(&v);
+        if (!ha_url_same(v.url, url->valuestring)) return ESP_ERR_INVALID_STATE;
+    }
+    return ha_apply_body(part, true);
+}
+
+// Records the outcome of one backup part: applied (name) or failed ({part, err}).
+static void restore_note(cJSON *applied, cJSON *failed, const char *part, esp_err_t r)
+{
+    if (r == ESP_OK) {
+        cJSON_AddItemToArray(applied, cJSON_CreateString(part));
+        return;
+    }
+    ESP_LOGW(TAG, "restore: %s not applied: %s", part, esp_err_to_name(r));
+    cJSON *f = cJSON_CreateObject();
+    cJSON_AddStringToObject(f, "part", part);
+    cJSON_AddStringToObject(f, "err", r == ESP_ERR_INVALID_STATE ? "needs the access token: set the address and token in the panel" : esp_err_to_name(r));
+    cJSON_AddItemToArray(failed, f);
+    if (s_restore_diag.last_result == ESP_OK) s_restore_diag.last_result = r;  // the first failure is the one kept
+}
+
+static esp_err_t restore_settings(cJSON *part)
+{
+    settings_t st;
+    settings_get(&st);
+    if (settings_apply_json(part, &st)) return ESP_ERR_INVALID_ARG;
+    return settings_update(&st);
+}
+
+static esp_err_t restore_ui(cJSON *part)
+{
+    ui_cfg_t u;
+    uicfg_get(&u);
+    ui_apply_json(part, &u);
+    return uicfg_update(&u);
+}
+
+static esp_err_t restore_flights(cJSON *part)
+{
+    flight_cfg_t fc;
+    flights_cfg_get(&fc);
+    if (fcfg_apply_json(part, &fc)) return ESP_ERR_INVALID_ARG;
+    return flights_cfg_set(&fc);
+}
+
+static const struct {
+    const char *key;   // member of the backup file
+    const char *name;  // shown to the user
+    esp_err_t (*apply)(cJSON *part);
+} RESTORE_PARTS[] = {
+    {"settings", "settings", restore_settings}, {"ui", "display and clock", restore_ui},
+    {"flights", "radar", restore_flights},      {"menu", "menu", menu_apply_json},
+    {"alarms", "alarms", alarms_apply_json},    {"calendar", "calendar", cal_apply_json},  // no url_N in a backup: stored addresses stay
+    {"ha", "home assistant", restore_ha},
+};
+
+// Answer: {"ok":bool (something applied, nothing failed), "applied":[names], "failed":[{part, err}]}
 static esp_err_t restore_post_h(httpd_req_t *req)
 {
     AUTH();
-    if (req->content_len == 0 || req->content_len > RESTORE_MAX) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "backup file too large or empty");
-    char *buf = heap_caps_malloc(req->content_len + 1, MALLOC_CAP_SPIRAM);
-    if (!buf) return httpd_resp_send_500(req);
-    size_t got = 0;
-    while (got < req->content_len) {
-        int n = httpd_req_recv(req, buf + got, req->content_len - got);
-        if (n <= 0) { heap_caps_free(buf); return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "upload interrupted"); }
-        got += (size_t)n;
-    }
-    buf[got] = 0;
-    cJSON *root = cJSON_Parse(buf);
-    heap_caps_free(buf);
-    cJSON *fmt = root ? cJSON_GetObjectItem(root, "format") : NULL;
+    cJSON *root = read_json(req);
+    if (!root) return ESP_OK;  // read_json has answered
+    cJSON *fmt = cJSON_GetObjectItem(root, "format");
     if (!cJSON_IsString(fmt) || strcmp(fmt->valuestring, "esp-tracker-backup")) {
         cJSON_Delete(root);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "not an ESP Tracker backup file");
     }
     cJSON *res = cJSON_CreateObject();
     cJSON *applied = cJSON_AddArrayToObject(res, "applied");
-    cJSON *part;
-    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "settings"))) {
-        settings_t st;
-        settings_get(&st);
-        settings_apply_json(part, &st);
-        settings_update(&st);  // sanitizers clamp out-of-range values
-        cJSON_AddItemToArray(applied, cJSON_CreateString("settings"));
-    }
-    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "ui"))) {
-        ui_cfg_t u;
-        uicfg_get(&u);
-        ui_apply_json(part, &u);
-        uicfg_update(&u);
-        cJSON_AddItemToArray(applied, cJSON_CreateString("display and clock"));
-    }
-    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "flights"))) {
-        flight_cfg_t fc;
-        flights_cfg_get(&fc);
-        fcfg_apply_json(part, &fc);
-        flights_cfg_set(&fc);
-        cJSON_AddItemToArray(applied, cJSON_CreateString("radar"));
-    }
-    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "menu"))) {
-        menu_apply_json(part);
-        cJSON_AddItemToArray(applied, cJSON_CreateString("menu"));
-    }
-    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "alarms"))) {
-        alarms_apply_json(part);
-        cJSON_AddItemToArray(applied, cJSON_CreateString("alarms"));
-    }
-    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "calendar"))) {
-        cal_apply_json(part);  // no url_N in a backup, so the stored addresses stay
-        cJSON_AddItemToArray(applied, cJSON_CreateString("calendar"));
-    }
-    if (cJSON_IsObject(part = cJSON_GetObjectItem(root, "ha"))) {
-        if (ha_apply_body(part, true)) cJSON_AddItemToArray(applied, cJSON_CreateString("home assistant"));  // keeps the stored token
+    cJSON *failed = cJSON_AddArrayToObject(res, "failed");
+    s_restore_diag.last_result = ESP_OK;
+    for (size_t i = 0; i < sizeof(RESTORE_PARTS) / sizeof(RESTORE_PARTS[0]); i++) {
+        cJSON *part = cJSON_GetObjectItem(root, RESTORE_PARTS[i].key);
+        if (cJSON_IsObject(part)) restore_note(applied, failed, RESTORE_PARTS[i].name, RESTORE_PARTS[i].apply(part));
     }
     cJSON_Delete(root);
-    launcher_refresh_brightness();
-    launcher_fit_changed();
-    bg_image_changed(false);
-    flights_refresh_now();
-    cJSON_AddBoolToObject(res, "ok", cJSON_GetArraySize(applied) > 0);
+    const int na = cJSON_GetArraySize(applied), nf = cJSON_GetArraySize(failed);
+    s_restore_diag.n_applied = na;
+    s_restore_diag.n_failed = nf;
+    s_restore_diag.last_ms = esp_timer_get_time() / 1000;
+    ESP_LOGI(TAG, "restore: %d part(s) applied, %d failed", na, nf);
+    if (na > 0) {
+        launcher_refresh_brightness();
+        launcher_fit_changed();
+        bg_image_changed(false);
+        flights_refresh_now();
+    }
+    cJSON_AddBoolToObject(res, "ok", na > 0 && nf == 0);
     return send_json(req, res);
 }
 
+
 // ---------- restore defaults, per area. Kept on purpose: location, Wi-Fi, passwords, time zone, rotation and screen fit (they
 // describe this board and this place, not a look), alarms and Home Assistant. ----------
-static void defaults_radar(void)
+static esp_err_t defaults_radar(void)
 {
     flight_cfg_t old, fc;
     flights_cfg_get(&old);
     flights_cfg_defaults(&fc);
-    flights_cfg_set(&fc);
+    esp_err_t r = flights_cfg_set(&fc);
+    if (r != ESP_OK) return r;
     tiles_follow_cfg(old.map_kind);
     settings_t d, s;
     settings_defaults(&d);
@@ -1894,10 +2124,10 @@ static void defaults_radar(void)
     s.radius_nm = d.radius_nm;
     s.refresh_s = d.refresh_s;
     s.flights_demo = d.flights_demo;
-    settings_update(&s);
+    return settings_update(&s);
 }
 
-static void defaults_display(void)
+static esp_err_t defaults_display(void)
 {
     ui_cfg_t d, u;
     uicfg_defaults(&d);
@@ -1906,25 +2136,27 @@ static void defaults_display(void)
     d.fit_inset = u.fit_inset;
     d.fit_dx = u.fit_dx;
     d.fit_dy = u.fit_dy;
-    uicfg_update(&d);
+    esp_err_t r = uicfg_update(&d);
+    if (r != ESP_OK) return r;
     settings_t sd, s;
     settings_defaults(&sd);
     settings_get(&s);
     s.brightness = sd.brightness;
     s.saver_s = sd.saver_s;
-    settings_update(&s);
+    return settings_update(&s);
 }
 
-static void defaults_menu(void)
+static esp_err_t defaults_menu(void)
 {
     menu_cfg_t m = {.version = 1};  // no entries: every app in registration order, visible; the board starts on the menu
-    menucfg_update(&m);
-    launcher_menu_changed();
+    const esp_err_t r = menucfg_update(&m);
+    if (r == ESP_OK) launcher_menu_changed();
+    return r;
 }
 
 static const struct {
     const char *name;
-    void (*apply)(void);
+    esp_err_t (*apply)(void);
 } DEFAULT_AREAS[] = {{"radar", defaults_radar}, {"display", defaults_display}, {"menu", defaults_menu}};
 
 static bool json_has_string(const cJSON *arr, const char *s)
@@ -1934,12 +2166,12 @@ static bool json_has_string(const cJSON *arr, const char *s)
     return false;
 }
 
-// POST {"parts":["radar","display","menu"]} -> {"applied":[...],"ok":true}
+// POST {"parts":["radar","display","menu"]} -> {"applied":[...],"failed":[{part, err}],"ok":bool}
 static esp_err_t defaults_post_h(httpd_req_t *req)
 {
     AUTH();
     cJSON *j = read_json(req);
-    if (!j) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+    if (!j) return ESP_OK;  // read_json has answered
     const cJSON *parts = cJSON_GetObjectItem(j, "parts");
     if (!cJSON_IsArray(parts)) {
         cJSON_Delete(j);
@@ -1947,17 +2179,26 @@ static esp_err_t defaults_post_h(httpd_req_t *req)
     }
     cJSON *res = cJSON_CreateObject();
     cJSON *applied = cJSON_AddArrayToObject(res, "applied");
+    cJSON *failed = cJSON_AddArrayToObject(res, "failed");
     for (size_t i = 0; i < sizeof(DEFAULT_AREAS) / sizeof(DEFAULT_AREAS[0]); i++) {
         if (!json_has_string(parts, DEFAULT_AREAS[i].name)) continue;
-        DEFAULT_AREAS[i].apply();
-        cJSON_AddItemToArray(applied, cJSON_CreateString(DEFAULT_AREAS[i].name));
+        const esp_err_t r = DEFAULT_AREAS[i].apply();
+        if (r == ESP_OK) {
+            cJSON_AddItemToArray(applied, cJSON_CreateString(DEFAULT_AREAS[i].name));
+        } else {
+            ESP_LOGW(TAG, "defaults: %s not applied: %s", DEFAULT_AREAS[i].name, esp_err_to_name(r));
+            cJSON *f = cJSON_CreateObject();
+            cJSON_AddStringToObject(f, "part", DEFAULT_AREAS[i].name);
+            cJSON_AddStringToObject(f, "err", esp_err_to_name(r));
+            cJSON_AddItemToArray(failed, f);
+        }
     }
     cJSON_Delete(j);
     launcher_refresh_brightness();
     launcher_fit_changed();
     bg_image_changed(false);
     flights_refresh_now();
-    cJSON_AddBoolToObject(res, "ok", cJSON_GetArraySize(applied) > 0);
+    cJSON_AddBoolToObject(res, "ok", cJSON_GetArraySize(applied) > 0 && cJSON_GetArraySize(failed) == 0);
     return send_json(req, res);
 }
 
@@ -1967,6 +2208,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/settings", .method = HTTP_POST, .handler = settings_post_h},
     {.uri = "/api/wifi", .method = HTTP_POST, .handler = wifi_post_h},
     {.uri = "/api/wifi/scan", .method = HTTP_GET, .handler = scan_get_h},
+    {.uri = "/api/wifi/scan", .method = HTTP_POST, .handler = scan_post_h},
     {.uri = "/api/wifi/networks", .method = HTTP_GET, .handler = wifi_networks_get_h},
     {.uri = "/api/wifi/forget", .method = HTTP_POST, .handler = wifi_forget_post_h},
     {.uri = "/api/gps", .method = HTTP_GET, .handler = gps_get_h},
@@ -1980,6 +2222,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/ha", .method = HTTP_POST, .handler = ha_post_h},
     {.uri = "/api/ha/test", .method = HTTP_POST, .handler = ha_test_post_h},
     {.uri = "/api/ha/lights", .method = HTTP_GET, .handler = ha_lights_get_h},
+    {.uri = "/api/ha/lights", .method = HTTP_POST, .handler = ha_lights_post_h},
     {.uri = "/api/open", .method = HTTP_POST, .handler = open_app_h},
     {.uri = "/api/screenshot", .method = HTTP_GET, .handler = screenshot_h},
     {.uri = "/api/gap", .method = HTTP_POST, .handler = gap_post_h},
@@ -1993,6 +2236,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/cal/sync", .method = HTTP_POST, .handler = cal_sync_post_h},
     {.uri = "/api/cal/events", .method = HTTP_GET, .handler = cal_events_get_h},
     {.uri = "/api/cal/test", .method = HTTP_POST, .handler = cal_test_post_h},
+    {.uri = "/api/cal/test", .method = HTTP_GET, .handler = cal_test_get_h},
     {.uri = "/api/cal/wipe", .method = HTTP_POST, .handler = cal_wipe_post_h},
     {.uri = "/api/notify", .method = HTTP_POST, .handler = notify_post_h},
     {.uri = "/api/pc", .method = HTTP_GET, .handler = pc_get_h},
@@ -2026,6 +2270,8 @@ extern const uint8_t server_key_pem_end[] asm("_binary_server_key_pem_end");
 
 esp_err_t webui_start(void)
 {
+    esp_err_t err = webui_jobs_init();
+    if (err != ESP_OK) return err;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.max_uri_handlers = 56;  // 48 were exactly used up by the table
     cfg.max_open_sockets = 4;
@@ -2033,7 +2279,7 @@ esp_err_t webui_start(void)
     cfg.stack_size = 8192;
     cfg.uri_match_fn = httpd_uri_match_wildcard;
     httpd_handle_t srv;
-    esp_err_t err = httpd_start(&srv, &cfg);
+    err = httpd_start(&srv, &cfg);
     if (err != ESP_OK) return err;
     history_start();  // failure is logged inside; the panel then gets an empty history
     register_all(srv);

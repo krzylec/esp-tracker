@@ -18,7 +18,7 @@ typedef struct {
     uint8_t min;    // 0..59
     uint8_t days;   // weekday mask: bit0 = Monday ... bit6 = Sunday, 0 = every day
     uint8_t on;     // 1 = enabled
-    char label[16]; // optional name shown on the ringing screen
+    char label[16]; // optional name shown on the ringing screen; printable ASCII only (alarm_set drops other bytes: the fonts lack the glyphs)
 } alarm_entry_t;
 
 typedef struct {

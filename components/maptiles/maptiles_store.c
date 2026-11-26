@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include "maptiles_internal.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -121,9 +122,10 @@ static bool write_file(const char *path, const uint8_t *data, size_t len)
 {
     FILE *f = fopen(path, "wb");
     const size_t w = f ? fwrite(data, 1, len, f) : 0;
-    if (f) fclose(f);
-    if (w == len) return true;
-    remove(path);  // ran out of space half way through: drop the partial file
+    const bool closed = f && fclose(f) == 0;  // SPIFFS can report a failed flush only here
+    struct stat st;
+    if (w == len && closed && stat(path, &st) == 0 && (size_t)st.st_size == len) return true;
+    remove(path);  // ran out of space half way through, or the file is not the size written: drop it
     return false;
 }
 

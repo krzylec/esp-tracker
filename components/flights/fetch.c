@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <math.h>
 #include "flights_internal.h"
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
@@ -26,6 +27,20 @@ static void copy_str(char *dst, size_t n, const cJSON *item)
     for (int i = (int)strlen(dst) - 1; i >= 0 && dst[i] == ' '; i--) dst[i] = 0;  // callsigns are space padded
 }
 
+// JSON numbers come from the network: bound them before any cast to int (a cast of an out-of-range double is undefined)
+static int clamp_int(double v, int lo, int hi)
+{
+    if (!(v > lo)) return lo;  // also NaN
+    return v > hi ? hi : (int)v;
+}
+
+static float norm_track(double v)
+{
+    if (!(v > -1e6 && v < 1e6)) return 0;  // NaN / absurd
+    float t = (float)fmod(v, 360.0);
+    return t < 0 ? t + 360.0f : t;
+}
+
 static bool is_emergency_squawk(const char *sq)
 {
     return !strcmp(sq, "7500") || !strcmp(sq, "7600") || !strcmp(sq, "7700");
@@ -36,6 +51,7 @@ static bool parse_aircraft(const cJSON *it, aircraft_t *p)
 {
     const cJSON *la = cJSON_GetObjectItem(it, "lat"), *lo = cJSON_GetObjectItem(it, "lon");
     if (!cJSON_IsNumber(la) || !cJSON_IsNumber(lo)) return false;
+    if (!(la->valuedouble >= -90.0 && la->valuedouble <= 90.0 && lo->valuedouble >= -180.0 && lo->valuedouble <= 180.0)) return false;
     memset(p, 0, sizeof(*p));
     copy_str(p->hex, sizeof(p->hex), cJSON_GetObjectItem(it, "hex"));
     copy_str(p->callsign, sizeof(p->callsign), cJSON_GetObjectItem(it, "flight"));
@@ -47,16 +63,16 @@ static bool parse_aircraft(const cJSON *it, aircraft_t *p)
     p->lon = lo->valuedouble;
     const cJSON *alt = cJSON_GetObjectItem(it, "alt_baro");
     p->alt_ft = -1;
-    if (cJSON_IsNumber(alt)) p->alt_ft = (int)alt->valuedouble;
+    if (cJSON_IsNumber(alt)) p->alt_ft = clamp_int(alt->valuedouble, -2000, 100000);
     else if (cJSON_IsString(alt) && !strcmp(alt->valuestring, "ground")) { p->alt_ft = 0; p->on_ground = true; }
     const cJSON *gs = cJSON_GetObjectItem(it, "gs"), *tr = cJSON_GetObjectItem(it, "track");
-    p->gs_kn = cJSON_IsNumber(gs) ? (float)gs->valuedouble : 0;
-    p->track = cJSON_IsNumber(tr) ? (float)tr->valuedouble : 0;
+    p->gs_kn = cJSON_IsNumber(gs) ? (float)clamp_int(gs->valuedouble, 0, 5000) : 0;
+    p->track = cJSON_IsNumber(tr) ? norm_track(tr->valuedouble) : 0;
     const cJSON *vs = cJSON_GetObjectItem(it, "baro_rate");
     if (!cJSON_IsNumber(vs)) vs = cJSON_GetObjectItem(it, "geom_rate");
-    p->vs_fpm = cJSON_IsNumber(vs) ? (int)vs->valuedouble : 0;
+    p->vs_fpm = cJSON_IsNumber(vs) ? clamp_int(vs->valuedouble, -30000, 30000) : 0;
     const cJSON *db = cJSON_GetObjectItem(it, "dbFlags");
-    if (cJSON_IsNumber(db) && ((int)db->valuedouble & 1)) p->flags |= FLIGHT_F_MILITARY;
+    if (cJSON_IsNumber(db) && (clamp_int(db->valuedouble, 0, 0xFFFF) & 1)) p->flags |= FLIGHT_F_MILITARY;
     if (is_emergency_squawk(p->squawk)) p->flags |= FLIGHT_F_EMERGENCY;
     if (!p->callsign[0]) strlcpy(p->callsign, p->hex, sizeof(p->callsign));
     p->category = flights_classify(p->cat, p->type, p->flags);
@@ -74,15 +90,23 @@ static int parse_body(const char *body, double clat, double clon, int view_nm, a
     const cJSON *ac = cJSON_GetObjectItem(root, "ac");
     if (!cJSON_IsArray(ac)) ac = cJSON_GetObjectItem(root, "aircraft");  // tar1090 / dump1090 style
     if (!cJSON_IsArray(ac)) { cJSON_Delete(root); flights_set_status(false, "Unexpected reply"); return -1; }
-    int n = 0;
+    int n = 0, dropped = 0;
     const cJSON *it;
+    aircraft_t cand;
     cJSON_ArrayForEach(it, ac) {
-        if (n >= max) break;
-        aircraft_t *p = &out[n];
-        if (!parse_aircraft(it, p)) continue;
-        flights_rel_pos(clat, clon, p->lat, p->lon, &p->dist_nm, &p->brg);
-        if (p->dist_nm > view_nm * 1.5f + 5) continue;  // custom feeds may return everything they know
-        n++;
+        if (!parse_aircraft(it, &cand)) continue;
+        flights_rel_pos(clat, clon, cand.lat, cand.lon, &cand.dist_nm, &cand.brg);
+        if (cand.dist_nm > view_nm * 1.5f + 5) continue;  // custom feeds may return everything they know
+        if (n < max) { out[n++] = cand; continue; }
+        int far = 0;  // full: the farthest aircraft makes room for a nearer one
+        for (int i = 1; i < n; i++)
+            if (out[i].dist_nm > out[far].dist_nm) far = i;
+        if (cand.dist_nm < out[far].dist_nm) out[far] = cand;
+        dropped++;
+    }
+    if (dropped) {
+        static bool warned;  // once: the cap is a configuration matter, not a per-cycle event
+        if (!warned) { warned = true; ESP_LOGW(TAG, "feed holds more aircraft than the %d slots: keeping the nearest", max); }
     }
     cJSON_Delete(root);
     return n;
@@ -200,13 +224,18 @@ static char *read_body(esp_http_client_handle_t cl)
         flights_set_status(false, code == 429 ? "Rate limited (HTTP 429)" : "HTTP error %d", code);
         return NULL;
     }
-    int cap = clen > 0 ? clen + 1 : BODY_CHUNK;
+    const bool known = clen > 0;
+    int cap = known ? clen + 1 : BODY_CHUNK;
     if (cap > MAX_BODY) { flights_set_status(false, "Too much data: lower radius"); return NULL; }
     char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!buf) { flights_set_status(false, "Out of memory"); return NULL; }
     int total = 0;
     for (;;) {
-        if (total + 1 >= cap) {  // unknown length (chunked): grow
+        if (known && total >= clen) {  // everything announced has arrived
+            buf[total] = 0;
+            return buf;
+        }
+        if (!known && total + 1 >= cap) {  // unknown length (chunked): grow
             int ncap = cap * 2;
             if (ncap > MAX_BODY) { flights_set_status(false, "Too much data: lower radius"); break; }
             char *nb = heap_caps_realloc(buf, ncap, MALLOC_CAP_SPIRAM);

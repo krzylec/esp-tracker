@@ -62,6 +62,11 @@ typedef struct {
 } maptiles_stats_t;
 void maptiles_get_stats(maptiles_stats_t *out);
 
+/** Diagnostics for /api/status or /api/diag: the tile task's stack that was never used (bytes; 0 = no task), and the tile requests
+ *  dropped because the queue was full (since boot). */
+uint32_t maptiles_diag_stack_free(void);
+uint32_t maptiles_diag_queue_drops(void);
+
 /** Increases whenever a tile finished loading: redraw the map when it changes. */
 uint32_t maptiles_generation(void);
 

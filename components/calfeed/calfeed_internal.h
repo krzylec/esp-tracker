@@ -31,7 +31,7 @@ typedef struct {
 } cal_event_t;
 
 // ---------- ics_time.c ----------
-typedef enum { CAL_DST_NONE, CAL_DST_EU, CAL_DST_US } cal_dst_t;
+typedef enum { CAL_DST_NONE, CAL_DST_EU, CAL_DST_US, CAL_DST_AU, CAL_DST_NZ } cal_dst_t;
 typedef struct {
     int16_t std_min;                   // standard time offset from UTC in minutes
     uint8_t dst;                       // cal_dst_t
@@ -44,6 +44,8 @@ typedef struct {
 } cal_dt_t;
 
 int64_t cal_days_from_civil(int y, int m, int d);
+void cal_civil_from_days(int64_t days, int *y, int *m, int *d);
+int cal_days_in_month(int year, int month);
 int64_t cal_floor_div(int64_t a, int64_t b);
 int cal_weekday(int64_t day);                              // 0 = Monday
 bool cal_parse_dt(const char *v, cal_dt_t *out);           // YYYYMMDD, YYYYMMDDTHHMMSS[Z]
@@ -59,8 +61,8 @@ typedef struct {
     int32_t local_off_sec;             // device zone, used for floating times and unknown TZIDs
 } ics_window_t;
 
-/** Parses `data` (NUL-terminated ICS text, `len` bytes) and fills `out` with occurrences in the window, sorted by start. */
-int ics_parse(const char *data, size_t len, const ics_window_t *w, cal_event_t *out, int max);
+/** Parses `data` (NUL-terminated ICS text, `len` bytes) and fills `out` with occurrences in the window, sorted by start. `skipped` (may be NULL) gets the number of recurring events left out because of an unsupported RRULE. */
+int ics_parse(const char *data, size_t len, const ics_window_t *w, cal_event_t *out, int max, int *skipped);
 
 // ---------- fetch.c ----------
 typedef struct {

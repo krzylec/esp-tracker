@@ -12,6 +12,7 @@
 #include "settings.h"
 #include "timesync.h"
 #include "alarm.h"
+#include "calfeed.h"
 #include "ui_geom.h"
 
 #define C 233  // screen center
@@ -183,18 +184,20 @@ static void days_text(uint8_t d, char *b, size_t n)
         if (d & (1 << i)) { strlcat(b, N[i], n); strlcat(b, " ", n); }
 }
 
-// local time shown in another time zone (TZ is switched for the call and restored; called only from the LVGL thread)
+static const char *TAG_CLK = "clock";
+
+// Local time shown in another time zone. Computed from the zone's POSIX rule, never by switching the process TZ (that raced with
+// mktime / localtime in the other tasks). A broken rule string falls back to UTC and is logged once.
 static void time_in_tz(int idx, time_t now, struct tm *out)
 {
-    const char *old = getenv("TZ");
-    char saved[64];
-    saved[0] = 0;
-    if (old) strlcpy(saved, old, sizeof(saved));
-    setenv("TZ", settings_tz_posix(idx), 1);
-    tzset();
-    localtime_r(&now, out);
-    if (old) setenv("TZ", saved, 1); else unsetenv("TZ");
-    tzset();
+    static bool s_warned;
+    int32_t off = 0;
+    if (!calfeed_tz_offset(settings_tz_posix(idx), now, &off) && !s_warned) {
+        s_warned = true;
+        ESP_LOGW(TAG_CLK, "world clock: unreadable zone rule for index %d, showing UTC", idx);
+    }
+    const time_t shifted = now + off;
+    gmtime_r(&shifted, out);
 }
 
 // ---------- page 0: bouncing digital block (CLOCK_POS_BOUNCE) ----------
@@ -209,7 +212,6 @@ static void time_in_tz(int idx, time_t now, struct tm *out)
 #define BOUNCE_MAX_DT_MS 200     // clamp after a stall so the block does not jump
 #define BOUNCE_START_SPREAD 41   // random start offset within +-40 px
 
-static const char *TAG_CLK = "clock";
 static bool s_bounce;
 static int s_bx, s_by, s_bvx, s_bvy;  // offset from the layout position [1/16 px] and velocity [1/16 px/s]
 static int s_b_hw, s_b_top, s_b_bot;  // block extent relative to the screen center: half width, top and bottom edge [px]
@@ -391,9 +393,8 @@ static void build_clock(lv_obj_t *p)
 static void world_update(void)
 {
     time_t now = time(NULL);
-    bool ok = now > 1700000000;
     struct tm loc;
-    if (ok) localtime_r(&now, &loc);
+    const bool ok = timesync_get(&loc) && now > 0;   // false until SNTP set the clock
     alarm_cfg_t c;
     alarm_get(&c);
     ui_cfg_t u;
@@ -809,8 +810,23 @@ static void clock_destroy(void)
     }
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
     s_ed_idx = -1;
-    // the launcher deletes the screen and all objects on it
+    // the launcher deletes the screen and all objects on it: drop every pointer to them (the stopwatch and the last timer length stay)
     memset(s_pg, 0, sizeof(s_pg));
+    memset(s_dot, 0, sizeof(s_dot));
+    memset(s_w_name, 0, sizeof(s_w_name));
+    memset(s_w_time, 0, sizeof(s_w_time));
+    memset(s_w_day, 0, sizeof(s_w_day));
+    memset(s_sw_laps, 0, sizeof(s_sw_laps));
+    memset(s_al_time, 0, sizeof(s_al_time));
+    memset(s_al_days, 0, sizeof(s_al_days));
+    memset(s_al_sw, 0, sizeof(s_al_sw));
+    memset(s_ed_day, 0, sizeof(s_ed_day));
+    s_dots = s_time = s_sec = s_date = s_zone = s_wait = NULL;
+    s_face = s_hand_h = s_hand_m = s_hand_s = NULL;
+    s_sw_time = s_sw_start_lbl = s_sw_lap_lbl = s_tm_time = s_tm_start_lbl = NULL;
+    s_ed = s_ed_title = s_ed_time = NULL;
+    s_page = 0;
+    s_last_sec = -1;
 }
 
 static void icon_clock(lv_layer_t *layer, const lv_area_t *area, uint32_t color)

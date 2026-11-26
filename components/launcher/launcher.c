@@ -179,15 +179,17 @@ void launcher_home(void)
 {
     bsp_display_lock(-1);
     lv_display_trigger_activity(NULL);  // BOOT press counts as activity (wakes the screensaver)
-    lv_async_call(async_home, NULL);
+    const lv_result_t res = lv_async_call(async_home, NULL);
     bsp_display_unlock();
+    if (res != LV_RESULT_OK) ESP_LOGW(TAG, "go-home request dropped (lv_async_call failed)");
 }
 
 void launcher_open(int index)
 {
     bsp_display_lock(-1);
-    lv_async_call(async_open, (void *)(intptr_t)index);
+    const lv_result_t res = lv_async_call(async_open, (void *)(intptr_t)index);
     bsp_display_unlock();
+    if (res != LV_RESULT_OK) ESP_LOGW(TAG, "open-app %d request dropped (lv_async_call failed)", index);
 }
 
 void launcher_wake(void) { lv_display_trigger_activity(NULL); }
@@ -401,14 +403,28 @@ static void idle_tick(lv_timer_t *t)
     }
 }
 
+#define BOOT_TASK_STACK 4096  // PSRAM; launcher_home() runs LVGL object code on this task
+#define STACK_FREE_WARN_PCT 25
+
 static void boot_task(void *arg)
 {
+    bool stack_logged = false;
     gpio_config_t io = {.pin_bit_mask = 1ULL << BOOT_BTN, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE};
     gpio_config(&io);
     bool prev = true;
     for (;;) {
         bool lvl = gpio_get_level(BOOT_BTN);
-        if (prev && !lvl) launcher_home();
+        if (prev && !lvl) {
+            launcher_home();
+            if (!stack_logged) {  // measured once, after the deepest path this task runs
+                stack_logged = true;
+                const uint32_t free_b = uxTaskGetStackHighWaterMark(NULL);
+                if (free_b * 100 < BOOT_TASK_STACK * STACK_FREE_WARN_PCT)
+                    ESP_LOGW(TAG, "boot_btn stack: only %u of %d bytes were never used", (unsigned)free_b, BOOT_TASK_STACK);
+                else
+                    ESP_LOGI(TAG, "boot_btn stack: %u of %d bytes never used", (unsigned)free_b, BOOT_TASK_STACK);
+            }
+        }
         prev = lvl;
         vTaskDelay(pdMS_TO_TICKS(30));
     }
@@ -424,8 +440,9 @@ static void menu_changed_async(void *arg)
 void launcher_menu_changed(void)
 {
     bsp_display_lock(-1);
-    lv_async_call(menu_changed_async, NULL);
+    const lv_result_t res = lv_async_call(menu_changed_async, NULL);
     bsp_display_unlock();
+    if (res != LV_RESULT_OK) ESP_LOGW(TAG, "menu refresh could not be queued (lv_async_call failed): the menu updates on the next rebuild");
 }
 
 // Runs the apps' prepare() hooks once, a few seconds after boot, from a short-lived low-priority task (PSRAM stack).
@@ -457,9 +474,12 @@ void launcher_start(void)
 
     bool any_prepare = false;
     for (int i = 0; i < s_n; i++) any_prepare |= s_apps[i]->prepare != NULL;
-    if (any_prepare) xTaskCreatePinnedToCoreWithCaps(prepare_task, "prepare", 4096, NULL, 1, NULL, 0, MALLOC_CAP_SPIRAM);
+    if (any_prepare &&
+        xTaskCreatePinnedToCoreWithCaps(prepare_task, "prepare", 4096, NULL, 1, NULL, 0, MALLOC_CAP_SPIRAM) != pdPASS)
+        ESP_LOGE(TAG, "prepare task not started (no memory): the apps' prepare() hooks do not run");
 
-    xTaskCreate(boot_task, "boot_btn", 2048, NULL, 3, NULL);
+    if (xTaskCreatePinnedToCoreWithCaps(boot_task, "boot_btn", BOOT_TASK_STACK, NULL, 3, NULL, tskNO_AFFINITY, MALLOC_CAP_SPIRAM) != pdPASS)
+        ESP_LOGE(TAG, "boot_btn task not started (no memory): the BOOT button does not go home");
     ESP_LOGI(TAG, "launcher: %d apps", s_n);
 }
 

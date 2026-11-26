@@ -24,7 +24,8 @@
 static const char *TAG = "flights";
 
 #define CFG_VERSION 1
-#define MAX_TRAILS 100
+#define TRAIL_SPARES 20  // trails kept beyond the shown aircraft, so one that drops out of the list and returns keeps its track
+#define MAX_TRAILS (FLIGHTS_MAX + TRAIL_SPARES)
 
 static SemaphoreHandle_t s_mx;
 static flights_snapshot_t *s_snap;  // PSRAM: 100 aircraft are ~17 KB and internal RAM is scarce
@@ -50,6 +51,7 @@ static uint32_t uptime_s(void) { return (uint32_t)(esp_timer_get_time() / 100000
 
 void flights_set_status(bool ok, const char *fmt, ...)
 {
+    if (!s_mx || !s_snap) return;
     va_list ap;
     va_start(ap, fmt);
     xSemaphoreTake(s_mx, portMAX_DELAY);
@@ -69,6 +71,7 @@ void flights_set_status(bool ok, const char *fmt, ...)
 
 void flights_fail_stats(flights_fail_stats_t *out)
 {
+    if (!s_mx) { memset(out, 0, sizeof(*out)); return; }
     xSemaphoreTake(s_mx, portMAX_DELAY);
     *out = s_fail;
     xSemaphoreGive(s_mx);
@@ -169,6 +172,11 @@ static void cfg_sanitize_zoom(flight_cfg_t *c)
 static void cfg_sanitize(flight_cfg_t *c)
 {
     c->version = CFG_VERSION;
+    if (c->alt_min_ft && c->alt_max_ft && c->alt_min_ft > c->alt_max_ft) {  // 0 = no limit: only a real window can be inverted
+        const uint16_t t = c->alt_min_ft;
+        c->alt_min_ft = c->alt_max_ft;
+        c->alt_max_ft = t;
+    }
     if (c->unit_alt > UNIT_ALT_M) c->unit_alt = UNIT_ALT_FL;
     if (c->unit_spd > UNIT_SPD_MPH) c->unit_spd = UNIT_SPD_KT;
     if (c->unit_dist > UNIT_DIST_MI) c->unit_dist = UNIT_DIST_NM;
@@ -251,10 +259,21 @@ static void cfg_load(void)
     // then wx_color_mode + wx_color_rgb[3] (blobs of 304 bytes or less keep the pre-filled RainViewer palette and default tint)
     _Static_assert(sizeof(flight_cfg_t) == 308, "flight_cfg_t size changed: append fields only and extend the migration below");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
-    if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode) && len <= sizeof(tmp)) {
+    if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode
         bool has_map = len >= offsetof(flight_cfg_t, sweep_style);
-        if (nvs_get_blob(h, "fcfg", &tmp, &len) == ESP_OK && tmp.version == CFG_VERSION) {
+        esp_err_t rerr;
+        if (len <= sizeof(tmp)) {
+            rerr = nvs_get_blob(h, "fcfg", &tmp, &len);
+        } else {  // written by a newer build (after an OTA rollback): the fields known here are a prefix, the rest is ignored
+            ESP_LOGW(TAG, "flight config blob is %u bytes, this build knows %u: loading the known prefix", (unsigned)len, (unsigned)sizeof(tmp));
+            uint8_t *big = heap_caps_malloc(len, MALLOC_CAP_SPIRAM);
+            rerr = big ? nvs_get_blob(h, "fcfg", big, &len) : ESP_ERR_NO_MEM;
+            if (rerr == ESP_OK) { memcpy(&tmp, big, sizeof(tmp)); len = sizeof(tmp); }
+            heap_caps_free(big);
+        }
+        if (rerr != ESP_OK) ESP_LOGW(TAG, "reading the flight config failed: %s (defaults used)", esp_err_to_name(rerr));
+        if (rerr == ESP_OK && tmp.version == CFG_VERSION) {
             if (!has_map) {
                 tmp.map_mode = MAP_ON_WAKE;
                 tmp.map_url[0] = 0;
@@ -274,6 +293,7 @@ static void cfg_load(void)
 
 void flights_cfg_get(flight_cfg_t *out)
 {
+    if (!s_mx) { flights_cfg_defaults(out); return; }
     xSemaphoreTake(s_mx, portMAX_DELAY);
     *out = s_cfg;
     xSemaphoreGive(s_mx);
@@ -284,8 +304,12 @@ void flights_cfg_get(flight_cfg_t *out)
 // last change, so a slider drag or several quick changes cost a single write.
 static TaskHandle_t s_cfg_task;
 
+#define CFG_SAVE_RETRIES 5
+#define CFG_SAVE_RETRY_MS 5000
+
 static void cfg_save_task(void *arg)
 {
+    int failed = 0;  // consecutive failed writes of the same state
     for (;;) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         while (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(500)) > 0) {}  // coalesce: wait until no change arrived for 500 ms
@@ -298,18 +322,25 @@ static void cfg_save_task(void *arg)
             if (err == ESP_OK) err = nvs_commit(h);
             nvs_close(h);
         }
-        if (err != ESP_OK) ESP_LOGW("flights", "saving the flight config failed: %s", esp_err_to_name(err));
+        if (err == ESP_OK) { failed = 0; continue; }
+        ESP_LOGW(TAG, "saving the flight config failed: %s (attempt %d of %d)", esp_err_to_name(err), failed + 1, CFG_SAVE_RETRIES);
+        if (++failed < CFG_SAVE_RETRIES) {  // the next change would save it anyway; without one, try again shortly
+            vTaskDelay(pdMS_TO_TICKS(CFG_SAVE_RETRY_MS));
+            xTaskNotifyGive(xTaskGetCurrentTaskHandle());
+        } else {
+            failed = 0;
+        }
     }
 }
 
 esp_err_t flights_cfg_set(const flight_cfg_t *in)
 {
+    if (!s_mx) return ESP_ERR_INVALID_STATE;
     flight_cfg_t c = *in;
     cfg_sanitize(&c);
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_cfg = c;
-    if (!s_cfg_task && xTaskCreate(cfg_save_task, "cfg_save", 4096, NULL, 2, &s_cfg_task) != pdPASS) s_cfg_task = NULL;
-    TaskHandle_t t = s_cfg_task;
+    TaskHandle_t t = s_cfg_task;  // created in flights_start, never here (this runs in HTTP / LVGL threads)
     xSemaphoreGive(s_mx);
     if (!t) return ESP_ERR_NO_MEM;
     xTaskNotifyGive(t);
@@ -451,7 +482,8 @@ static trail_t *trail_find(const char *hex, bool create)
 #define DEMO_TRAIL_DIV 40      // artificial traffic is published every second: its trail points are radius / this apart
 
 // `min_deg`: an aircraft gets a new trail point only when it moved at least this far (degrees of latitude or longitude).
-static void trails_update(aircraft_t *all, int n, int keep, float min_deg)
+// Only the aircraft in `idx` (sorted, nearest first) get trails: slots are not spent on the far end of a large feed.
+static void trails_update(const aircraft_t *all, const uint16_t *idx, int n, int keep, float min_deg)
 {
     for (int i = 0; i < MAX_TRAILS; i++)
         if (s_trails[i].hex[0]) s_trails[i].miss++;
@@ -460,18 +492,19 @@ static void trails_update(aircraft_t *all, int n, int keep, float min_deg)
         return;
     }
     for (int i = 0; i < n; i++) {
-        trail_t *t = trail_find(all[i].hex, true);
+        const aircraft_t *a = &all[idx[i]];
+        trail_t *t = trail_find(a->hex, true);
         if (!t) continue;
         t->miss = 0;
-        if (t->n && fabsf(t->pts[t->n - 1].lat - (float)all[i].lat) < min_deg &&
-            fabsf(t->pts[t->n - 1].lon - (float)all[i].lon) < min_deg)
+        if (t->n && fabsf(t->pts[t->n - 1].lat - (float)a->lat) < min_deg &&
+            fabsf(t->pts[t->n - 1].lon - (float)a->lon) < min_deg)
             continue;  // not moved
         if (t->n >= FLIGHT_TRAIL_MAX) {
             memmove(&t->pts[0], &t->pts[1], (FLIGHT_TRAIL_MAX - 1) * sizeof(flight_pos_t));
             t->n = FLIGHT_TRAIL_MAX - 1;
         }
-        t->pts[t->n].lat = (float)all[i].lat;
-        t->pts[t->n].lon = (float)all[i].lon;
+        t->pts[t->n].lat = (float)a->lat;
+        t->pts[t->n].lon = (float)a->lon;
         t->n++;
     }
     for (int i = 0; i < MAX_TRAILS; i++)
@@ -663,7 +696,6 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     int trail_len = 0;
     if (c.radar_items & RADAR_I_TRAILS) trail_len = c.trails;
     if ((u.saver_items & RADAR_I_TRAILS) && c.saver_trails > trail_len) trail_len = c.saver_trails;
-    trails_update(all, n, trail_len, demo ? (float)radius / (60.0f * DEMO_TRAIL_DIV) : TRAIL_MOVED_DEG);
     if (n > UINT16_MAX) n = UINT16_MAX;
     uint16_t *idx = heap_caps_malloc((size_t)(n > 0 ? n : 1) * sizeof(*idx), MALLOC_CAP_SPIRAM);  // up to the wide-view pool size
     if (!idx) { flights_set_status(false, "Out of memory"); return; }
@@ -676,6 +708,8 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     bool alert = false;
     char alert_hex[8] = "";
     const int shown = keep < FLIGHTS_MAX ? keep : FLIGHTS_MAX;
+    trails_update(all, idx, shown + TRAIL_SPARES < n ? shown + TRAIL_SPARES : n, trail_len,
+                  demo ? (float)radius / (60.0f * DEMO_TRAIL_DIV) : TRAIL_MOVED_DEG);
     for (int i = 0; i < shown; i++) trail_fill(&all[idx[i]], trail_len, clat, clon);  // the trigonometry stays outside the lock
 
     if (!sim) blend_from_previous(all, idx, shown, demo, c.smooth);
@@ -808,6 +842,7 @@ static void flights_task(void *arg)
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PAUSE_CHECK_MS));
             continue;
         }
+        s_refresh_req = false;  // a request made while paused (or just before this cycle) is served by this cycle: no second fetch after it
         cycle_t k;
         settings_get(&k.s);
         flights_cfg_get(&k.c);
@@ -844,6 +879,12 @@ int flights_aircraft_count(void)
 
 void flights_get(flights_snapshot_t *out)
 {
+    if (!s_mx || !s_snap) {  // flights_start failed
+        memset(out, 0, sizeof(*out));
+        strlcpy(out->status, "No memory", sizeof(out->status));
+        out->age_ms = UINT32_MAX;
+        return;
+    }
     xSemaphoreTake(s_mx, portMAX_DELAY);
     *out = *s_snap;
     out->age_ms = s_last_ok_us ? (uint32_t)((esp_timer_get_time() - s_last_ok_us) / 1000) : UINT32_MAX;
@@ -889,14 +930,36 @@ void flights_wake_task(void)
 
 esp_err_t flights_start(void)
 {
+    if (s_task) return ESP_OK;  // already running
+    const char *what = NULL;
     s_mx = xSemaphoreCreateMutex();
-    s_snap = heap_caps_calloc(1, sizeof(*s_snap), MALLOC_CAP_SPIRAM);
-    s_trails = heap_caps_calloc(MAX_TRAILS, sizeof(trail_t), MALLOC_CAP_SPIRAM);
-    if (!s_snap || !s_trails) return ESP_ERR_NO_MEM;
-    strcpy(s_snap->status, "Starting");
-    cfg_load();
-    flights_route_init();  // optional: without it the card simply shows no route
-    // stack in PSRAM: TLS + JSON parsing need a lot of stack and internal RAM is scarce
-    xTaskCreatePinnedToCoreWithCaps(flights_task, "flights", 16384, NULL, 4, &s_task, 0, MALLOC_CAP_SPIRAM);  // core 0: keeps TLS/JSON work off the LVGL core
+    if (!s_mx) what = "mutex";
+    if (!what && !(s_snap = heap_caps_calloc(1, sizeof(*s_snap), MALLOC_CAP_SPIRAM))) what = "snapshot";
+    if (!what && !(s_trails = heap_caps_calloc(MAX_TRAILS, sizeof(trail_t), MALLOC_CAP_SPIRAM))) what = "trails";
+    if (!what) {
+        strcpy(s_snap->status, "Starting");
+        cfg_load();
+        // the NVS writer is created here, not on the first change: that would happen in an HTTP or LVGL thread under the mutex
+        if (xTaskCreate(cfg_save_task, "cfg_save", 4096, NULL, 2, &s_cfg_task) != pdPASS) { s_cfg_task = NULL; what = "config writer task"; }
+    }
+    if (!what) {
+        flights_route_init();  // optional: without it the card simply shows no route
+        // stack in PSRAM: TLS + JSON parsing need a lot of stack and internal RAM is scarce
+        if (xTaskCreatePinnedToCoreWithCaps(flights_task, "flights", 16384, NULL, 4, &s_task, 0, MALLOC_CAP_SPIRAM) != pdPASS) {  // core 0: keeps TLS/JSON work off the LVGL core
+            s_task = NULL;
+            what = "flights task";
+        }
+    }
+    if (what) {
+        ESP_LOGE(TAG, "start failed: no memory for the %s", what);
+        if (s_cfg_task) { vTaskDelete(s_cfg_task); s_cfg_task = NULL; }
+        flights_route_deinit();
+        heap_caps_free(s_trails);
+        s_trails = NULL;
+        heap_caps_free(s_snap);
+        s_snap = NULL;
+        if (s_mx) { vSemaphoreDelete(s_mx); s_mx = NULL; }
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }

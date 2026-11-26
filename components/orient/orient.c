@@ -7,9 +7,11 @@
 #include "bsp/esp-bsp.h"
 #include "lvgl.h"
 #include "nvs.h"
+#include "settings.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "orient";
 
@@ -19,14 +21,19 @@ static const char *TAG = "orient";
 static volatile int s_mode;
 static int s_applied = -1;
 static bool s_cal, s_have_a;
-static float s_a[3], s_b[3];  // unit vectors (sensor frame) of pose A and pose B
+static float s_a[3], s_b[3];  // unit vectors (sensor frame) of pose A and pose B in use
+static float s_pend_a[3];     // pose A captured by the running calibration: becomes s_a only together with pose B
+static SemaphoreHandle_t s_cal_mx;  // one calibration step at a time (HTTP handlers can overlap)
 
 static float dot3(const float *x, const float *y) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; }
 
 static void apply_deg(int deg)
 {
     if (deg == s_applied) return;
-    bsp_display_lock(-1);
+    if (bsp_display_lock(-1) != ESP_OK) {  // ESP_OK = locked; never unlock a lock we do not hold
+        ESP_LOGW(TAG, "rotation %d deg skipped: display lock failed", deg);
+        return;
+    }
     esp_err_t e = bsp_display_set_orientation(deg);
     if (e == ESP_OK) {
         s_applied = deg;
@@ -50,16 +57,15 @@ static void load_cal(void)
     nvs_close(h);
 }
 
-static void save_cal(void)
+// The flash write goes through the settings writer (deferred, retried on failure, errors logged there).
+static esp_err_t save_cal(void)
 {
-    nvs_handle_t h;
     float v[6];
     memcpy(v, s_a, sizeof(s_a));
     memcpy(v + 3, s_b, sizeof(s_b));
-    if (nvs_open("tracker", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, "orient_cal", v, sizeof(v));
-    nvs_commit(h);
-    nvs_close(h);
+    esp_err_t e = settings_defer_blob("orient_cal", v, sizeof(v));
+    if (e != ESP_OK) ESP_LOGE(TAG, "calibration not queued for NVS: %s", esp_err_to_name(e));
+    return e;
 }
 
 static void orient_task(void *arg)
@@ -87,7 +93,18 @@ static void orient_task(void *arg)
     }
 }
 
+static esp_err_t capture_locked(char pose);
+
+// Samples for ~600 ms in the caller's thread (the HTTP handler), which is why nothing here may be called from LVGL.
 esp_err_t orient_capture_pose(char pose)
+{
+    if (!s_cal_mx || xSemaphoreTake(s_cal_mx, pdMS_TO_TICKS(3000)) != pdTRUE) return ESP_ERR_INVALID_STATE;
+    esp_err_t r = capture_locked(pose);
+    xSemaphoreGive(s_cal_mx);
+    return r;
+}
+
+static esp_err_t capture_locked(char pose)
 {
     float sum[3] = {0, 0, 0};
     int n = 0;
@@ -104,14 +121,26 @@ esp_err_t orient_capture_pose(char pose)
     if (len < 0.5f * n) return ESP_ERR_INVALID_RESPONSE;  // bad reading
     for (int k = 0; k < 3; k++) sum[k] /= len;
     if (pose == 'A') {
-        memcpy(s_a, sum, sizeof(s_a));
+        memcpy(s_pend_a, sum, sizeof(s_pend_a));  // the stored calibration stays untouched until B succeeds
         s_have_a = true;
         return ESP_OK;
     }
     if (pose == 'B' && s_have_a) {
-        if (fabsf(dot3(sum, s_a)) > 0.5f) return ESP_ERR_INVALID_ARG;  // poses too similar: board was not turned
+        if (fabsf(dot3(sum, s_pend_a)) > 0.5f) return ESP_ERR_INVALID_ARG;  // poses too similar: board was not turned
+        bool was_cal = s_cal;
+        float old_a[3], old_b[3];
+        memcpy(old_a, s_a, sizeof(old_a));
+        memcpy(old_b, s_b, sizeof(old_b));
+        s_cal = false;  // orient_task ignores the vectors while they are replaced
+        memcpy(s_a, s_pend_a, sizeof(s_a));
         memcpy(s_b, sum, sizeof(s_b));
-        save_cal();
+        esp_err_t e = save_cal();
+        if (e != ESP_OK) {  // keep RAM and flash consistent: the old pair stays in use
+            memcpy(s_a, old_a, sizeof(s_a));
+            memcpy(s_b, old_b, sizeof(s_b));
+            s_cal = was_cal;
+            return e;
+        }
         s_cal = true;
         s_have_a = false;
         return ESP_OK;
@@ -137,6 +166,11 @@ void orient_get(orient_status_t *out)
 
 esp_err_t orient_start(int mode)
 {
+    s_cal_mx = xSemaphoreCreateMutex();
+    if (!s_cal_mx) {
+        ESP_LOGE(TAG, "cannot create the calibration mutex");
+        return ESP_ERR_NO_MEM;
+    }
     load_cal();
     if (mode == 0 || (mode == ORIENT_MODE_AUTO && !s_cal)) {
         s_mode = mode;
@@ -144,6 +178,9 @@ esp_err_t orient_start(int mode)
     } else {
         orient_set_mode(mode);
     }
-    xTaskCreate(orient_task, "orient", 3072, NULL, 3, NULL);
+    if (xTaskCreate(orient_task, "orient", 3072, NULL, 3, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "cannot create the auto-rotation task: fixed rotation only");
+        return ESP_ERR_NO_MEM;
+    }
     return ESP_OK;
 }

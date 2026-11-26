@@ -54,6 +54,8 @@ int flights_fetch(double plat, double plon, int fetch_nm, double clat, double cl
 // route.c
 /** Allocates the route cache (PSRAM). Failure is not fatal: lookups then report FLIGHT_ROUTE_FAILED. */
 void flights_route_init(void);
+/** Frees the route cache (flights_start failed after flights_route_init). */
+void flights_route_deinit(void);
 /** Serves the pending route lookup, if any (one HTTPS request, at most ROUTE_TIMEOUT_MS). Flights task only. */
 void flights_route_service(void);
 /** Wakes the flights task without asking for a refresh (it serves the route lookup and goes back to sleep). */

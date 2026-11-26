@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include "esp_err.h"
 
@@ -113,8 +114,27 @@ esp_err_t settings_init(void);
 void settings_get(settings_t *out);
 /** Factory values (nothing is saved; the Wi-Fi password field is left empty). */
 void settings_defaults(settings_t *out);
-/** Validates, saves settings to NVS and calls the listener. */
+/** Valid ranges of settings_t fields (settings_update rejects values outside them). */
+#define SETTINGS_LAT_MAX 90.0
+#define SETTINGS_LON_MAX 180.0
+#define SETTINGS_RADIUS_MIN 1
+#define SETTINGS_RADIUS_MAX 250
+#define SETTINGS_REFRESH_MIN 5
+#define SETTINGS_REFRESH_MAX 300
+#define SETTINGS_SAVER_MAX 3600
+/** Validates, saves settings to NVS and calls the listener.
+ *  Returns ESP_ERR_INVALID_ARG (nothing changed) when a field is outside its valid range or lat/lon is NaN/inf;
+ *  ESP_ERR_NO_MEM when the deferred writer task cannot be created (the RAM copy is still updated, but not persisted).
+ *  The flash write itself is deferred: later failures are reported by settings_flush_error(). */
 esp_err_t settings_update(const settings_t *in);
+/** Last error of a deferred NVS write (ESP_OK after a successful write) and the number of failed writes since boot. */
+esp_err_t settings_flush_error(void);
+uint32_t settings_flush_fail_count(void);
+/** Queues a small NVS value in namespace "tracker" for the deferred writer (never blocks on flash; safe from the LVGL thread).
+ *  The latest value per key wins. key: at most 15 chars; blob up to SETTINGS_DEFER_MAX bytes. */
+#define SETTINGS_DEFER_MAX 64
+esp_err_t settings_defer_blob(const char *key, const void *data, size_t len);
+esp_err_t settings_defer_i32(const char *key, int32_t value);
 /** Writes pending settings to NVS now (they are normally written ~500 ms after the last change). Call before esp_restart(). */
 void settings_flush(void);
 

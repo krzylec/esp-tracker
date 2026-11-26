@@ -1,6 +1,7 @@
 #include <string.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <math.h>
 #include <time.h>
 #include "settings.h"
 #include "nvs_flash.h"
@@ -17,6 +18,7 @@ _Static_assert(sizeof(settings_t) == 136, "settings_t size changed: add a real m
 _Static_assert(sizeof(ui_cfg_t) == 34, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
 #define NS "tracker"
 #define KEY "cfg"
+#define UI_KEY "uicfg"
 
 #ifndef DEFAULT_WIFI_SSID
 #define DEFAULT_WIFI_SSID ""
@@ -41,18 +43,58 @@ static char s_panel_pw[33];
 #define DIRTY_CFG 1
 #define DIRTY_UI 2
 #define DIRTY_MENU 4
+#define DIRTY_EXTRA 8  // pending settings_defer_* values (other modules' small keys)
+#define BACKOFF_MIN_MS WRITE_DELAY_MS
+#define BACKOFF_MAX_MS 30000
+#define DEFER_SLOTS 4
+typedef struct {
+    char key[16];
+    bool is_i32;
+    bool pending;
+    uint8_t len;
+    uint8_t data[SETTINGS_DEFER_MAX];
+} defer_slot_t;
 static SemaphoreHandle_t s_wmx;       // serializes flushes (worker vs settings_flush)
 static TaskHandle_t s_wt;             // the single worker, created on first use
 static uint8_t s_dirty;               // DIRTY_* bits, protected by s_mx
 static TickType_t s_due;              // when the pending write may happen, protected by s_mx
+static defer_slot_t s_slots[DEFER_SLOTS];  // protected by s_mx
+static uint32_t s_backoff_ms = BACKOFF_MIN_MS;  // retry delay after a failed write, only touched under s_wmx
+static esp_err_t s_flush_err = ESP_OK;          // last flush result
+static uint32_t s_flush_fails;                  // failed flushes since boot
 static void write_task(void *arg);
 
-static void mark_dirty_locked(uint8_t bit)  // call with s_mx held
+esp_err_t settings_flush_error(void) { return s_flush_err; }
+uint32_t settings_flush_fail_count(void) { return s_flush_fails; }
+
+static esp_err_t mark_dirty_locked(uint8_t bit, TickType_t delay)  // call with s_mx held
 {
     s_dirty |= bit;
-    s_due = xTaskGetTickCount() + pdMS_TO_TICKS(WRITE_DELAY_MS);
-    if (!s_wt && xTaskCreate(write_task, "nvs_write", 4096, NULL, 2, &s_wt) != pdPASS) s_wt = NULL;
-    if (s_wt) xTaskNotifyGive(s_wt);
+    s_due = xTaskGetTickCount() + delay;
+    if (!s_wt && xTaskCreate(write_task, "nvs_write", 4096, NULL, 2, &s_wt) != pdPASS) {
+        s_wt = NULL;
+        ESP_LOGE(TAG, "cannot create the NVS writer task: settings stay in RAM until settings_flush()");
+        return ESP_ERR_NO_MEM;
+    }
+    xTaskNotifyGive(s_wt);
+    return ESP_OK;
+}
+
+static esp_err_t write_slots(nvs_handle_t h, const defer_slot_t *sl)
+{
+    esp_err_t e = ESP_OK;
+    for (int i = 0; i < DEFER_SLOTS && e == ESP_OK; i++) {
+        if (!sl[i].pending) continue;
+        if (sl[i].is_i32) {
+            int32_t v;
+            memcpy(&v, sl[i].data, sizeof(v));
+            e = nvs_set_i32(h, sl[i].key, v);
+        } else {
+            e = nvs_set_blob(h, sl[i].key, sl[i].data, sl[i].len);
+        }
+        if (e != ESP_OK) ESP_LOGE(TAG, "NVS write of key %s failed: %s", sl[i].key, esp_err_to_name(e));
+    }
+    return e;
 }
 
 static void flush_now(void)
@@ -64,19 +106,35 @@ static void flush_now(void)
     settings_t cfg = s_cur;
     ui_cfg_t ui = s_ui;
     menu_cfg_t menu = s_menu;
+    defer_slot_t slots[DEFER_SLOTS];
+    memcpy(slots, s_slots, sizeof(slots));
+    for (int i = 0; i < DEFER_SLOTS; i++) s_slots[i].pending = false;
     xSemaphoreGive(s_mx);
     if (d) {
         nvs_handle_t h;
-        if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
-            esp_err_t e = ESP_OK;
+        esp_err_t e = nvs_open(NS, NVS_READWRITE, &h);
+        if (e == ESP_OK) {
             if (d & DIRTY_CFG) e = nvs_set_blob(h, KEY, &cfg, sizeof(cfg));
-            if (e == ESP_OK && (d & DIRTY_UI)) e = nvs_set_blob(h, "uicfg", &ui, sizeof(ui));
+            if (e == ESP_OK && (d & DIRTY_UI)) e = nvs_set_blob(h, UI_KEY, &ui, sizeof(ui));
             if (e == ESP_OK && (d & DIRTY_MENU)) e = nvs_set_blob(h, "menu", &menu, sizeof(menu));
+            if (e == ESP_OK && (d & DIRTY_EXTRA)) e = write_slots(h, slots);
             if (e == ESP_OK) e = nvs_commit(h);
-            if (e != ESP_OK) ESP_LOGE(TAG, "NVS write failed: %s", esp_err_to_name(e));
             nvs_close(h);
+        }
+        s_flush_err = e;
+        if (e != ESP_OK) {
+            // Keep the data: put the dirty bits back (a newer change simply overwrites the RAM copy) and retry with a growing delay.
+            s_flush_fails++;
+            ESP_LOGW(TAG, "NVS write failed (%s), dirty=0x%x, retry in %u ms, failures=%u", esp_err_to_name(e), d,
+                     (unsigned)s_backoff_ms, (unsigned)s_flush_fails);
+            xSemaphoreTake(s_mx, portMAX_DELAY);
+            for (int i = 0; i < DEFER_SLOTS; i++)
+                if (slots[i].pending && !s_slots[i].pending) s_slots[i] = slots[i];  // not replaced by a newer value meanwhile
+            mark_dirty_locked(d, pdMS_TO_TICKS(s_backoff_ms));
+            xSemaphoreGive(s_mx);
+            if (s_backoff_ms < BACKOFF_MAX_MS) s_backoff_ms *= 2;
         } else {
-            ESP_LOGE(TAG, "NVS open for write failed");
+            s_backoff_ms = BACKOFF_MIN_MS;
         }
     }
     xSemaphoreGive(s_wmx);
@@ -124,18 +182,33 @@ static void sanitize(settings_t *s)
     s->version = SETTINGS_VERSION;
     s->wifi_ssid[sizeof(s->wifi_ssid) - 1] = 0;
     s->wifi_pass[sizeof(s->wifi_pass) - 1] = 0;
-    if (s->lat < -90 || s->lat > 90) s->lat = 0;
-    if (s->lon < -180 || s->lon > 180) s->lon = 0;
-    if (s->radius_nm < 1) s->radius_nm = 1;
-    if (s->radius_nm > 250) s->radius_nm = 250;
-    if (s->refresh_s < 5) s->refresh_s = 5;
-    if (s->refresh_s > 300) s->refresh_s = 300;
+    // NaN fails every comparison, so test it explicitly; a stored NaN falls back to the default position
+    if (!isfinite(s->lat)) s->lat = 52.2297;
+    if (!isfinite(s->lon)) s->lon = 21.0122;
+    if (s->lat < -SETTINGS_LAT_MAX) s->lat = -SETTINGS_LAT_MAX;
+    if (s->lat > SETTINGS_LAT_MAX) s->lat = SETTINGS_LAT_MAX;
+    if (s->lon < -SETTINGS_LON_MAX) s->lon = -SETTINGS_LON_MAX;
+    if (s->lon > SETTINGS_LON_MAX) s->lon = SETTINGS_LON_MAX;
+    if (s->radius_nm < SETTINGS_RADIUS_MIN) s->radius_nm = SETTINGS_RADIUS_MIN;
+    if (s->radius_nm > SETTINGS_RADIUS_MAX) s->radius_nm = SETTINGS_RADIUS_MAX;
+    if (s->refresh_s < SETTINGS_REFRESH_MIN) s->refresh_s = SETTINGS_REFRESH_MIN;
+    if (s->refresh_s > SETTINGS_REFRESH_MAX) s->refresh_s = SETTINGS_REFRESH_MAX;
     if (s->brightness < 1) s->brightness = 1;
     if (s->brightness > 100) s->brightness = 100;
     if (s->loc_source > LOC_GPS) s->loc_source = LOC_MANUAL;
     if (s->flights_demo > 1) s->flights_demo = 0;
     if (s->rotation > 4) s->rotation = 0;  // 0..3 = 0/90/180/270 degrees, 4 = auto
-    if (s->saver_s > 3600) s->saver_s = 3600;
+    if (s->saver_s > SETTINGS_SAVER_MAX) s->saver_s = SETTINGS_SAVER_MAX;
+}
+
+// Strict check run by settings_update before sanitize() clamps: the HTTP API must see a bad value as an error, not a silent fix.
+static bool in_range(const settings_t *s)
+{
+    return isfinite(s->lat) && fabs(s->lat) <= SETTINGS_LAT_MAX && isfinite(s->lon) && fabs(s->lon) <= SETTINGS_LON_MAX &&
+           s->radius_nm >= SETTINGS_RADIUS_MIN && s->radius_nm <= SETTINGS_RADIUS_MAX &&
+           s->refresh_s >= SETTINGS_REFRESH_MIN && s->refresh_s <= SETTINGS_REFRESH_MAX &&
+           s->brightness >= 1 && s->brightness <= 100 && s->loc_source <= LOC_GPS && s->flights_demo <= 1 &&
+           s->rotation <= 4 && s->saver_s <= SETTINGS_SAVER_MAX;
 }
 
 // ---------- display / clock preferences ----------
@@ -162,7 +235,6 @@ int settings_tz_count(void) { return TZ_N; }
 const char *settings_tz_name(int i) { return TZ[i >= 0 && i < TZ_N ? i : 0].name; }
 const char *settings_tz_posix(int i) { return TZ[i >= 0 && i < TZ_N ? i : 0].posix; }
 
-#define UI_KEY "uicfg"
 
 static void ui_defaults(ui_cfg_t *u)
 {
@@ -229,10 +301,18 @@ static void ui_sanitize(ui_cfg_t *u)
         if (u->bg_dim[i] > 100) u->bg_dim[i] = BG_DIM_DEF;
 }
 
-static void ui_apply_tz(const ui_cfg_t *u)
+// setenv() and tzset() are not thread-safe against localtime() and each other, and uicfg_update runs on the HTTP and LVGL
+// threads. One mutex serializes the appliers, and the zone is read back under it, so the last stored value always wins.
+static SemaphoreHandle_t s_tzmx;
+static void ui_apply_tz(void)
 {
-    setenv("TZ", settings_tz_posix(u->tz), 1);
+    xSemaphoreTake(s_tzmx, portMAX_DELAY);
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    uint8_t tz = s_ui.tz;
+    xSemaphoreGive(s_mx);
+    setenv("TZ", settings_tz_posix(tz), 1);
     tzset();
+    xSemaphoreGive(s_tzmx);
 }
 
 void uicfg_get(ui_cfg_t *out)
@@ -248,10 +328,10 @@ esp_err_t uicfg_update(const ui_cfg_t *in)
     ui_sanitize(&tmp);
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_ui = tmp;
-    mark_dirty_locked(DIRTY_UI);
+    esp_err_t err = mark_dirty_locked(DIRTY_UI, pdMS_TO_TICKS(WRITE_DELAY_MS));
     xSemaphoreGive(s_mx);
-    ui_apply_tz(&tmp);
-    return ESP_OK;
+    ui_apply_tz();
+    return err;
 }
 
 // ---------- home menu layout ----------
@@ -263,15 +343,27 @@ uint16_t menu_app_id(const char *name)
     return id ? id : 1;
 }
 
+_Static_assert(sizeof(menu_cfg_t) == 4 + MENU_MAX * sizeof(menu_entry_t), "menu_cfg_t size changed: append fields only and extend the length migration");
+#define MENU_HDR offsetof(menu_cfg_t, e)
+
+// Keeps the valid entries in order: id 0 and repeated ids are dropped (they would show or hide the wrong tile).
 static void menu_sanitize(menu_cfg_t *m)
 {
     m->version = 1;
     if (m->count > MENU_MAX) m->count = MENU_MAX;
-    for (int i = 0; i < MENU_MAX; i++) {
-        if (i >= m->count) { m->e[i] = (menu_entry_t){0}; continue; }
-        m->e[i].hidden = !!m->e[i].hidden;
-        m->e[i].pad = 0;
+    uint8_t n = 0;
+    for (int i = 0; i < m->count; i++) {
+        bool dup = m->e[i].id == 0;
+        for (int j = 0; j < n && !dup; j++) dup = m->e[j].id == m->e[i].id;
+        if (dup) continue;
+        m->e[n].id = m->e[i].id;
+        m->e[n].hidden = !!m->e[i].hidden;
+        m->e[n].pad = 0;
+        n++;
     }
+    if (n != m->count) ESP_LOGW(TAG, "menu: dropped %d invalid or duplicate entries", m->count - n);
+    m->count = n;
+    for (int i = n; i < MENU_MAX; i++) m->e[i] = (menu_entry_t){0};
 }
 
 void menucfg_get(menu_cfg_t *out)
@@ -287,9 +379,43 @@ esp_err_t menucfg_update(const menu_cfg_t *in)
     menu_sanitize(&tmp);
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_menu = tmp;
-    mark_dirty_locked(DIRTY_MENU);
+    esp_err_t err = mark_dirty_locked(DIRTY_MENU, pdMS_TO_TICKS(WRITE_DELAY_MS));
     xSemaphoreGive(s_mx);
-    return ESP_OK;
+    return err;
+}
+
+static esp_err_t defer_value(const char *key, const void *data, size_t len, bool is_i32)
+{
+    if (!key || !data || strlen(key) >= sizeof(s_slots[0].key) || len == 0 || len > SETTINGS_DEFER_MAX) return ESP_ERR_INVALID_ARG;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    defer_slot_t *slot = NULL;
+    for (int i = 0; i < DEFER_SLOTS && !slot; i++)  // same key first, so the latest value replaces the queued one
+        if (s_slots[i].key[0] && strcmp(s_slots[i].key, key) == 0) slot = &s_slots[i];
+    for (int i = 0; i < DEFER_SLOTS && !slot; i++)
+        if (!s_slots[i].key[0]) slot = &s_slots[i];
+    esp_err_t err = ESP_ERR_NO_MEM;
+    if (slot) {
+        strlcpy(slot->key, key, sizeof(slot->key));
+        memcpy(slot->data, data, len);
+        slot->len = (uint8_t)len;
+        slot->is_i32 = is_i32;
+        slot->pending = true;
+        err = mark_dirty_locked(DIRTY_EXTRA, pdMS_TO_TICKS(WRITE_DELAY_MS));
+    } else {
+        ESP_LOGE(TAG, "deferred write of %s dropped: all %d slots are used by other keys", key, DEFER_SLOTS);
+    }
+    xSemaphoreGive(s_mx);
+    return err;
+}
+
+esp_err_t settings_defer_blob(const char *key, const void *data, size_t len)
+{
+    return defer_value(key, data, len, false);
+}
+
+esp_err_t settings_defer_i32(const char *key, int32_t value)
+{
+    return defer_value(key, &value, sizeof(value), true);
 }
 
 // Keys of removed features (the Pet app, the old Spotify settings): drop them once so they do not linger in NVS.
@@ -320,9 +446,21 @@ esp_err_t settings_init(void)
 {
     s_mx = xSemaphoreCreateMutex();
     s_wmx = xSemaphoreCreateMutex();
+    s_tzmx = xSemaphoreCreateMutex();
+    if (!s_mx || !s_wmx || !s_tzmx) {
+        ESP_LOGE(TAG, "cannot create the settings mutexes");
+        return ESP_ERR_NO_MEM;
+    }
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        ESP_ERROR_CHECK(nvs_flash_erase());
+        // The partition cannot be opened, so nothing can be copied out first: this wipes ALL keys (settings, Wi-Fi, panel
+        // password, alarms, Home Assistant). It is the only way to get NVS working again.
+        ESP_LOGE(TAG, "NVS unusable (%s): erasing the whole partition, all stored settings are lost", esp_err_to_name(err));
+        err = nvs_flash_erase();
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "nvs_flash_erase failed: %s", esp_err_to_name(err));
+            return err;
+        }
         err = nvs_flash_init();
     }
     if (err != ESP_OK) return err;
@@ -337,16 +475,32 @@ esp_err_t settings_init(void)
         nvs_close(h);
     }
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
-        settings_t tmp;
-        size_t len = sizeof(tmp);
-        if (nvs_get_blob(h, KEY, &tmp, &len) == ESP_OK && len == sizeof(tmp) &&
-            (tmp.version == SETTINGS_VERSION || tmp.version == 2)) {
-            if (tmp.version == 2) tmp.saver_s = 120;  // v2 -> v3: new field lives in former padding, keep the rest
-            sanitize(&tmp);
-            s_cur = tmp;
-            ESP_LOGI(TAG, "settings loaded from NVS");
+        settings_t tmp = s_cur;  // starts from the defaults: a shorter (older) blob only overwrites its own part
+        size_t len = 0;
+        esp_err_t e = nvs_get_blob(h, KEY, NULL, &len);  // length first: nvs_get_blob refuses a blob larger than the buffer
+        if (e == ESP_OK && len <= sizeof(tmp) && len >= offsetof(settings_t, saver_s)) {
+            size_t got = len;
+            e = nvs_get_blob(h, KEY, &tmp, &got);
+            // Best effort: versions 2 and 3 share the layout (v3 only filled former padding); a blob that is shorter or has an
+            // unknown version is still read as far as it goes, the sanitizer then clamps what it finds.
+            if (e == ESP_OK && (tmp.version == SETTINGS_VERSION || tmp.version == 2) && got == sizeof(tmp)) {
+                if (tmp.version == 2) tmp.saver_s = 120;  // v2 -> v3: new field lives in former padding, keep the rest
+                ESP_LOGI(TAG, "settings loaded from NVS (version %u)", (unsigned)tmp.version);
+            } else if (e == ESP_OK) {
+                ESP_LOGW(TAG, "settings blob: version %u, length %u (expected version %d, length %u): partial load, rest default",
+                         (unsigned)tmp.version, (unsigned)got, SETTINGS_VERSION, (unsigned)sizeof(tmp));
+            }
+            if (e == ESP_OK) {
+                sanitize(&tmp);
+                s_cur = tmp;
+            } else {
+                ESP_LOGW(TAG, "settings blob read failed: %s, using defaults", esp_err_to_name(e));
+            }
+        } else if (e == ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGI(TAG, "no settings in NVS yet, using defaults");
         } else {
-            ESP_LOGW(TAG, "no/incompatible settings in NVS, using defaults");
+            ESP_LOGW(TAG, "settings blob unusable: %s, length %u (expected %u), using defaults", esp_err_to_name(e),
+                     (unsigned)len, (unsigned)sizeof(tmp));
         }
         nvs_close(h);
     }
@@ -379,15 +533,23 @@ esp_err_t settings_init(void)
         }
         nvs_close(h);
     }
-    ui_apply_tz(&s_ui);
+    ui_apply_tz();
     memset(&s_menu, 0, sizeof(s_menu));
     s_menu.version = 1;
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {
         menu_cfg_t m;
+        memset(&m, 0, sizeof(m));  // a shorter (older) blob leaves the rest zero = unused entries
         size_t len = sizeof(m);
-        if (nvs_get_blob(h, "menu", &m, &len) == ESP_OK && len == sizeof(m) && m.version == 1) {
+        esp_err_t e = nvs_get_blob(h, "menu", &m, &len);
+        if (e == ESP_OK && len >= MENU_HDR && len <= sizeof(m) && (len - MENU_HDR) % sizeof(menu_entry_t) == 0 && m.version == 1) {
+            if (m.count > (len - MENU_HDR) / sizeof(menu_entry_t)) m.count = (uint8_t)((len - MENU_HDR) / sizeof(menu_entry_t));
             menu_sanitize(&m);
             s_menu = m;
+        } else if (e == ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGI(TAG, "no menu layout in NVS, using defaults");
+        } else {
+            ESP_LOGW(TAG, "menu blob rejected (%s): length %u (expected %u), version %u; using the default layout",
+                     esp_err_to_name(e), (unsigned)len, (unsigned)sizeof(m), (unsigned)m.version);
         }
         nvs_close(h);
     }
@@ -403,15 +565,19 @@ void settings_get(settings_t *out)
 
 esp_err_t settings_update(const settings_t *in)
 {
+    if (!in || !in_range(in)) {
+        ESP_LOGW(TAG, "settings_update rejected: value out of range");
+        return ESP_ERR_INVALID_ARG;
+    }
     settings_t tmp = *in;
-    sanitize(&tmp);
+    sanitize(&tmp);  // still needed for the strings and the version
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_cur = tmp;
-    mark_dirty_locked(DIRTY_CFG);
+    esp_err_t err = mark_dirty_locked(DIRTY_CFG, pdMS_TO_TICKS(WRITE_DELAY_MS));
     settings_listener_t cb = s_cb;
     xSemaphoreGive(s_mx);
     if (cb) cb(&tmp);
-    return ESP_OK;
+    return err;
 }
 
 void settings_set_listener(settings_listener_t cb)

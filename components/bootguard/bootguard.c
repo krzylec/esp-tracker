@@ -13,7 +13,7 @@
 
 static const char *TAG = "bootguard";
 
-#define GUARD_TIMEOUT_MS 15000   // a normal boot reaches the UI in about 3 s
+#define GUARD_TIMEOUT_MS 30000   // a normal boot reaches the UI in about 3 s and finishes starting services within about 10 s
 #define GUARD_MAX_STREAK 5       // then stop restarting: a persistent fault would only loop (the log stays readable)
 #define GUARD_MAGIC 0xB007600Eu  // change it whenever bootguard_info_t changes: an OTA restart keeps RTC memory of the old layout
 #define GUARD_STACK 3072         // internal RAM: the task has to run while the system is in a bad state
@@ -23,7 +23,7 @@ static const char *TAG = "bootguard";
 #define CODE_HI 0x44000000u
 
 static RTC_NOINIT_ATTR struct { uint32_t magic; bootguard_info_t info; } s_rtc;
-static volatile bool s_ui_up;
+static volatile bool s_ui_up, s_startup_done;
 
 static void scan_stack(const char *name, uint8_t *state, uint8_t *count, uint32_t *out)
 {
@@ -51,14 +51,14 @@ static void scan_stack(const char *name, uint8_t *state, uint8_t *count, uint32_
 static void guard_task(void *arg)
 {
     vTaskDelay(pdMS_TO_TICKS(GUARD_TIMEOUT_MS));
-    if (!s_ui_up) {
+    if (!s_startup_done) {
         s_rtc.info.total++;
         s_rtc.info.streak++;
         s_rtc.info.last_hang_uptime_ms = GUARD_TIMEOUT_MS;
         s_rtc.info.bt_count = 0;
         s_rtc.info.main_bt_count = 0;
-        ESP_LOGE(TAG, "boot hang: the UI is not up after %d ms (hang %u since power-up, %u in a row)", GUARD_TIMEOUT_MS,
-                 (unsigned)s_rtc.info.total, (unsigned)s_rtc.info.streak);
+        ESP_LOGE(TAG, "boot hang: start-up is not complete after %d ms (UI up: %d) (hang %u since power-up, %u in a row)", GUARD_TIMEOUT_MS,
+                 (int)s_ui_up, (unsigned)s_rtc.info.total, (unsigned)s_rtc.info.streak);
         scan_stack("lvgl", &s_rtc.info.lvgl_state, &s_rtc.info.bt_count, s_rtc.info.bt);
         scan_stack("main", &s_rtc.info.main_state, &s_rtc.info.main_bt_count, s_rtc.info.main_bt);
         scan_stack("touch", NULL, NULL, NULL);
@@ -85,7 +85,14 @@ void bootguard_start(void)
 void bootguard_ui_up(void)
 {
     s_ui_up = true;
+}
+
+void bootguard_startup_done(void)
+{
+    s_startup_done = true;
     s_rtc.info.streak = 0;
 }
+
+bool bootguard_startup_is_done(void) { return s_startup_done; }
 
 void bootguard_get_info(bootguard_info_t *out) { *out = s_rtc.info; }

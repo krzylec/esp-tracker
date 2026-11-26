@@ -24,12 +24,15 @@ typedef struct { int z; double Xc, Yc, step; } view_t;
 
 static bool view_for(view_t *v, double lat, double lon, float px_per_nm)
 {
-    if (px_per_nm <= 0 || fabs(lat) > 80.0) return false;
+    if (!(px_per_nm > 0) || !(fabs(lat) <= 80.0) || !isfinite(lon)) return false;  // also NaN
+    lon = fmod(lon + 180.0, 360.0);  // any longitude, however far out, as one turn of the globe: the casts below stay in range
+    if (lon < 0) lon += 360.0;
+    lon -= 180.0;
     const double cosl = cos(lat * M_PI / 180.0);
     const double mpp_need = 1852.0 / px_per_nm;  // meters per screen pixel
-    int z = (int)lround(log2(156543.03392 * cosl / mpp_need) + 0.25);  // one tile pixel is 0.6 .. 1.2 screen pixels: thin lines are not skipped
-    if (z < 2) z = 2;
-    if (z > MT_ZMAX) z = MT_ZMAX;
+    // one tile pixel is 0.6 .. 1.2 screen pixels: thin lines are not skipped; clamped as a double before the cast (out of range is UB)
+    double zf = round(log2(156543.03392 * cosl / mpp_need) + 0.25);
+    int z = zf < 2 ? 2 : zf > MT_ZMAX ? MT_ZMAX : (int)zf;
     const double world = (double)(1 << z) * MT_TILE;
     const double lr = lat * M_PI / 180.0;
     v->z = z;

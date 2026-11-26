@@ -647,9 +647,13 @@ static void changed_cb(void *arg) { reconcile(arg != NULL); }
 
 void bg_image_changed(bool files)
 {
-    if (bsp_display_lock(-1) != ESP_OK) return;
-    lv_async_call(changed_cb, files ? (void *)1 : NULL);
+    if (bsp_display_lock(-1) != ESP_OK) {
+        ESP_LOGW(TAG, "picture change not applied: display lock failed");
+        return;
+    }
+    const lv_result_t res = lv_async_call(changed_cb, files ? (void *)1 : NULL);
     bsp_display_unlock();
+    if (res != LV_RESULT_OK) ESP_LOGW(TAG, "picture change not applied: lv_async_call failed (it shows after the next reconcile)");
 }
 
 void bg_image_remove(int slot)
@@ -659,6 +663,15 @@ void bg_image_remove(int slot)
     stat_clear(slot);
     ESP_LOGI(TAG, "slot %d: picture deleted", slot);
     bg_image_changed(true);
+}
+
+// The decode runs on the HTTP server task (8 KB stack): record how deep it went, once, to tell whether that stack is big enough.
+static void log_upload_stack_once(void)
+{
+    static bool logged;
+    if (logged) return;
+    logged = true;
+    ESP_LOGI(TAG, "upload decode ran on task \"%s\", stack never used: %u bytes", pcTaskGetName(NULL), (unsigned)uxTaskGetStackHighWaterMark(NULL));
 }
 
 // ---------- upload end: the same decode the loader does, so a file that is kept is a file that shows ----------
@@ -684,6 +697,7 @@ bool bg_upload_end(bg_upload_t *u, bg_info_t *info, char err[BG_ERR_LEN])
     }
     r->slot = slot;
     run_load(r);
+    log_upload_stack_once();
     record(r, true);
     const bool ok = r->ok;
     if (!ok) {

@@ -38,7 +38,7 @@ esp_err_t ha_start(void);
 /** True when URL and token are set. */
 bool ha_configured(void);
 void ha_cfg_get(ha_cfg_view_t *out);
-/** Saves the config. token == NULL keeps the stored token, "" clears it. url is validated (http://host[:port], no path). */
+/** Saves the config. token == NULL keeps the stored token, "" clears it; a changed url without a non-empty token clears the stored token (it must never be sent to a new host). url is validated (http://host[:port], no path). */
 esp_err_t ha_cfg_set(const char *url, const char *token, const ha_fav_t *fav, int nfav);
 
 /** Asynchronous commands (queued, return immediately). */
@@ -53,8 +53,8 @@ bool ha_get_state(const char *entity_id, ha_state_t *out);
 /** Short status for the UI: "Not set up", "Connecting...", "Connected", "Unreachable", "Bad token", ... */
 const char *ha_status(void);
 
-/** Blocking helpers for the web panel (run in the HTTP server thread, take a few seconds at most). */
-esp_err_t ha_test(char *msg, size_t msg_len);                                  // GET /api/ with the stored (or just given) config
+/** Blocking helpers for the web panel (called from a short-lived job task of the webui, 7 s at most). */
+esp_err_t ha_test(char *msg, size_t msg_len);                                  // GET /api/ with the stored config (the token always belongs to the stored url, see ha_cfg_set)
 int ha_discover(ha_fav_t *out, int max, char *err, size_t err_len);           // lists controllable entities (light, fan, switch, humidifier, vacuum, scene, script) via POST /api/template, up to max; < 0 on error
 
 #ifdef __cplusplus

@@ -58,6 +58,8 @@ static int64_t s_sync_prev;          // last_sync before the manual sync, to see
 static uint32_t s_sync_t0;
 static uint32_t s_swipe_tick;
 static bool s_swipe_seen;
+static uint32_t s_sig;      // refresh_signature() of the last drawn state
+static bool s_sig_valid;
 static char s_empty[FEED_HEAD + FEED_HINT + 4];   // text of an empty day when the feed is the reason (head + ". " + hint)
 
 bool cal_swipe_recent(void)
@@ -194,19 +196,40 @@ static void sync_pending_check(const calfeed_status_t *st)
     }
 }
 
+// Everything the views are drawn from; unchanged since the last refresh = no need to copy the cache and rebuild (the rebuild
+// costs ~43 mktime calls on the LVGL thread). The minute is part of it: "now" markers and the next-event line move with it.
+static uint32_t refresh_signature(const calfeed_status_t *st, bool time_ok)
+{
+    ui_cfg_t u;
+    uicfg_get(&u);
+    uint32_t sig = calfeed_cache_gen();
+    sig = sig * 31 + (uint32_t)(time(NULL) / 60);
+    sig = sig * 31 + (uint32_t)st->last_sync;
+    sig = sig * 31 + (uint32_t)(st->sources_ok * 7 + st->sources_err);
+    sig = sig * 31 + (uint32_t)(u.clock_24h ? 2 : 1) + (time_ok ? 4 : 0);
+    return sig;
+}
+
 static void refresh(void)
 {
     calfeed_status_t st;
     feed_note_t note;
     calfeed_status(&st);
     feed_check(&st, &note);
-    const bool time_ok = load_data();
+    struct tm probe;
+    const bool clock_ok = timesync_get(&probe);
+    const uint32_t sig = refresh_signature(&st, clock_ok);
+    const bool unchanged = s_sig_valid && s_date_valid && sig == s_sig;
+    const bool time_ok = unchanged ? clock_ok : load_data();
     sync_pending_check(&st);
     if (!note.problem) s_empty[0] = 0;
     else if (note.hint[0]) snprintf(s_empty, sizeof(s_empty), "%s. %s", note.head, note.hint);
     else strlcpy(s_empty, note.head, sizeof(s_empty));
     update_footer(&st, time_ok, &note);
     if (!time_ok) return;
+    if (unchanged) return;   // the views already show this state
+    s_sig = sig;
+    s_sig_valid = true;
     if (!s_date_valid) {   // first render once the clock is known: open on the current month
         const cal_date_t today = cal_date_from_tm(&s_data.now_tm);
         s_month = (cal_date_t){.year = today.year, .mon = today.mon, .day = 1};
@@ -371,7 +394,7 @@ static void build_footer(lv_obj_t *scr)
 static void calendar_create(lv_obj_t *scr)
 {
     s_view = CAL_VIEW_MONTH;
-    s_date_valid = s_day_reset = s_sync_pending = s_swipe_seen = false;
+    s_date_valid = s_day_reset = s_sync_pending = s_swipe_seen = s_sig_valid = false;
     s_empty[0] = 0;
     build_header(scr);
     s_data.ev = heap_caps_calloc(CAL_CACHE_EVENTS, sizeof(*s_data.ev), MALLOC_CAP_SPIRAM);

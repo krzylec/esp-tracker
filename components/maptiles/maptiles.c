@@ -106,6 +106,8 @@ static void absent_clear(void)
     xSemaphoreGive(g_mt_mx);
 }
 
+static volatile uint32_t s_queue_drops;  // tile requests the queue had no room for (diagnostics)
+
 const uint8_t *mt_tile_get(int z, int x, int y, bool *wait)
 {
     *wait = false;
@@ -115,10 +117,15 @@ const uint8_t *mt_tile_get(int z, int x, int y, bool *wait)
     if (!is_pending(z, x, y) && s_npending < MT_MAX_PENDING) {
         mt_req_t r = {z, x, y};
         s_pending[s_npending++] = r;
-        xQueueSend(g_mt_q, &r, 0);
+        if (xQueueSend(g_mt_q, &r, 0) != pdTRUE) {  // never queued: left in the pending list the tile would be lost until reboot
+            s_npending--;
+            s_queue_drops++;
+        }
     }
     return NULL;
 }
+
+uint32_t maptiles_diag_queue_drops(void) { return s_queue_drops; }
 
 void mt_pending_remove(const mt_req_t *r)
 {
@@ -184,7 +191,7 @@ esp_err_t maptiles_start(void)
         mt_store_open();
     }
     g_mt_mx = xSemaphoreCreateMutex();
-    g_mt_q = xQueueCreate(MT_MAX_PENDING, sizeof(mt_req_t));
+    g_mt_q = xQueueCreate(MT_MAX_PENDING + 1, sizeof(mt_req_t));  // + 1: the wake-up message must fit next to a full pending list
     if (!g_mt_mx || !g_mt_q) {
         ESP_LOGE(TAG, "no memory for the tile queue");
         return ESP_ERR_NO_MEM;

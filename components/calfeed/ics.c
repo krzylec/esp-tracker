@@ -1,5 +1,6 @@
 // Minimal iCalendar reader: VEVENT with DTSTART, DTEND / DURATION, SUMMARY, LOCATION, DESCRIPTION, STATUS, UID, EXDATE, RECURRENCE-ID
-// and RRULE (DAILY / WEEKLY); all-day events (VALUE=DATE) are kept with their day span.
+// and RRULE (DAILY, WEEKLY, MONTHLY, YEARLY with INTERVAL, COUNT, UNTIL, BYDAY, BYMONTHDAY, BYMONTH); all-day events (VALUE=DATE) are kept
+// with their day span. Rules outside that (BYSETPOS, BYWEEKNO, negative BYMONTHDAY, ...) are counted and skipped, not guessed.
 // Pass 1 collects RECURRENCE-ID overrides (they cancel the original occurrence), pass 2 emits the occurrences in the window.
 #include <stdlib.h>
 #include <string.h>
@@ -12,20 +13,23 @@ static const char *TAG = "ics";
 #define LINE_MAX_BYTES 512        // longer logical lines are cut: a long DESCRIPTION keeps its head, which is all we show
 #define MAX_DURATION_UNITS 1000   // per number in a DURATION value
 #define TZID_MAX 64
+#define MAX_WARNED_TZIDS 4
 #define RRULE_MAX 160
 #define BYDAY_MAX 32
 #define MAX_EXDATES 16
 #define MAX_EXCLUSIONS 16
 #define MAX_INTERVAL 52
 #define MAX_COUNT 10000
+#define MAX_ORDINAL 5             // BYDAY ordinal: 1MO .. 5MO, -1MO .. -5MO
 #define MAX_ITER_DAYS 20000       // bounds the scan from an old DTSTART
 #define DAYS_PER_WEEK 7
+#define MONTHS_PER_YEAR 12
 #define FNV_OFFSET 2166136261u
 #define FNV_PRIME 16777619u
 #define ID_MIX 2654435761u
 #define NO_TITLE "(no title)"
 
-typedef enum { FREQ_NONE, FREQ_DAILY, FREQ_WEEKLY } freq_t;
+typedef enum { FREQ_NONE, FREQ_DAILY, FREQ_WEEKLY, FREQ_MONTHLY, FREQ_YEARLY } freq_t;
 
 typedef struct {
     int64_t start, start_wall;
@@ -41,6 +45,10 @@ typedef struct {
     freq_t freq;
     int interval, count;      // count 0 = unlimited
     uint8_t byday;            // bit 0 = Monday
+    int8_t nth;               // MONTHLY / YEARLY BYDAY ordinal: 1..5 from the start of the month, -1..-5 from its end, 0 = every one
+    uint32_t bymonthday;      // bit n = day of month n (1..31)
+    uint16_t bymonth;         // bit n = month n (1..12)
+    int start_y, start_m;     // civil date of DTSTART (MONTHLY / YEARLY interval base)
     int64_t until;            // 0 = none
     int64_t exdate[MAX_EXDATES];
     int nex;
@@ -136,6 +144,32 @@ static bool param_get(const char *params, const char *key, char *out, size_t cap
 // ---------- values ----------
 typedef struct { int64_t utc, wall; cal_zone_t zone; bool date_only; } when_t;
 
+// A calendar date (the wall value as if UTC) to the local midnight of that date in the device zone. All-day events follow
+// the device zone with its DST rules, so the day is right in summer and in winter. DTSTART, DTEND, EXDATE and RECURRENCE-ID
+// of an all-day event and the occurrences of expand() all use this basis, so they compare equal.
+static int64_t local_midnight_of(int64_t wall)
+{
+    const time_t d = (time_t)wall;
+    struct tm t;
+    if (!gmtime_r(&d, &t)) return wall;
+    t.tm_hour = t.tm_min = t.tm_sec = 0;
+    t.tm_isdst = -1;
+    const time_t r = mktime(&t);
+    return r == (time_t)-1 ? wall : (int64_t)r;
+}
+
+// The feed is re-read every few minutes: each unknown name is logged once (a few are remembered, the rest stay silent).
+static void warn_unknown_tzid(const char *tzid)
+{
+    static char seen[MAX_WARNED_TZIDS][TZID_MAX];
+    static int n;
+    for (int i = 0; i < n; i++)
+        if (strcmp(seen[i], tzid) == 0) return;
+    if (n == MAX_WARNED_TZIDS) return;
+    strlcpy(seen[n++], tzid, TZID_MAX);
+    ESP_LOGW(TAG, "unknown TZID \"%s\": its times are read in the device zone", tzid);
+}
+
 // `fallback` is the zone for a value without Z and without a known TZID.
 static bool resolve_dt(const char *value, const char *params, const cal_zone_t *fallback, when_t *w)
 {
@@ -146,10 +180,13 @@ static bool resolve_dt(const char *value, const char *params, const cal_zone_t *
     char tzid[TZID_MAX];
     if (dt.utc) {
         w->zone = (cal_zone_t){0, CAL_DST_NONE};
-    } else if (!param_get(params, "TZID", tzid, sizeof(tzid)) || !cal_zone_by_name(tzid, &w->zone)) {
+    } else if (!param_get(params, "TZID", tzid, sizeof(tzid))) {
+        w->zone = *fallback;
+    } else if (!cal_zone_by_name(tzid, &w->zone)) {
+        warn_unknown_tzid(tzid);
         w->zone = *fallback;
     }
-    w->utc = cal_wall_to_utc(&w->zone, dt.wall);
+    w->utc = dt.date_only ? local_midnight_of(dt.wall) : cal_wall_to_utc(&w->zone, dt.wall);
     return true;
 }
 
@@ -169,19 +206,6 @@ static void unescape_text(const char *s, char *out, size_t cap)
         if (n > 0 && ((uint8_t)out[n - 1] & 0x80)) n--;
     }
     out[n] = 0;
-}
-
-// A calendar date (the wall value as if UTC) to the local midnight of that date in the device zone. All-day events follow
-// the device zone with its DST rules, so the day is right in summer and in winter.
-static int64_t local_midnight_of(int64_t wall)
-{
-    const time_t d = (time_t)wall;
-    struct tm t;
-    if (!gmtime_r(&d, &t)) return wall;
-    t.tm_hour = t.tm_min = t.tm_sec = 0;
-    t.tm_isdst = -1;
-    const time_t r = mktime(&t);
-    return r == (time_t)-1 ? wall : (int64_t)r;
 }
 
 // ISO 8601 duration (P1DT2H30M, PT45M, P2W) in seconds. Negative or malformed values are rejected.
@@ -213,10 +237,13 @@ static bool parse_duration(const char *s, int64_t *out)
 // ---------- RRULE ----------
 static bool rr_freq(vevent_t *v, const char *val)
 {
-    if (strcasecmp(val, "DAILY") == 0) v->freq = FREQ_DAILY;
-    else if (strcasecmp(val, "WEEKLY") == 0) v->freq = FREQ_WEEKLY;
-    else return false;
-    return true;
+    static const struct { const char *name; freq_t freq; } k_freqs[] = {
+        {"DAILY", FREQ_DAILY}, {"WEEKLY", FREQ_WEEKLY}, {"MONTHLY", FREQ_MONTHLY}, {"YEARLY", FREQ_YEARLY},
+    };
+    for (size_t i = 0; i < sizeof(k_freqs) / sizeof(k_freqs[0]); i++) {
+        if (strcasecmp(val, k_freqs[i].name) == 0) { v->freq = k_freqs[i].freq; return true; }
+    }
+    return false;
 }
 
 static bool rr_number(const char *val, int max, int *out)
@@ -238,13 +265,49 @@ static bool rr_byday(vevent_t *v, const char *val)
     char tmp[BYDAY_MAX], *save;
     if (strlcpy(tmp, val, sizeof(tmp)) >= sizeof(tmp)) return false;
     v->byday = 0;
-    for (char *tok = strtok_r(tmp, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {   // "1MO" style tokens are not supported
+    v->nth = 0;
+    int tokens = 0;
+    for (char *tok = strtok_r(tmp, ",", &save); tok; tok = strtok_r(NULL, ",", &save), tokens++) {
+        int nth = 0;
+        if (*tok == '+' || *tok == '-' || (*tok >= '0' && *tok <= '9')) {   // "2TU", "-1FR": only for MONTHLY / YEARLY (checked later)
+            char *end;
+            const long n = strtol(tok, &end, 10);
+            if (n == 0 || n < -MAX_ORDINAL || n > MAX_ORDINAL) return false;
+            nth = (int)n;
+            tok = end;
+        }
         int i = 0;
         while (i < DAYS_PER_WEEK && strcasecmp(tok, k_days[i]) != 0) i++;
         if (i == DAYS_PER_WEEK) return false;
+        if (tokens > 0 && (nth || v->nth)) return false;   // an ordinal weekday must stand alone
+        v->nth = (int8_t)nth;
         v->byday |= (uint8_t)(1u << i);
     }
     return v->byday != 0;
+}
+
+// Comma list of numbers 1..max as a bit mask (bit n = n).
+static bool rr_mask(const char *val, int max, uint32_t *mask)
+{
+    char tmp[BYDAY_MAX], *save;
+    if (strlcpy(tmp, val, sizeof(tmp)) >= sizeof(tmp)) return false;
+    *mask = 0;
+    for (char *tok = strtok_r(tmp, ",", &save); tok; tok = strtok_r(NULL, ",", &save)) {   // negative days (-1 = last) are not supported
+        int n;
+        if (!rr_number(tok, max, &n)) return false;
+        *mask |= 1u << n;
+    }
+    return *mask != 0;
+}
+
+static bool rr_bymonthday(vevent_t *v, const char *val) { return rr_mask(val, 31, &v->bymonthday); }
+
+static bool rr_bymonth(vevent_t *v, const char *val)
+{
+    uint32_t m;
+    if (!rr_mask(val, 12, &m)) return false;
+    v->bymonth = (uint16_t)m;
+    return true;
 }
 
 static bool rr_until(vevent_t *v, const char *val)
@@ -258,6 +321,7 @@ static bool rr_until(vevent_t *v, const char *val)
 
 static const struct { const char *key; bool (*fn)(vevent_t *, const char *); } k_rrule_keys[] = {
     {"FREQ", rr_freq}, {"INTERVAL", rr_interval}, {"COUNT", rr_count}, {"UNTIL", rr_until}, {"BYDAY", rr_byday}, {"WKST", rr_ignore},
+    {"BYMONTHDAY", rr_bymonthday}, {"BYMONTH", rr_bymonth},
 };
 
 // ---------- property handlers ----------
@@ -266,7 +330,7 @@ static void on_dtstart(ics_ctx_t *c, vevent_t *v, const prop_t *p)
     const cal_zone_t dev = {(int16_t)(c->w->local_off_sec / 60), CAL_DST_NONE};
     when_t w;
     if (!resolve_dt(p->value, p->params, &dev, &w)) return;
-    v->start = w.date_only ? local_midnight_of(w.wall) : w.utc;
+    v->start = w.utc;
     v->start_wall = w.wall;
     v->zone = w.zone;
     v->all_day = w.date_only;
@@ -278,7 +342,7 @@ static void on_dtend(ics_ctx_t *c, vevent_t *v, const prop_t *p)
     const cal_zone_t dev = {(int16_t)(c->w->local_off_sec / 60), CAL_DST_NONE};
     when_t w;
     if (!resolve_dt(p->value, p->params, v->has_start ? &v->zone : &dev, &w)) return;
-    v->end = w.date_only ? local_midnight_of(w.wall) : w.utc;   // DTEND of an all-day event is exclusive
+    v->end = w.utc;   // DTEND of an all-day event is exclusive
     v->has_end = true;
 }
 
@@ -326,7 +390,7 @@ static void on_rrule(ics_ctx_t *c, vevent_t *v, const prop_t *p)
             for (size_t i = 0; i < sizeof(k_rrule_keys) / sizeof(k_rrule_keys[0]); i++)
                 if (strcasecmp(part, k_rrule_keys[i].key) == 0) { ok = k_rrule_keys[i].fn(v, eq); break; }
         }
-        if (!ok) { v->unsupported = true; return; }   // BYSETPOS, BYMONTHDAY, MONTHLY, ...
+        if (!ok) { v->unsupported = true; return; }   // BYSETPOS, BYWEEKNO, BYYEARDAY, negative BYMONTHDAY, ...
     }
     if (v->freq == FREQ_NONE) v->unsupported = true;
 }
@@ -364,10 +428,28 @@ static void emit(ics_ctx_t *c, const vevent_t *v, int64_t t)
     ev_add(c, v, t);
 }
 
+// MONTHLY / YEARLY: the month (or year) must be on the INTERVAL grid from DTSTART, then BYMONTHDAY or BYDAY (with its ordinal) decides.
+static bool day_matches_calendar(const vevent_t *v, int64_t d)
+{
+    int y, m, dom;
+    cal_civil_from_days(d, &y, &m, &dom);
+    if (v->freq == FREQ_MONTHLY) {
+        if (((y - v->start_y) * MONTHS_PER_YEAR + (m - v->start_m)) % v->interval != 0) return false;
+    } else if ((y - v->start_y) % v->interval != 0 || !((v->bymonth >> m) & 1)) {
+        return false;
+    }
+    if (v->bymonthday) return (v->bymonthday >> dom) & 1;
+    if (!((v->byday >> cal_weekday(d)) & 1)) return false;
+    if (!v->nth) return true;
+    const int n = v->nth > 0 ? (dom - 1) / DAYS_PER_WEEK + 1 : -((cal_days_in_month(y, m) - dom) / DAYS_PER_WEEK + 1);
+    return n == v->nth;
+}
+
 static bool day_matches(const vevent_t *v, int64_t day0, int64_t d)
 {
     if (d < day0) return false;
     if (v->freq == FREQ_DAILY) return (d - day0) % v->interval == 0;
+    if (v->freq != FREQ_WEEKLY) return day_matches_calendar(v, d);
     const int64_t weeks = ((d - cal_weekday(d)) - (day0 - cal_weekday(day0))) / DAYS_PER_WEEK;
     return weeks % v->interval == 0 && ((v->byday >> cal_weekday(d)) & 1);
 }
@@ -398,6 +480,25 @@ static int64_t event_length(const vevent_t *v)
     return len > CAL_MAX_DURATION_S ? CAL_MAX_DURATION_S : len;
 }
 
+// Fills the defaults that RFC 5545 takes from DTSTART and rejects combinations that are not implemented (they are counted, not guessed).
+static bool rule_prepare(vevent_t *v)
+{
+    int dom;
+    cal_civil_from_days(cal_floor_div(v->start_wall, CAL_SEC_PER_DAY), &v->start_y, &v->start_m, &dom);
+    const bool monthly = v->freq == FREQ_MONTHLY, yearly = v->freq == FREQ_YEARLY;
+    if (!monthly && !yearly) {
+        if (v->nth || v->bymonthday || v->bymonth) return false;
+        if (!v->byday) v->byday = (uint8_t)(1u << cal_weekday(cal_floor_div(v->start_wall, CAL_SEC_PER_DAY)));
+        return true;
+    }
+    if (v->byday && v->bymonthday) return false;
+    if (monthly && v->bymonth) return false;
+    if (yearly && v->byday && (!v->nth || !v->bymonth)) return false;   // "every Monday of the year" is not supported
+    if (yearly && !v->bymonth) v->bymonth = (uint16_t)(1u << v->start_m);
+    if (!v->byday && !v->bymonthday) v->bymonthday = 1u << dom;
+    return true;
+}
+
 static void finish_event(ics_ctx_t *c, vevent_t *v)
 {
     if (!v->uid) v->uid = fnv1a(v->title);
@@ -413,7 +514,7 @@ static void finish_event(ics_ctx_t *c, vevent_t *v)
     v->dur_s = event_length(v);
     if (!v->title[0]) strlcpy(v->title, NO_TITLE, sizeof(v->title));
     if (v->freq == FREQ_NONE) { emit(c, v, v->start); return; }
-    if (!v->byday) v->byday = (uint8_t)(1u << cal_weekday(cal_floor_div(v->start_wall, CAL_SEC_PER_DAY)));
+    if (!rule_prepare(v)) { c->unsupported++; return; }
     expand(c, v);
 }
 
@@ -451,10 +552,15 @@ static void run_pass(ics_ctx_t *c, const char *data, size_t len)
     }
 }
 
-int ics_parse(const char *data, size_t len, const ics_window_t *w, cal_event_t *out, int max)
+int ics_parse(const char *data, size_t len, const ics_window_t *w, cal_event_t *out, int max, int *skipped)
 {
+    static int s_logged_skipped;   // the feed is re-read every few minutes: log only when the number changes
     ics_ctx_t c = {.w = w, .out = out, .max = max};
     for (c.pass = 1; c.pass <= 2; c.pass++) run_pass(&c, data, len);
-    if (c.unsupported) ESP_LOGW(TAG, "%d recurring event(s) with unsupported rules skipped", c.unsupported);
+    if (c.unsupported != s_logged_skipped) {
+        s_logged_skipped = c.unsupported;
+        ESP_LOGW(TAG, "%d recurring event(s) with unsupported rules skipped", c.unsupported);
+    }
+    if (skipped) *skipped = c.unsupported;
     return c.n;
 }

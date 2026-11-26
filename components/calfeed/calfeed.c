@@ -48,9 +48,13 @@ static cal_event_t *s_stage;          // parser output before it replaces a sour
 static uint32_t s_ring[NOTIFIED_RING];
 static int s_ring_n, s_ring_pos;
 static uint32_t s_gen;                // bumped by set/wipe: a download that started earlier is discarded
+static uint32_t s_cache_gen;          // bumped whenever the cached events change (calfeed_cache_gen), under s_mx
+static int s_skipped[CAL_SRC_COUNT];  // per source: recurring events skipped for an unsupported RRULE
 static bool s_force;
 static bool s_test_req;               // calfeed_test() asked for one download (works with the feed off)
-static bool s_test_ok;                // result of that download, written by the task before s_test_done is given
+static bool s_test_ok;                // result of the test with sequence s_test_res_seq, written by the task before s_test_done is given
+static uint32_t s_test_seq;           // sequence of the latest calfeed_test() request
+static uint32_t s_test_res_seq;       // sequence the result in s_test_ok belongs to (a late result of an abandoned test is ignored)
 static SemaphoreHandle_t s_test_lock; // one test at a time
 static SemaphoreHandle_t s_test_done;
 static calfeed_status_t s_st;
@@ -144,8 +148,9 @@ esp_err_t calfeed_set(const cal_cfg_t *in)
     sanitize(&tmp);
     xSemaphoreTake(s_mx, portMAX_DELAY);
     for (int i = 0; i < CAL_SRC_COUNT; i++) {
-        if (!tmp.enabled || strcmp(tmp.url[i], s_cfg.url[i]) != 0) { s_ev_n[i] = 0; s_cov_to[i] = 0; }
+        if (!tmp.enabled || strcmp(tmp.url[i], s_cfg.url[i]) != 0) { s_ev_n[i] = 0; s_cov_to[i] = 0; s_skipped[i] = 0; }
     }
+    s_cache_gen++;
     if (!tmp.enabled) { s_st.sources_ok = s_st.sources_err = 0; s_st.last_error[0] = 0; }
     s_cfg = tmp;
     s_gen++;
@@ -181,9 +186,14 @@ void calfeed_status(calfeed_status_t *out)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     *out = s_st;
     out->enabled = s_cfg.enabled;
-    for (int i = 0; i < CAL_SRC_COUNT; i++) out->events += (uint16_t)s_ev_n[i];
+    for (int i = 0; i < CAL_SRC_COUNT; i++) {
+        out->events += (uint16_t)s_ev_n[i];
+        out->skipped_rules += (uint16_t)s_skipped[i];
+    }
     xSemaphoreGive(s_mx);
 }
+
+uint32_t calfeed_cache_gen(void) { return __atomic_load_n(&s_cache_gen, __ATOMIC_RELAXED); }
 
 void calfeed_wipe(void)
 {
@@ -192,6 +202,8 @@ void calfeed_wipe(void)
     defaults(&s_cfg);
     memset(s_ev_n, 0, sizeof(s_ev_n));
     memset(s_cov_to, 0, sizeof(s_cov_to));
+    memset(s_skipped, 0, sizeof(s_skipped));
+    s_cache_gen++;
     memset(s_ring, 0, sizeof(s_ring));
     s_ring_n = s_ring_pos = 0;
     memset(&s_st, 0, sizeof(s_st));
@@ -297,16 +309,32 @@ static bool sync_all(const cal_cfg_t *cfg, uint32_t gen)
             cal_download_free(&d);
             continue;
         }
-        const int n = ics_parse(d.buf, d.len, &win, s_stage, CAL_MAX_EVENTS);
+        int skipped = 0;
+        const int n = ics_parse(d.buf, d.len, &win, s_stage, CAL_MAX_EVENTS, &skipped);
+        const bool truncated = d.truncated;
         cal_download_free(&d);
+        // The cache is complete only up to the last event it kept when it is full, and (the feed is not sorted) only up to the
+        // last parsed event when the download was cut: later events may be missing, the UI must not say "No events" there.
+        int64_t cov = win.horizon;
+        if (n == CAL_MAX_EVENTS) cov = s_stage[n - 1].start;
+        if (truncated) {
+            const int64_t last = n > 0 ? s_stage[n - 1].start : win.start;
+            if (last < cov) cov = last;
+        }
         xSemaphoreTake(s_mx, portMAX_DELAY);
         if (gen == s_gen) {
             memcpy(s_ev[i], s_stage, (size_t)n * sizeof(cal_event_t));
             s_ev_n[i] = n;
-            // a full cache lost the later events: it is only complete up to the last one it kept
-            s_cov_to[i] = (n == CAL_MAX_EVENTS) ? s_stage[n - 1].start : win.horizon;
+            s_skipped[i] = skipped;
+            s_cov_to[i] = cov;
+            s_cache_gen++;
         }
         xSemaphoreGive(s_mx);
+        if (truncated && !msg[0]) {
+            if (used > 1) snprintf(msg, sizeof(msg), "src %d: feed too large, partial", i + 1);
+            else strlcpy(msg, "feed too large, partial", sizeof(msg));
+            ESP_LOGW(TAG, "source %d: feed cut at %d bytes, %d events kept, coverage ends at %lld", i + 1, CAL_MAX_DOWNLOAD, n, (long long)cov);
+        }
         ok++;
     }
     finish_status(gen, ok, err, msg);
@@ -381,11 +409,15 @@ bool calfeed_coverage(int64_t *from, int64_t *to)
     if (!s_mx || !from || !to || !timesync_get(&lt)) return false;
     const int64_t now = time(NULL);
     int64_t cov = 0;
+    bool unsynced = false;
     xSemaphoreTake(s_mx, portMAX_DELAY);
-    for (int i = 0; i < CAL_SRC_COUNT; i++)   // the shortest of the synced sources limits what is known for sure
-        if (s_cov_to[i] > 0 && (cov == 0 || s_cov_to[i] < cov)) cov = s_cov_to[i];
+    for (int i = 0; i < CAL_SRC_COUNT; i++) {   // the shortest of the sources limits what is known for sure
+        if (!s_cfg.url[i][0]) continue;
+        if (s_cov_to[i] == 0) unsynced = true;   // a configured source that has not synced knows nothing
+        else if (cov == 0 || s_cov_to[i] < cov) cov = s_cov_to[i];
+    }
     xSemaphoreGive(s_mx);
-    if (cov == 0) return false;
+    if (cov == 0 || unsynced) return false;
     *from = local_midnight(now, cal_local_offset(&lt, now)) - (int64_t)CAL_PAST_DAYS * CAL_SEC_PER_DAY;
     *to = cov;
     return true;
@@ -398,13 +430,21 @@ esp_err_t calfeed_test(uint32_t timeout_ms)
     xSemaphoreTake(s_test_done, 0);   // drop a result left by an earlier timed-out test
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_test_req = true;
+    const uint32_t seq = ++s_test_seq;
     xSemaphoreGive(s_mx);
     wake_task();
-    esp_err_t r;
-    if (xSemaphoreTake(s_test_done, pdMS_TO_TICKS(timeout_ms)) == pdTRUE) {
-        r = s_test_ok ? ESP_OK : ESP_FAIL;
-    } else {
-        r = ESP_ERR_TIMEOUT;
+    esp_err_t r = ESP_ERR_TIMEOUT;
+    const TickType_t t0 = xTaskGetTickCount(), total = pdMS_TO_TICKS(timeout_ms);
+    for (TickType_t used = 0; used <= total; used = xTaskGetTickCount() - t0) {
+        if (xSemaphoreTake(s_test_done, total - used) != pdTRUE) break;
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        const bool mine = s_test_res_seq == seq;   // else it is the late result of an abandoned test: keep waiting
+        const bool ok = s_test_ok;
+        xSemaphoreGive(s_mx);
+        if (mine) { r = ok ? ESP_OK : ESP_FAIL; break; }
+        ESP_LOGW(TAG, "test: ignored a stale result (seq %u, waiting for %u)", (unsigned)s_test_res_seq, (unsigned)seq);
+    }
+    if (r == ESP_ERR_TIMEOUT) {
         xSemaphoreTake(s_mx, portMAX_DELAY);
         strlcpy(s_st.last_error, "download timeout", sizeof(s_st.last_error));
         xSemaphoreGive(s_mx);
@@ -443,6 +483,7 @@ static void prune_past(int64_t day_start)
         int k = 0;
         for (int j = 0; j < s_ev_n[i]; j++)
             if (s_ev[i][j].end >= keep_from) s_ev[i][k++] = s_ev[i][j];
+        if (k != s_ev_n[i]) s_cache_gen++;
         s_ev_n[i] = k;
     }
 }
@@ -493,11 +534,16 @@ static void calfeed_task(void *arg)
         const bool force = s_force;
         s_force = false;
         const bool test = s_test_req;
+        const uint32_t test_seq = s_test_seq;
         s_test_req = false;
         xSemaphoreGive(s_mx);
         if (!cfg.enabled && !test) { next_sync_us = 0; fails = 0; continue; }
         if (test) {   // one download of the saved URLs; with the feed off it must not announce anything
-            s_test_ok = sync_all(&cfg, gen);
+            const bool test_ok = sync_all(&cfg, gen);
+            xSemaphoreTake(s_mx, portMAX_DELAY);
+            s_test_ok = test_ok;
+            s_test_res_seq = test_seq;
+            xSemaphoreGive(s_mx);
             xSemaphoreGive(s_test_done);
             if (!cfg.enabled) continue;
             next_sync_us = esp_timer_get_time() + (int64_t)cfg.refresh_min * 60 * 1000000;
@@ -517,6 +563,21 @@ static void calfeed_task(void *arg)
     }
 }
 
+// Releases everything calfeed_start() created, so that a failed start leaves no half-initialised state behind (s_mx marks "started").
+static void start_cleanup(void)
+{
+    if (s_wtimer) { esp_timer_delete(s_wtimer); s_wtimer = NULL; }
+    heap_caps_free(s_ev);
+    heap_caps_free(s_stage);
+    s_ev = NULL;
+    s_stage = NULL;
+    if (s_test_lock) vSemaphoreDelete(s_test_lock);
+    if (s_test_done) vSemaphoreDelete(s_test_done);
+    s_test_lock = s_test_done = NULL;
+    if (s_mx) vSemaphoreDelete(s_mx);
+    s_mx = NULL;
+}
+
 esp_err_t calfeed_start(void)
 {
     if (s_mx) return ESP_OK;
@@ -526,23 +587,19 @@ esp_err_t calfeed_start(void)
     s_ev = heap_caps_calloc(CAL_SRC_COUNT, sizeof(*s_ev), MALLOC_CAP_SPIRAM);
     s_stage = heap_caps_calloc(CAL_MAX_EVENTS, sizeof(cal_event_t), MALLOC_CAP_SPIRAM);
     const esp_timer_create_args_t wa = {.callback = write_cb, .name = "cal_save"};
-    if (!s_mx || !s_test_lock || !s_test_done || !s_ev || !s_stage || esp_timer_create(&wa, &s_wtimer) != ESP_OK) {
-        ESP_LOGE(TAG, "init failed (no memory)");
-        heap_caps_free(s_ev);
-        heap_caps_free(s_stage);
-        s_ev = NULL;
-        s_stage = NULL;
-        if (s_test_lock) vSemaphoreDelete(s_test_lock);
-        if (s_test_done) vSemaphoreDelete(s_test_done);
-        s_test_lock = s_test_done = NULL;
-        if (s_mx) vSemaphoreDelete(s_mx);
-        s_mx = NULL;
+    esp_err_t e = ESP_ERR_NO_MEM;
+    if (s_mx && s_test_lock && s_test_done && s_ev && s_stage) e = esp_timer_create(&wa, &s_wtimer);
+    if (e != ESP_OK) {
+        ESP_LOGE(TAG, "init failed: %s", esp_err_to_name(e));
+        start_cleanup();
         return ESP_ERR_NO_MEM;
     }
     load_config();
     if (xTaskCreatePinnedToCoreWithCaps(calfeed_task, "calfeed", TASK_STACK_BYTES, NULL, TASK_PRIO, &s_task, TASK_CORE,
                                         MALLOC_CAP_SPIRAM) != pdPASS) {
         ESP_LOGE(TAG, "task create failed");
+        s_task = NULL;
+        start_cleanup();
         return ESP_ERR_NO_MEM;
     }
     ESP_LOGI(TAG, "calendar feed ready (%s)", s_cfg.enabled ? "on" : "off");

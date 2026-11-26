@@ -45,13 +45,24 @@ static int s_want = -1;       // entry whose lookup is waiting for the task (the
 static int s_inflight = -1;   // entry being fetched right now, -1 = none
 static flights_route_stats_t s_stats;  // guarded by s_mx
 
+_Static_assert(ROUTE_N > 2, "claim_slot needs a slot that is neither in flight nor wanted");
+
+void flights_route_deinit(void)
+{
+    heap_caps_free(s_ring);
+    s_ring = NULL;
+    if (s_mx) { vSemaphoreDelete(s_mx); s_mx = NULL; }
+    s_next = 0;
+    s_want = s_inflight = -1;
+}
+
 void flights_route_init(void)
 {
     s_mx = xSemaphoreCreateMutex();
-    s_ring = heap_caps_calloc(ROUTE_N, sizeof(entry_t), MALLOC_CAP_SPIRAM);
+    if (s_mx) s_ring = heap_caps_calloc(ROUTE_N, sizeof(entry_t), MALLOC_CAP_SPIRAM);
     if (!s_mx || !s_ring) {
-        ESP_LOGE(TAG, "no memory for the route cache");
-        s_ring = NULL;
+        ESP_LOGE(TAG, "no memory for the route cache (%s)", s_mx ? "ring" : "mutex");
+        flights_route_deinit();  // lookups then report FLIGHT_ROUTE_FAILED
     }
 }
 
@@ -104,6 +115,7 @@ bool flights_route_get(const char *callsign, flight_route_t *out)
     int i = find_entry(cs);
     if (i < 0) {
         i = claim_slot();
+        if (i < 0) { xSemaphoreGive(s_mx); out->state = FLIGHT_ROUTE_FAILED; return false; }
         memset(&s_ring[i], 0, sizeof(entry_t));
         strlcpy(s_ring[i].cs, cs, sizeof(s_ring[i].cs));
     }
@@ -212,7 +224,10 @@ static lookup_t request_route(const char *cs, flight_route_t *r, int *status)
     esp_http_client_config_t cfg = {.url = url, .timeout_ms = ROUTE_TIMEOUT_MS, .crt_bundle_attach = esp_crt_bundle_attach,
                                     .buffer_size = 1024, .user_agent = "esp-tracker/1.0"};
     esp_http_client_handle_t cl = esp_http_client_init(&cfg);
-    if (!cl) return LOOKUP_ERROR;
+    if (!cl) {
+        ESP_LOGW(TAG, "lookup %s: HTTP client init failed (no memory)", cs);
+        return LOOKUP_ERROR;
+    }
     lookup_t res = LOOKUP_ERROR;
     const esp_err_t err = esp_http_client_open(cl, 0);
     if (err != ESP_OK) {

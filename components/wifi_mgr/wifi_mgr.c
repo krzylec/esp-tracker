@@ -5,6 +5,7 @@
 //        While a phone is joined to that access point all background scans and retries pause, because scanning moves the
 //        radio off the access point's channel and would drop the phone in the middle of the setup.
 #include <string.h>
+#include <stdatomic.h>
 #include "wifi_mgr.h"
 #include "settings.h"
 #include "esp_wifi.h"
@@ -17,8 +18,7 @@
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-
-void dns_server_start(void);
+#include "wifi_mgr_internal.h"
 
 #define MAX_NETS WIFI_MGR_MAX_NETWORKS
 #define SCAN_MAX 20
@@ -36,6 +36,16 @@ void dns_server_start(void);
 // The first scan after a reset often misses a weak network (and the router may still hold the old association): the same hold-back
 // applies to the first minute after boot, so a saved network is retried before the setup AP appears.
 #define BOOT_GRACE_US (60 * 1000000LL)
+#define BUSY_RETRY_MS 8000          // a phone is configuring us / a panel scan runs: try again later
+#define CONNECT_RETRY_MS 3000
+#define FIRST_SCAN_DELAY_MS 200
+#define SCAN_FAIL_RETRY_MS 5000
+#define NO_TARGET_RESCAN_MS 1000
+#define SWITCH_DELAY_MS 500         // after an intentional disconnect (new / forgotten network)
+#define AP_OFF_DELAY_US (60 * 1000000LL)       // phone needs time to read the new address
+#define SETUP_RECHECK_US (60 * 1000000LL)
+#define IGNORE_DISC_WINDOW_US (3 * 1000000LL)  // an intentional disconnect reports its event within this time or never
+#define AP_PW_LEN 8
 
 typedef struct {
     char ssid[33];
@@ -51,7 +61,9 @@ typedef struct {
 enum { NEXT_NONE = 0, NEXT_SCAN, NEXT_CONNECT };
 
 static const char *TAG = "wifi";
-static SemaphoreHandle_t s_mx;
+static SemaphoreHandle_t s_mx;        // saved networks and connection bookkeeping (short holds only: the LVGL thread reads the status)
+static SemaphoreHandle_t s_nvs_mx;    // serialises NVS writes, so a slow commit never blocks s_mx
+static SemaphoreHandle_t s_sched_mx;  // makes "set s_next + restart the timer" atomic
 static esp_timer_handle_t s_timer, s_ap_off_timer, s_setup_timer;
 
 static net_t s_nets[MAX_NETS];
@@ -60,8 +72,14 @@ static uint8_t s_fail[MAX_NETS];
 static int s_cur = -1;             // network being connected to / connected
 static char s_target[33];
 static bool s_connected, s_ap, s_user_setup, s_failed;
-static bool s_my_scan, s_panel_scan, s_force, s_ignore_disc;
-static int s_next;
+static atomic_bool s_my_scan, s_panel_scan;  // background scan in flight / a blocking panel scan in flight (only one of the latter)
+static atomic_bool s_force;
+static atomic_bool s_connecting;             // esp_wifi_connect() accepted and no result event yet
+static atomic_llong s_ignore_disc_until_us;  // 0 = none; an intentional disconnect's event is swallowed until this time
+static _Atomic int s_next;
+static atomic_uint s_attempts;               // esp_wifi_connect calls since boot (diagnostics)
+static atomic_int s_last_reason;             // last STA disconnect reason (diagnostics)
+static uint32_t s_nets_seq, s_nets_written_seq;  // snapshot numbering: s_nets_seq under s_mx, s_nets_written_seq under s_nvs_mx
 static int s_ap_clients;
 static char s_last_ssid[33];       // network of the last association and its channel (0 = unknown), see apply_sta
 static uint8_t s_last_chan;
@@ -78,15 +96,42 @@ static int s_cache_n;
 #define UNLOCK() xSemaphoreGive(s_mx)
 
 // ---------- persistence ----------
-static void nets_save(void)  // caller holds the lock
+// Two steps so the slow flash commit never happens under s_mx: snapshot under it, write under the NVS mutex.
+static uint32_t nets_snapshot(nets_blob_t *b)  // caller holds s_mx
 {
-    nets_blob_t b = {.version = BLOB_VERSION, .count = (uint8_t)s_n};
-    memcpy(b.n, s_nets, sizeof(s_nets));
-    nvs_handle_t h;
-    if (nvs_open("tracker", NVS_READWRITE, &h) != ESP_OK) return;
-    nvs_set_blob(h, "wnets", &b, sizeof(b));
-    nvs_commit(h);
-    nvs_close(h);
+    memset(b, 0, sizeof(*b));
+    b->version = BLOB_VERSION;
+    b->count = (uint8_t)s_n;
+    memcpy(b->n, s_nets, sizeof(s_nets));
+    return ++s_nets_seq;
+}
+
+static esp_err_t nets_write(const nets_blob_t *b, uint32_t seq)  // call WITHOUT s_mx
+{
+    esp_err_t err = ESP_OK;
+    xSemaphoreTake(s_nvs_mx, portMAX_DELAY);
+    if (seq >= s_nets_written_seq) {  // an older snapshot must not overwrite a newer one that was written first
+        nvs_handle_t h;
+        err = nvs_open("tracker", NVS_READWRITE, &h);
+        if (err == ESP_OK) {
+            err = nvs_set_blob(h, "wnets", b, sizeof(*b));
+            if (err == ESP_OK) err = nvs_commit(h);
+            nvs_close(h);
+        }
+        if (err == ESP_OK) s_nets_written_seq = seq;
+        else ESP_LOGE(TAG, "saving the network list failed: %s", esp_err_to_name(err));
+    }
+    xSemaphoreGive(s_nvs_mx);
+    return err;
+}
+
+static esp_err_t nets_save(void)  // call WITHOUT s_mx
+{
+    nets_blob_t b;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    uint32_t seq = nets_snapshot(&b);
+    xSemaphoreGive(s_mx);
+    return nets_write(&b, seq);
 }
 
 static void nets_load(void)
@@ -119,20 +164,28 @@ static void nets_load(void)
             strlcpy(s_nets[0].pass, s.wifi_pass, sizeof(s_nets[0].pass));
             s_n = 1;
         }
-        LOCK();
-        nets_save();
-        UNLOCK();
+        nets_save();  // failure is logged inside
     }
-    if (!s_ap_pw[0]) {  // random per device, no look-alike characters
-        static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";
-        for (int i = 0; i < 8; i++) s_ap_pw[i] = alphabet[esp_random() % (sizeof(alphabet) - 1)];
-        s_ap_pw[8] = 0;
-        if (nvs_open("tracker", NVS_READWRITE, &h) == ESP_OK) {
-            nvs_set_str(h, "appw", s_ap_pw);
-            nvs_commit(h);
-            nvs_close(h);
-        }
+}
+
+// Called after esp_wifi_start(): with the radio running esp_random() is backed by hardware entropy (before that it is only a PRNG
+// seeded from weak sources). The password is persisted, so it stays stable across reboots; only its first generation moves here.
+static void ap_password_ensure(void)
+{
+    if (s_ap_pw[0]) return;
+    static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";  // no look-alike characters
+    for (int i = 0; i < AP_PW_LEN; i++) s_ap_pw[i] = alphabet[esp_random() % (sizeof(alphabet) - 1)];
+    s_ap_pw[AP_PW_LEN] = 0;
+    nvs_handle_t h;
+    xSemaphoreTake(s_nvs_mx, portMAX_DELAY);
+    esp_err_t err = nvs_open("tracker", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_str(h, "appw", s_ap_pw);
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
     }
+    xSemaphoreGive(s_nvs_mx);
+    if (err != ESP_OK) ESP_LOGE(TAG, "saving the setup AP password failed: %s (it will change on the next boot)", esp_err_to_name(err));
 }
 
 static int find_net(const char *ssid)  // caller holds the lock
@@ -153,8 +206,12 @@ static void start_ap(void)
     ap.ap.channel = 1;
     ap.ap.max_connection = 4;
     ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
-    esp_wifi_set_mode(WIFI_MODE_APSTA);
-    esp_wifi_set_config(WIFI_IF_AP, &ap);
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+    if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "setup AP not started: %s", esp_err_to_name(err));
+        return;
+    }
     s_ap = true;
     dns_server_start();
     ESP_LOGW(TAG, "setup AP \"%s\" enabled - panel at http://192.168.4.1", WIFI_MGR_AP_SSID);
@@ -163,7 +220,9 @@ static void start_ap(void)
 static void stop_ap_now(void)
 {
     if (!s_ap) return;
-    esp_wifi_set_mode(WIFI_MODE_STA);
+    dns_server_stop();
+    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (err != ESP_OK) ESP_LOGW(TAG, "leaving AP mode failed: %s", esp_err_to_name(err));
     s_ap = false;
     s_user_setup = false;
     s_ap_clients = 0;
@@ -179,15 +238,48 @@ static void setup_timeout_cb(void *arg)  // on-demand setup that nobody used
 {
     if (!s_user_setup) return;
     if (s_connected && s_ap_clients == 0) stop_ap_now();
-    else esp_timer_start_once(s_setup_timer, 60 * 1000000LL);
+    else esp_timer_start_once(s_setup_timer, SETUP_RECHECK_US);
 }
 
 // ---------- scanning and connecting ----------
+// Called from the event task, the esp_timer task and HTTP handlers: the pair (what to do, restart the timer) must not interleave.
 static void schedule(int what, int ms)
 {
-    s_next = what;
+    xSemaphoreTake(s_sched_mx, portMAX_DELAY);
+    atomic_store(&s_next, what);
     esp_timer_stop(s_timer);
-    esp_timer_start_once(s_timer, (int64_t)ms * 1000);
+    esp_err_t err = esp_timer_start_once(s_timer, (int64_t)ms * 1000);
+    xSemaphoreGive(s_sched_mx);
+    if (err != ESP_OK) ESP_LOGE(TAG, "cannot schedule the next Wi-Fi step: %s", esp_err_to_name(err));
+}
+
+// Every esp_wifi_connect() goes through here. A failure must not leave the device without network and without AP: rescan instead.
+static void do_connect(void)
+{
+    atomic_store(&s_ignore_disc_until_us, 0);  // a new attempt: the disconnect event we waited for (if any) is history
+    atomic_fetch_add(&s_attempts, 1);
+    esp_err_t err = esp_wifi_connect();
+    if (err == ESP_OK) {
+        atomic_store(&s_connecting, true);
+    } else if (err == ESP_ERR_WIFI_CONN) {
+        ESP_LOGW(TAG, "connect requested while a connection is already in progress");
+    } else {
+        ESP_LOGE(TAG, "esp_wifi_connect failed: %s - rescanning", esp_err_to_name(err));
+        schedule(NEXT_SCAN, SCAN_FAIL_RETRY_MS);
+    }
+}
+
+// Disconnect on purpose (switch / forget). Only when a link or an attempt exists will an event follow, so only then arm the filter;
+// otherwise the flag would swallow the next real failure and the state machine would stall.
+static void disconnect_on_purpose(void)
+{
+    const bool event_follows = s_connected || atomic_load(&s_connecting);
+    esp_err_t err = esp_wifi_disconnect();
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_disconnect failed: %s", esp_err_to_name(err));
+        return;
+    }
+    if (event_follows) atomic_store(&s_ignore_disc_until_us, esp_timer_get_time() + IGNORE_DISC_WINDOW_US);
 }
 
 static void apply_sta(const net_t *n, const wifi_ap_record_t *seen)
@@ -207,7 +299,8 @@ static void apply_sta(const net_t *n, const wifi_ap_record_t *seen)
     } else if (s_last_chan && !strcmp(n->ssid, s_last_ssid)) {
         sta.sta.channel = s_last_chan;
     }
-    esp_wifi_set_config(WIFI_IF_STA, &sta);
+    esp_err_t err = esp_wifi_set_config(WIFI_IF_STA, &sta);
+    if (err != ESP_OK) ESP_LOGE(TAG, "esp_wifi_set_config(STA) failed: %s", esp_err_to_name(err));
 }
 
 static void start_scan(void)
@@ -216,32 +309,33 @@ static void start_scan(void)
         start_ap();
         return;
     }
-    if (s_ap_clients > 0 || s_panel_scan) {  // never pull the radio away from a phone that is configuring us
-        schedule(NEXT_SCAN, 8000);
+    if (s_ap_clients > 0 || atomic_load(&s_panel_scan)) {  // never pull the radio away from a phone that is configuring us
+        schedule(NEXT_SCAN, BUSY_RETRY_MS);
         return;
     }
     // the default dwell (about 120 ms per channel) misses an AP at -80 dBm or weaker; a longer one hears its beacons / probe responses
     wifi_scan_config_t sc = {.scan_time.active = {.min = SCAN_DWELL_MIN_MS, .max = SCAN_DWELL_MAX_MS}};
-    s_my_scan = true;
-    if (esp_wifi_scan_start(&sc, false) != ESP_OK) {
-        s_my_scan = false;
-        schedule(NEXT_SCAN, 5000);
+    atomic_store(&s_my_scan, true);
+    esp_err_t err = esp_wifi_scan_start(&sc, false);
+    if (err != ESP_OK) {
+        atomic_store(&s_my_scan, false);
+        ESP_LOGW(TAG, "background scan not started: %s", esp_err_to_name(err));
+        schedule(NEXT_SCAN, SCAN_FAIL_RETRY_MS);
     }
 }
 
 static void timer_cb(void *arg)
 {
-    int what = s_next;
-    s_next = NEXT_NONE;
+    const int what = atomic_exchange(&s_next, NEXT_NONE);
     if (what == NEXT_SCAN) {
         start_scan();
     } else if (what == NEXT_CONNECT) {
-        if (!s_force && s_ap_clients > 0 && !s_connected) {
-            schedule(NEXT_CONNECT, 8000);
+        if (!atomic_load(&s_force) && s_ap_clients > 0 && !s_connected) {
+            schedule(NEXT_CONNECT, BUSY_RETRY_MS);
             return;
         }
-        s_force = false;
-        esp_wifi_connect();
+        atomic_store(&s_force, false);
+        do_connect();
     }
 }
 
@@ -270,11 +364,15 @@ static bool hold_back_setup_ap(void)
 
 static void on_scan_done(void)
 {
-    if (!s_my_scan) return;  // a scan started from the panel is handled by wifi_mgr_scan()
-    s_my_scan = false;
+    if (!atomic_load(&s_my_scan)) return;  // a scan started from the panel is handled by wifi_mgr_scan()
+    atomic_store(&s_my_scan, false);
     static wifi_ap_record_t rec[SCAN_MAX];  // static: the system event task has a small stack (runs on that task only)
     uint16_t n = SCAN_MAX;
-    if (esp_wifi_scan_get_ap_records(&n, rec) != ESP_OK) n = 0;
+    esp_err_t err = esp_wifi_scan_get_ap_records(&n, rec);
+    if (err != ESP_OK) {
+        ESP_LOGW(TAG, "reading scan results failed: %s", esp_err_to_name(err));
+        n = 0;
+    }
     int best = -1, best_rec = 0, best_rssi = -1000;
     net_t chosen = {0};
     LOCK();
@@ -300,7 +398,7 @@ static void on_scan_done(void)
     if (best >= 0) {
         ESP_LOGI(TAG, "connecting to \"%s\" (%d dBm)", chosen.ssid, best_rssi);
         apply_sta(&chosen, &rec[best_rec]);
-        esp_wifi_connect();
+        do_connect();
     } else if (hold_back_setup_ap()) {
         ESP_LOGW(TAG, "known network not seen in the scan - rescanning (setup AP held back)");
         schedule(NEXT_SCAN, LOST_RESCAN_MS);
@@ -311,80 +409,108 @@ static void on_scan_done(void)
     }
 }
 
-static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+static void on_sta_connected(const wifi_event_sta_connected_t *c)
 {
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_CONNECTED) {
-        const wifi_event_sta_connected_t *c = data;
-        strlcpy(s_last_ssid, (const char *)c->ssid, sizeof(s_last_ssid));
-        s_last_chan = c->channel;
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        if (s_n > 0) schedule(NEXT_SCAN, 200);
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_SCAN_DONE) {
-        on_scan_done();
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STACONNECTED) {
-        s_ap_clients++;
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_AP_STADISCONNECTED) {
-        if (s_ap_clients > 0) s_ap_clients--;
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        const wifi_event_sta_disconnected_t *d = data;
-        if (s_connected) {
-            s_lost_us = esp_timer_get_time();
-            s_drops++;
-            ESP_LOGW(TAG, "link lost (reason %d, rssi %d, drop #%u)", d->reason, d->rssi, (unsigned)s_drops);
-        } else {
-            ESP_LOGW(TAG, "connect attempt failed (reason %d)", d->reason);
-        }
-        s_connected = false;
-        s_ip[0] = 0;
-        if (s_ignore_disc) {  // we disconnected on purpose to switch network
-            s_ignore_disc = false;
-            return;
-        }
-        int cur, fails = 0;
+    strlcpy(s_last_ssid, (const char *)c->ssid, sizeof(s_last_ssid));
+    s_last_chan = c->channel;
+}
+
+static void on_sta_disconnected(const wifi_event_sta_disconnected_t *d)
+{
+    atomic_store(&s_last_reason, d->reason);
+    atomic_store(&s_connecting, false);
+    if (s_connected) {
+        s_lost_us = esp_timer_get_time();
+        s_drops++;
+        ESP_LOGW(TAG, "link lost (reason %d, rssi %d, drop #%u)", d->reason, d->rssi, (unsigned)s_drops);
+    } else {
+        ESP_LOGW(TAG, "connect attempt failed (reason %d, attempt #%u)", d->reason, (unsigned)atomic_load(&s_attempts));
+    }
+    s_connected = false;
+    s_ip[0] = 0;
+    const int64_t ignore_until = atomic_exchange(&s_ignore_disc_until_us, 0);
+    if (ignore_until && esp_timer_get_time() < ignore_until) return;  // we disconnected on purpose to switch network
+    int cur, fails = 0;
+    LOCK();
+    cur = s_cur;
+    if (cur >= 0) fails = ++s_fail[cur];
+    UNLOCK();
+    if (cur < 0) {
+        schedule(NEXT_SCAN, NO_TARGET_RESCAN_MS);
+    } else if (fails < TRIES_PER_NETWORK) {
+        schedule(NEXT_CONNECT, s_ap_clients ? BUSY_RETRY_MS : CONNECT_RETRY_MS);
+    } else {
         LOCK();
-        cur = s_cur;
-        if (cur >= 0) fails = ++s_fail[cur];
+        s_cur = -1;
+        s_failed = true;
         UNLOCK();
-        if (cur < 0) {
-            schedule(NEXT_SCAN, 1000);
-        } else if (fails < TRIES_PER_NETWORK) {
-            schedule(NEXT_CONNECT, s_ap_clients ? 8000 : 3000);
-        } else {
-            LOCK();
-            s_cur = -1;
-            s_failed = true;
-            UNLOCK();
-            s_last_chan = 0;  // the router may have moved to another channel: the next connect scans them all
-            ESP_LOGW(TAG, "giving up on \"%s\" for now", s_target);
-            schedule(NEXT_SCAN, 1000);
-        }
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        ip_event_got_ip_t *e = data;
-        snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
-        s_connected = true;
-        s_had_link = true;
-        LOCK();
-        if (s_cur >= 0) s_fail[s_cur] = 0;
-        s_failed = false;
-        UNLOCK();
-        ESP_LOGI(TAG, "connected, IP %s", s_ip);
-        if (!s_mdns_up && mdns_init() == ESP_OK) {
+        s_last_chan = 0;  // the router may have moved to another channel: the next connect scans them all
+        ESP_LOGW(TAG, "giving up on \"%s\" for now", s_target);
+        schedule(NEXT_SCAN, NO_TARGET_RESCAN_MS);
+    }
+}
+
+static void on_got_ip(const ip_event_got_ip_t *e)
+{
+    snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
+    atomic_store(&s_connecting, false);
+    s_connected = true;
+    s_had_link = true;
+    LOCK();
+    if (s_cur >= 0) s_fail[s_cur] = 0;
+    s_failed = false;
+    UNLOCK();
+    ESP_LOGI(TAG, "connected, IP %s", s_ip);
+    if (!s_mdns_up) {
+        esp_err_t err = mdns_init();
+        if (err == ESP_OK) {
             mdns_hostname_set("tracker");
             mdns_instance_name_set("ESP Tracker");
             mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
             s_mdns_up = true;
-        }
-        if (s_ap) {  // give the phone time to read the new address
-            esp_timer_stop(s_ap_off_timer);
-            esp_timer_start_once(s_ap_off_timer, 60 * 1000000LL);
+        } else {
+            ESP_LOGW(TAG, "mDNS start failed: %s (tracker.local will not resolve)", esp_err_to_name(err));
         }
     }
+    if (s_ap) {  // give the phone time to read the new address
+        esp_timer_stop(s_ap_off_timer);
+        esp_timer_start_once(s_ap_off_timer, AP_OFF_DELAY_US);
+    }
+}
+
+static void on_wifi_event(int32_t id, void *data)
+{
+    switch (id) {
+    case WIFI_EVENT_STA_CONNECTED: on_sta_connected(data); break;
+    case WIFI_EVENT_STA_START:
+        if (s_n > 0) schedule(NEXT_SCAN, FIRST_SCAN_DELAY_MS);
+        break;
+    case WIFI_EVENT_SCAN_DONE: on_scan_done(); break;
+    case WIFI_EVENT_AP_STACONNECTED: s_ap_clients++; break;
+    case WIFI_EVENT_AP_STADISCONNECTED:
+        if (s_ap_clients > 0) s_ap_clients--;
+        break;
+    case WIFI_EVENT_STA_DISCONNECTED: on_sta_disconnected(data); break;
+    default: break;
+    }
+}
+
+static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
+{
+    if (base == WIFI_EVENT) on_wifi_event(id, data);
+    else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) on_got_ip(data);
 }
 
 // ---------- public API ----------
 esp_err_t wifi_mgr_start(void)
 {
     s_mx = xSemaphoreCreateMutex();
+    s_nvs_mx = xSemaphoreCreateMutex();
+    s_sched_mx = xSemaphoreCreateMutex();
+    if (!s_mx || !s_nvs_mx || !s_sched_mx) {
+        ESP_LOGE(TAG, "mutex allocation failed");
+        return ESP_ERR_NO_MEM;
+    }
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     esp_netif_create_default_wifi_sta();
@@ -405,6 +531,7 @@ esp_err_t wifi_mgr_start(void)
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    ap_password_ensure();  // radio is up: hardware entropy for esp_random()
     // Mains-powered and the signal is weak: modem sleep misses beacons (bcn_timeout) and drops the link, so keep the radio awake.
     if (esp_wifi_set_ps(WIFI_PS_NONE) != ESP_OK) ESP_LOGW(TAG, "could not disable Wi-Fi power save");
     // Weak signal: 20 MHz channels hear further, and a few missed beacons must not end the link (default timeout is 6 s: the
@@ -442,6 +569,7 @@ esp_err_t wifi_mgr_add_network(const char *ssid, const char *pass)
     if (!ssid || !ssid[0] || strlen(ssid) > 32) return ESP_ERR_INVALID_ARG;
     if (pass && pass[0] && (strlen(pass) < 8 || strlen(pass) > 63)) return ESP_ERR_INVALID_ARG;  // WPA rules
     net_t chosen;
+    nets_blob_t blob;
     LOCK();
     int i = find_net(ssid);
     if (i < 0) {
@@ -459,21 +587,23 @@ esp_err_t wifi_mgr_add_network(const char *ssid, const char *pass)
     s_cur = i;
     s_failed = false;
     strlcpy(s_target, ssid, sizeof(s_target));
-    nets_save();
+    const uint32_t seq = nets_snapshot(&blob);
     chosen = s_nets[i];
     UNLOCK();
+    const esp_err_t save_err = nets_write(&blob, seq);  // the connection below works from RAM even when the write failed
     apply_sta(&chosen, NULL);
-    s_force = true;
-    if (esp_wifi_disconnect() == ESP_OK) s_ignore_disc = true;
-    schedule(NEXT_CONNECT, 500);
-    ESP_LOGI(TAG, "network \"%s\" saved, connecting", ssid);
-    return ESP_OK;
+    atomic_store(&s_force, true);
+    disconnect_on_purpose();
+    schedule(NEXT_CONNECT, SWITCH_DELAY_MS);
+    ESP_LOGI(TAG, "network \"%s\" %s, connecting", ssid, save_err == ESP_OK ? "saved" : "NOT persisted");
+    return save_err;
 }
 
 esp_err_t wifi_mgr_forget(const char *ssid)
 {
     if (!ssid) return ESP_ERR_INVALID_ARG;
     bool was_current = false;
+    nets_blob_t blob;
     LOCK();
     int i = find_net(ssid);
     if (i < 0) {
@@ -484,15 +614,17 @@ esp_err_t wifi_mgr_forget(const char *ssid)
     memmove(&s_nets[i], &s_nets[i + 1], sizeof(net_t) * (s_n - i - 1));
     memmove(&s_fail[i], &s_fail[i + 1], s_n - i - 1);
     s_n--;
+    memset(&s_nets[s_n], 0, sizeof(net_t));  // do not keep the forgotten password in the stored blob
     if (was_current) s_cur = -1;
     else if (s_cur > i) s_cur--;
-    nets_save();
+    const uint32_t seq = nets_snapshot(&blob);
     UNLOCK();
+    const esp_err_t save_err = nets_write(&blob, seq);
     if (was_current) {
-        if (esp_wifi_disconnect() == ESP_OK) s_ignore_disc = true;
-        schedule(NEXT_SCAN, 500);  // may bring up the setup AP when nothing else is available
+        disconnect_on_purpose();
+        schedule(NEXT_SCAN, SWITCH_DELAY_MS);  // may bring up the setup AP when nothing else is available
     }
-    return ESP_OK;
+    return save_err;
 }
 
 int wifi_mgr_list_saved(wifi_saved_t *out, int max)
@@ -519,19 +651,23 @@ int wifi_mgr_list_saved(wifi_saved_t *out, int max)
 
 int wifi_mgr_scan(wifi_scan_entry_t *out, int max)
 {
-    if (!s_my_scan) {
+    // One scan at a time: a second caller (or a background scan) gets the cached list instead of clearing the first one's protection flag.
+    bool expected = false;
+    if (!atomic_load(&s_my_scan) && atomic_compare_exchange_strong(&s_panel_scan, &expected, true)) {
         wifi_scan_config_t sc = {0};
-        s_panel_scan = true;
-        if (esp_wifi_scan_start(&sc, true) == ESP_OK) {
+        esp_err_t err = esp_wifi_scan_start(&sc, true);
+        if (err == ESP_OK) {
             wifi_ap_record_t rec[SCAN_MAX];
             uint16_t n = SCAN_MAX;
-            if (esp_wifi_scan_get_ap_records(&n, rec) == ESP_OK) {
+            err = esp_wifi_scan_get_ap_records(&n, rec);
+            if (err == ESP_OK) {
                 LOCK();
                 cache_store(rec, n);
                 UNLOCK();
             }
         }
-        s_panel_scan = false;
+        if (err != ESP_OK) ESP_LOGW(TAG, "panel scan failed: %s (cached list returned)", esp_err_to_name(err));
+        atomic_store(&s_panel_scan, false);
     }
     int n;
     LOCK();
@@ -559,3 +695,7 @@ esp_err_t wifi_mgr_set_credentials(const char *ssid, const char *pass)
 {
     return wifi_mgr_add_network(ssid, pass ? pass : "");
 }
+
+uint32_t wifi_mgr_connect_attempts(void) { return atomic_load(&s_attempts); }
+uint32_t wifi_mgr_link_drops(void) { return s_drops; }
+int wifi_mgr_last_disc_reason(void) { return atomic_load(&s_last_reason); }

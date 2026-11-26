@@ -83,6 +83,25 @@ static inline int rd16(const uint8_t *p) { int16_t v; memcpy(&v, p, 2); return v
 static inline uint32_t rdu16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static inline int32_t rd32(const uint8_t *p) { int32_t v; memcpy(&v, p, 4); return v; }
 
+// label placement work areas: small, but static internal RAM is scarce, so they live in PSRAM next to the index
+typedef struct { int x1, y1, x2, y2; } box_t;
+typedef struct { const uint8_t *q; int16_t px, py; int32_t d2; } cand_t;
+enum { MAX_CAND = 96 };
+static box_t *s_boxes;   // VM_MAX_LABELS
+static cand_t *s_cand;   // MAX_CAND
+
+static void map_free(void)
+{
+    heap_caps_free(s_off);
+    heap_caps_free(s_ring);
+    heap_caps_free(s_boxes);
+    heap_caps_free(s_cand);
+    s_off = NULL;
+    s_ring = NULL;
+    s_boxes = NULL;
+    s_cand = NULL;
+}
+
 static bool map_init(void)
 {
     if (s_tried) return s_ok;
@@ -92,26 +111,41 @@ static bool map_init(void)
     uint32_t hdr[11];
     memcpy(hdr, world_start, HDR_BYTES);
     if (hdr[0] != MAGIC) { ESP_LOGW(TAG, "bad map magic (rebuild world.bin with tools/build_mapdata.py)"); return false; }
+    // the header is data too (a stale world.bin): every count must fit the blob before it sizes an allocation or a loop
+    const size_t max_recs = len / REC_HDR;
     uint32_t total = 0;
-    for (int k = 0; k < N_KINDS; k++) { s_nrec[k] = hdr[1 + k]; s_first[k] = total; total += s_nrec[k]; }
+    for (int k = 0; k < N_KINDS; k++) {
+        if (hdr[1 + k] > max_recs || total + hdr[1 + k] > max_recs) { ESP_LOGW(TAG, "map header: record count %u does not fit the data", (unsigned)hdr[1 + k]); return false; }
+        s_nrec[k] = hdr[1 + k]; s_first[k] = total; total += s_nrec[k];
+    }
     s_first[N_KINDS] = total;
     s_n_city = hdr[1 + N_KINDS]; s_n_apt = hdr[2 + N_KINDS];
+    if (s_n_city > len / 6 || s_n_apt > len / APT_SIZE) { ESP_LOGW(TAG, "map header: city / airport count does not fit the data"); return false; }
     s_off = heap_caps_malloc((total ? total : 1) * sizeof(uint32_t), MALLOC_CAP_SPIRAM);
     s_ring = heap_caps_malloc(RING_MAX * 2 * sizeof(int16_t), MALLOC_CAP_SPIRAM);
-    if (!s_off || !s_ring) return false;
+    s_boxes = heap_caps_malloc(VM_MAX_LABELS * sizeof(box_t), MALLOC_CAP_SPIRAM);
+    s_cand = heap_caps_malloc(MAX_CAND * sizeof(cand_t), MALLOC_CAP_SPIRAM);
+    if (!s_off || !s_ring || !s_boxes || !s_cand) { ESP_LOGW(TAG, "map: no PSRAM for the index"); map_free(); return false; }
     size_t pos = HDR_BYTES;
     for (uint32_t i = 0; i < total; i++) {
-        if (pos + REC_HDR > len) return false;
+        if (pos + REC_HDR > len) { map_free(); return false; }
+        const uint32_t nv = rdu16(world_start + pos);  // vertices of the record; the first one is in the record header
+        // no RING_MAX here: long coastlines and rivers legitimately exceed it, only fills (ring_collect) are bounded by it
+        if (nv < 1 || pos + REC_HDR + (size_t)(nv - 1) * 4 > len) {
+            ESP_LOGW(TAG, "map: record %u has a bad vertex count %u", (unsigned)i, (unsigned)nv);
+            map_free();
+            return false;
+        }
         s_off[i] = pos;
-        pos += REC_HDR + (rdu16(world_start + pos) - 1) * 4;
+        pos += REC_HDR + (size_t)(nv - 1) * 4;
     }
     s_city_off = pos;
     for (uint32_t i = 0; i < s_n_city; i++) {
-        if (pos + 6 > len) return false;
+        if (pos + 6 > len) { map_free(); return false; }
         pos += 6 + world_start[pos + 5];
     }
     s_apt_off = pos;
-    if (pos + (size_t)s_n_apt * APT_SIZE > len) return false;
+    if (pos + (size_t)s_n_apt * APT_SIZE > len) { ESP_LOGW(TAG, "map: airport table is cut off"); map_free(); return false; }
     ESP_LOGI(TAG, "map: %u records, %u cities, %u airports, %u bytes", (unsigned)total, (unsigned)s_n_city, (unsigned)s_n_apt,
              (unsigned)len);
     s_ok = true;
@@ -133,8 +167,11 @@ static const float DEG = 0.017453292519943295f;
 
 static inline float wrap_pi(float a)
 {
-    while (a > (float)M_PI) a -= 2 * (float)M_PI;
-    while (a < -(float)M_PI) a += 2 * (float)M_PI;
+    if (a > (float)M_PI || a < -(float)M_PI) {  // rare (the data is within +-pi, the view center may not be): no unbounded loop
+        a = fmodf(a, 2 * (float)M_PI);
+        if (a > (float)M_PI) a -= 2 * (float)M_PI;
+        else if (a < -(float)M_PI) a += 2 * (float)M_PI;
+    }
     return a;
 }
 
@@ -395,7 +432,7 @@ static void fill_ring(const view_t *v, int n, uint16_t col, int alpha)
     }
 }
 
-typedef struct { int x1, y1, x2, y2; } box_t;
+
 
 static bool box_free(const box_t *b, int n, const box_t *c)
 {
@@ -560,7 +597,7 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
     }
     // screensaver (dim): only the selected items; markers and names dimmed (the burn-in drift moves them)
     // ---- cities and airports ----
-    static box_t boxes[VM_MAX_LABELS];
+    box_t *const boxes = s_boxes;
     int n = 0;
     const uint16_t apt_col = vm_col565(th->airport, dim ? 53 * sp / 100 : 100);
     const bool want_cities = dim ? (flags & VM_F_CITIES) != 0 : (s_layers & VM_L_CITY) != 0;
@@ -571,9 +608,9 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
     // dot color / size per rank (index 0..3)
     const int dp = dim ? 32 * sp / 100 : 100;  // screensaver: dimmed
     const uint16_t dot_col[4] = {vm_col565(th->city[0], dp), vm_col565(th->city[1], dp), vm_col565(th->city[2], dp), vm_col565(th->city[3], dp)};
-    typedef struct { const uint8_t *q; int16_t px, py; int32_t d2; } cand_t;
-    enum { MAX_CAND = 96 };
-    static cand_t cand[MAX_CAND];
+
+
+    cand_t *const cand = s_cand;
     for (int pass = 0; want_cities && pass <= max_rank; pass++) {
         // collect this rank's visible towns, keep the MAX_CAND nearest to the center (they get labels first)
         int nc = 0;

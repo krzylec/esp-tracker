@@ -1,29 +1,57 @@
-// Minimal DNS server for the captive portal: every name -> 192.168.4.1
+// Minimal DNS server for the captive portal: every name -> 192.168.4.1, served on the access point address only.
 #include <string.h>
+#include <errno.h>
 #include "lwip/sockets.h"
+#include "esp_netif.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
+#include "wifi_mgr_internal.h"
+
+#define DNS_PORT 53
+#define DNS_TASK_STACK 4096
+#define DNS_TASK_PRIO 3
+#define DNS_RECV_TIMEOUT_MS 500   // lets the task notice a stop request
 
 static const char *TAG = "dns";
-static bool s_running;
+static TaskHandle_t s_task;
+static volatile bool s_stop;
+static SemaphoreHandle_t s_mx;    // guards s_task / s_stop (start and stop come from different tasks)
 
-static void dns_task(void *arg)
+static int open_socket(void)
 {
-    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(53), .sin_addr.s_addr = htonl(INADDR_ANY)};
-    if (sock < 0 || bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        ESP_LOGE(TAG, "bind failed");
-        if (sock >= 0) close(sock);
-        s_running = false;
-        vTaskDelete(NULL);
+    // bind to the AP address only: the station side must not answer DNS for the home network
+    esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+    esp_netif_ip_info_t ip;
+    if (!ap || esp_netif_get_ip_info(ap, &ip) != ESP_OK || ip.ip.addr == 0) {
+        ESP_LOGE(TAG, "AP interface has no address, DNS is off");
+        return -1;
     }
+    int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    if (sock < 0) {
+        ESP_LOGE(TAG, "socket failed (errno %d)", errno);
+        return -1;
+    }
+    struct timeval tv = {.tv_sec = 0, .tv_usec = DNS_RECV_TIMEOUT_MS * 1000};
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(DNS_PORT), .sin_addr.s_addr = ip.ip.addr};
+    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        ESP_LOGE(TAG, "bind failed (errno %d)", errno);
+        close(sock);
+        return -1;
+    }
+    return sock;
+}
+
+static void serve(int sock)
+{
     uint8_t buf[512];
-    for (;;) {
+    while (!s_stop) {
         struct sockaddr_in from;
         socklen_t fl = sizeof(from);
         int n = recvfrom(sock, buf, sizeof(buf) - 16, 0, (struct sockaddr *)&from, &fl);
-        if (n < 12) continue;
+        if (n < 12) continue;  // timeout (stop check) or runt packet
         // response: header + question + one A answer
         int qend = 12;
         while (qend < n && buf[qend]) qend += buf[qend] + 1;
@@ -38,9 +66,47 @@ static void dns_task(void *arg)
     }
 }
 
+static void dns_task(void *arg)
+{
+    for (;;) {
+        int sock = open_socket();
+        if (sock >= 0) {
+            serve(sock);
+            close(sock);
+        }
+        xSemaphoreTake(s_mx, portMAX_DELAY);
+        // a stop that a quick start() cancelled while we were leaving: serve again instead of exiting
+        if (sock < 0 || s_stop) {
+            s_task = NULL;
+            xSemaphoreGive(s_mx);
+            vTaskDelete(NULL);
+        }
+        xSemaphoreGive(s_mx);
+    }
+}
+
 void dns_server_start(void)
 {
-    if (s_running) return;
-    s_running = true;
-    xTaskCreate(dns_task, "dns", 4096, NULL, 3, NULL);
+    if (!s_mx) {  // first call comes from the single Wi-Fi start path, before any concurrent use
+        s_mx = xSemaphoreCreateMutex();
+        if (!s_mx) {
+            ESP_LOGE(TAG, "mutex allocation failed");
+            return;
+        }
+    }
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    s_stop = false;  // also cancels a stop whose task has not left yet
+    if (!s_task && xTaskCreate(dns_task, "dns", DNS_TASK_STACK, NULL, DNS_TASK_PRIO, &s_task) != pdPASS) {
+        s_task = NULL;
+        ESP_LOGE(TAG, "task creation failed: captive portal DNS is off");
+    }
+    xSemaphoreGive(s_mx);
+}
+
+void dns_server_stop(void)
+{
+    if (!s_mx) return;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    if (s_task) s_stop = true;  // the task leaves within DNS_RECV_TIMEOUT_MS and frees its stack
+    xSemaphoreGive(s_mx);
 }

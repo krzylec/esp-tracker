@@ -117,22 +117,11 @@ static uint8_t *jpeg_decode(const uint8_t *data, size_t len, int *jres, int *ms)
 }
 
 // ---------- download ----------
-typedef struct { uint8_t *buf; size_t len; bool overflow; } body_t;
-
 static esp_http_client_handle_t s_client;
-static body_t s_body;
 static int64_t s_last_net_us;
+static TaskHandle_t s_task;
 
-static esp_err_t http_event(esp_http_client_event_t *e)
-{
-    body_t *b = e->user_data;
-    if (e->event_id == HTTP_EVENT_ON_DATA && b) {
-        if (b->len + e->data_len > MT_MAX_DL) { b->overflow = true; return ESP_OK; }
-        memcpy(b->buf + b->len, e->data, e->data_len);
-        b->len += e->data_len;
-    }
-    return ESP_OK;
-}
+uint32_t maptiles_diag_stack_free(void) { return s_task ? (uint32_t)uxTaskGetStackHighWaterMark(s_task) : 0; }
 
 void mt_client_close(const char *why)
 {
@@ -169,14 +158,12 @@ static const char *download(const mt_req_t *r, uint8_t *buf, size_t *len, int *h
 {
     char url[160];
     snprintf(url, sizeof(url), TILE_URL_FMT, r->z, r->y, r->x);
-    s_body = (body_t){buf, 0, false};
     s_last_net_us = esp_timer_get_time();
     if (!s_client) {
         // a TLS handshake briefly needs internal RAM: do not start one while the heap is fragmented (give Wi-Fi/httpd a moment)
         for (int i = 0; i < 10 && heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) < 9000; i++) vTaskDelay(pdMS_TO_TICKS(100));
         esp_http_client_config_t cfg = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach,
-                                        .event_handler = http_event, .user_data = &s_body, .user_agent = USER_AGENT,
-                                        .keep_alive_enable = true};
+                                        .user_agent = USER_AGENT, .keep_alive_enable = true};
         s_client = esp_http_client_init(&cfg);
         if (!s_client) {
             *err = ESP_ERR_NO_MEM;
@@ -190,15 +177,36 @@ static const char *download(const mt_req_t *r, uint8_t *buf, size_t *len, int *h
             return "set url";
         }
     }
-    *err = esp_http_client_perform(s_client);
-    *http = esp_http_client_get_status_code(s_client);
-    if (*err != ESP_OK || *http != 200 || s_body.overflow) {
-        const char *why = *err != ESP_OK ? "transport error" : s_body.overflow ? "response too large" : "HTTP status";
-        esp_http_client_cleanup(s_client);
+    // Headers first, then a bounded read: an oversized body is refused by its Content-Length (or at the limit) instead of being
+    // received to the end and thrown away.
+    const char *why = NULL;
+    size_t total = 0;
+    *err = esp_http_client_open(s_client, 0);
+    if (*err != ESP_OK) {
+        why = "transport error";
+    } else {
+        const int clen = esp_http_client_fetch_headers(s_client);  // < 0 error, 0 chunked / unknown
+        *http = esp_http_client_get_status_code(s_client);
+        if (clen < 0) { *err = ESP_FAIL; why = "transport error"; }
+        else if (*http != 200) why = "HTTP status";
+        else if (clen > MT_MAX_DL) why = "response too large";
+        while (!why) {
+            if (total >= MT_MAX_DL) { if (clen != (int)total) why = "response too large"; break; }
+            const int n = esp_http_client_read(s_client, (char *)buf + total, (int)(MT_MAX_DL - total));
+            if (n < 0) { *err = ESP_FAIL; why = "transport error"; break; }
+            if (n == 0) {
+                if (clen > 0 && (int)total < clen) { *err = ESP_ERR_INVALID_SIZE; why = "truncated reply"; }
+                break;
+            }
+            total += (size_t)n;
+        }
+    }
+    if (why) {
+        esp_http_client_cleanup(s_client);  // an unread rest of the body would poison the kept-alive connection
         s_client = NULL;
         return why;
     }
-    *len = s_body.len;
+    *len = total;
     return NULL;
 }
 
@@ -283,13 +291,24 @@ static void serve_request(const mt_req_t *r, uint8_t *netbuf)
 
 static void tile_task(void *arg)
 {
-    uint8_t *netbuf = heap_caps_malloc(MT_MAX_DL, MALLOC_CAP_SPIRAM);
-    if (!netbuf) ESP_LOGE(TAG, "no JPEG buffer: the map cannot be shown");
+    uint8_t *netbuf = NULL;
+    uint32_t alloc_fails = 0;
     int64_t next_follow_us = esp_timer_get_time() + FOLLOW_FIRST_US;
     for (;;) {
         if (esp_timer_get_time() >= next_follow_us) {
             next_follow_us = esp_timer_get_time() + FOLLOW_PERIOD_US;
             maptiles_follow_location();
+        }
+        if (!netbuf) {  // retried every second: PSRAM may be short only for a while (e.g. while a wide weather overlay is painted)
+            netbuf = heap_caps_malloc(MT_MAX_DL, MALLOC_CAP_SPIRAM);
+            if (!netbuf) {
+                if (alloc_fails++ % 60 == 0) ESP_LOGW(TAG, "no JPEG buffer (%u bytes, PSRAM free %u): map paused, retrying", (unsigned)MT_MAX_DL,
+                                                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+                vTaskDelay(pdMS_TO_TICKS(1000));  // requests stay queued; the painter's own list keeps them pending
+                continue;
+            }
+            if (alloc_fails) ESP_LOGI(TAG, "JPEG buffer allocated after %u failed attempts", (unsigned)alloc_fails);
+            alloc_fails = 0;
         }
         const bool prefetching = mt_prefetch_active();
         mt_req_t r;
@@ -307,5 +326,5 @@ esp_err_t mt_fetch_start(void)
 {
     // The stack must be in internal RAM: this task writes tile files to flash, and a flash write disables the cache, during
     // which a task running on a PSRAM stack cannot execute (assert in spi_flash_disable_interrupts_caches_and_other_cpu).
-    return xTaskCreatePinnedToCore(tile_task, "tiles", TILE_TASK_STACK, NULL, TILE_TASK_PRIO, NULL, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
+    return xTaskCreatePinnedToCore(tile_task, "tiles", TILE_TASK_STACK, NULL, TILE_TASK_PRIO, &s_task, 0) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }
