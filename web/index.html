@@ -111,6 +111,7 @@ th{color:var(--mut);font:600 11px var(--px);text-transform:uppercase;letter-spac
 .mut{color:var(--mut);font-size:14px}p.mut{font-size:13px;margin:8px 0}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.warn{color:var(--warn)}
 details{border-top:1px solid var(--bd)}details:first-of-type{border-top:0}
+.lrow{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:2px 10px}.lrow label.chk{flex:1 1 150px}.lrow .lbr{display:flex;align-items:center;gap:8px;flex:0 1 190px;min-width:0}.lrow .lbr input{flex:1;min-width:0;margin:0}.lrow .lbr b{min-width:52px;text-align:right;font-weight:400}.lrow .lbr input:disabled,.lrow .lbr input:disabled+b{opacity:.4}
 details.adv{margin-top:14px;border:1px solid var(--bd);border-radius:2px;padding:0 12px}details.adv[open]{padding-bottom:12px}details.adv>summary{min-height:44px;font-size:13px;color:var(--mut)}
 .grp{display:none}.grp.on{display:block}
 .sub{display:flex;flex-wrap:wrap;gap:8px;padding:8px 0 4px}
@@ -605,7 +606,7 @@ function lookHtml(saver){
   <label>One turn takes <b id="${f('sweep_s')}_v"></b> s</label><input id="${f('sweep_s')}" type="range" min="25" max="60" step="1">
   <label>Color theme (map, rings, labels and sweep)</label><select id="${f('theme')}"></select>
   <label>Rings, compass and labels brightness: <b id="${det}_v"></b>%</label><input id="${det}" type="range" min="20" max="200" step="10">
-  <label>Map line brightness: <b id="${f('line_bright')}_v"></b>%</label><input id="${f('line_bright')}" type="range" min="20" max="200" step="10">
+  <label>Overall line brightness: <b id="${f('line_bright')}_v"></b>% <span class="mut">(multiplies every layer below)</span></label><input id="${f('line_bright')}" type="range" min="20" max="200" step="10">
   <label>Map line width</label><select id="${f('line_width')}"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
   <div id="${f('tiles_row')}"><label>Photo map brightness: <b id="${f('map_bright')}_v"></b>%</label><input id="${f('map_bright')}" type="range" min="40" max="250" step="10"></div>
   <label>Weather overlay opacity: <b id="${f('wx_opacity')}_v"></b>%</label><input id="${f('wx_opacity')}" type="range" min="20" max="100" step="5">
@@ -749,6 +750,15 @@ $('zoom_add').onclick=()=>{const v=Math.round(+$('zoom_add_v').value);
 $('fc_auto_zoom').addEventListener('change',zoomUi);
 function wxColorUi(){$('wx_color_box').style.display=$('fc_wx_color_mode').value==='2'?'block':'none'}
 $('fc_wx_color_mode').addEventListener('change',wxColorUi);
+// per-layer brightness: array key per layer box; the board holds exactly 9 values (20..200), a missing key means 100
+const LAYER_BOXES=[['fc_layers','map_layers','layer_bright'],['fc_saver_layers','saver_map_layers','saver_layer_bright']];
+const LB_DEF=100;
+function lbRow(n,i){return `<div class="lrow"><label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label><span class="lbr"><input type="range" data-bit="${i}" min="20" max="200" step="5" value="${LB_DEF}" aria-label="${esc(n)} brightness"><b>${LB_DEF} %</b></span></div>`}
+function lbSync(box){box.querySelectorAll('input[type=range]').forEach(r=>{
+  const c=box.querySelector('input[type=checkbox][data-bit="'+r.dataset.bit+'"]');r.disabled=!(c&&c.checked);r.nextElementSibling.textContent=r.value+' %'})}
+LAYER_BOXES.forEach(([id])=>{const box=$(id);
+  box.addEventListener('input',e=>{if(e.target.type==='range')e.target.nextElementSibling.textContent=e.target.value+' %'});
+  box.addEventListener('change',e=>{if(e.target.type==='checkbox')lbSync(box)})});
 function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=k==='alert_nm'?($('fc_'+k).value==='0'?'off':$('fc_'+k).value+' nm'):$('fc_'+k).value})}
 FCF.rng.forEach(k=>$('fc_'+k).oninput=fcUpd);
 $('fc_map_kind').onchange=mapKindUi;
@@ -757,9 +767,12 @@ async function loadFcfg(){
     if(c.themes)['fc_theme','fc_saver_theme'].forEach(id=>{$(id).innerHTML=c.themes.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('')});
     if(c.radar_item_names)RADAR_ITEMS=c.radar_item_names;
     itemsFill($('fc_radar_items'),c.radar_items);
-    [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
-      if(c.layers)$(id).innerHTML=c.layers.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
-      document.querySelectorAll('#'+id+' input').forEach(x=>x.checked=!!((c[k]>>x.dataset.bit)&1))});
+    LAYER_BOXES.forEach(([id,k,bk])=>{
+      if(c.layers)$(id).innerHTML=c.layers.map(lbRow).join('');
+      document.querySelectorAll('#'+id+' input[type=checkbox]').forEach(x=>x.checked=!!((c[k]>>x.dataset.bit)&1));
+      const arr=Array.isArray(c[bk])?c[bk]:[];
+      document.querySelectorAll('#'+id+' input[type=range]').forEach(x=>{const v=+arr[x.dataset.bit];x.value=v>=20&&v<=200?v:LB_DEF});
+      lbSync($(id))});
     FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{if(c[k]!=null)$('fc_'+k).value=c[k]});
     FCF.chk.forEach(k=>{$('fc_'+k).checked=!!c[k]});
     if(Array.isArray(c.zoom))zoomList=c.zoom.filter(n=>n>=1&&n<=ZOOM_NM_MAX).slice(0,ZOOM_MAX_N);
@@ -774,9 +787,11 @@ async function saveFc(){
   FCF.sel.concat(FCF.rng).forEach(k=>{const v=$('fc_'+k).value;if(v!=='')b[k]=+v});  // a select with no matching option keeps the device value
   FCF.chk.forEach(k=>b[k]=$('fc_'+k).checked?1:0);
   const rm=itemsMask($('fc_radar_items'));if(rm!==null)b.radar_items=rm;
-  [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
-    const lx=document.querySelectorAll('#'+id+' input');  // no switches loaded: leave the device layers alone
-    if(lx.length){b[k]=0;lx.forEach(x=>{if(x.checked)b[k]|=1<<x.dataset.bit})}});
+  LAYER_BOXES.forEach(([id,k,bk])=>{
+    const lx=document.querySelectorAll('#'+id+' input[type=checkbox]');  // no switches loaded: leave the device layers alone
+    if(lx.length){b[k]=0;lx.forEach(x=>{if(x.checked)b[k]|=1<<x.dataset.bit})}
+    const rx=document.querySelectorAll('#'+id+' input[type=range]');  // the whole array is replaced, so send all values (disabled sliders keep theirs)
+    if(rx.length){b[bk]=[];rx.forEach(x=>b[bk][+x.dataset.bit]=+x.value)}});
   b.wx_color=$('fc_wx_color').value;
   if(zoomList.length>=ZOOM_MIN_N)b.zoom=zoomList;
   b.callsigns=$('fc_callsigns').value;b.custom_url=$('fc_custom_url').value.trim();

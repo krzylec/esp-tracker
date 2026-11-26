@@ -65,6 +65,11 @@ enum { MAP_OFF = 0, MAP_ON_WAKE = 1, MAP_ALWAYS = 2 };
 enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABELRANK_HIGHEST = 3 };
 #define FLIGHT_ZOOM_MIN_N 2       // zoom presets the user can keep: at least two, at most five
 #define FLIGHT_ZOOM_MAX_N 5
+// Number of vector-map layers (== VM_L_COUNT in vectormap.h; flights.c asserts it, this header does not include vectormap.h)
+#define FLIGHT_LAYER_N 9
+#define FLIGHT_LAYER_BRIGHT_MIN 20
+#define FLIGHT_LAYER_BRIGHT_MAX 200
+#define FLIGHT_LAYER_BRIGHT_DEFAULT 100
 #define FLIGHT_ZOOM_NM_MAX 2500   // the farthest radar radius (nm)
 #define FLIGHT_AUTO_COUNT_MIN 3   // auto zoom: aircraft the view should hold
 #define FLIGHT_AUTO_COUNT_MAX 30
@@ -168,7 +173,11 @@ typedef struct {
     uint8_t saver_map_bright;   // like map_bright, for the screensaver
     uint8_t saver_wx_opacity;   // like wx_opacity, for the screensaver
     uint8_t cfg_rsv;         // keeps the size even, no implicit padding (always 0)
-} flight_cfg_t;  // 312 bytes: all fields are naturally aligned, so there is no padding
+    // brightness of each vector-map layer (appended later; blobs of 312 bytes or less keep the pre-filled default 100). Index = VM_L_* bit
+    // number; the effective line brightness is line_bright * layer_bright[i] / 100.
+    uint8_t layer_bright[FLIGHT_LAYER_N];        // awake radar, FLIGHT_LAYER_BRIGHT_MIN..MAX %
+    uint8_t saver_layer_bright[FLIGHT_LAYER_N];  // screensaver radar
+} flight_cfg_t;  // 330 bytes: the struct is 2-byte aligned and 330 is even, so there is no padding
 
 /** The look values of one side (awake radar or screensaver): pointers into a flight_cfg_t, so one table of rows / one drawing
  *  path serves both. */
@@ -176,15 +185,16 @@ typedef struct {
     uint8_t *rings, *labels, *icon_size, *trails, *sweep_style, *sweep_s, *theme, *line_bright, *line_width;
     uint16_t *map_layers;
     uint8_t *map_bright, *wx_opacity;
+    uint8_t *layer_bright;  // FLIGHT_LAYER_N entries
 } radar_look_t;
 
 static inline radar_look_t flights_look(flight_cfg_t *c, bool saver)
 {
     return saver ? (radar_look_t){&c->saver_rings, &c->saver_labels, &c->saver_icon_size, &c->saver_trails, &c->saver_sweep_style,
                                   &c->saver_sweep_s, &c->saver_theme, &c->saver_line_bright, &c->saver_line_width, &c->saver_map_layers,
-                                  &c->saver_map_bright, &c->saver_wx_opacity}
+                                  &c->saver_map_bright, &c->saver_wx_opacity, c->saver_layer_bright}
                  : (radar_look_t){&c->rings, &c->labels, &c->icon_size, &c->trails, &c->sweep_style, &c->sweep_s, &c->theme,
-                                  &c->line_bright, &c->line_width, &c->map_layers, &c->map_bright, &c->wx_opacity};
+                                  &c->line_bright, &c->line_width, &c->map_layers, &c->map_bright, &c->wx_opacity, c->layer_bright};
 }
 
 // Why the radar shows artificial traffic (flights_snapshot_t.demo_reason).

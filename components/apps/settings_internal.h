@@ -22,7 +22,7 @@ typedef enum {
     P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_ZOOM,
     // appended: sub-pages of the regrouped menu (P_FLIGHTS is the Radar hub, P_DISPLAY the Screen page, P_SYSTEM the System page)
     P_INFO, P_NETMENU, P_FEED, P_UNITS, P_ZOOMSET, P_RADAR_MAP, P_WEATHER, P_RADAR_ITEMS, P_RADAR_LABELS, P_RADAR_MOTION, P_MAPLAYERS,
-    P_NIGHT, P_NIGHT_HIDE, P_PCLEAN, P_BG_SLOT, P_CLOCK_POS, P_COUNT
+    P_NIGHT, P_NIGHT_HIDE, P_PCLEAN, P_BG_SLOT, P_CLOCK_POS, P_LAYERB, P_COUNT
 } page_t;
 _Static_assert(P_COUNT <= 256, "NAV() keeps the page id in the low byte");
 
@@ -47,7 +47,10 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit
     SW_BG0, SW_BG_LAST = SW_BG0 + BG_SLOTS - 1,                // background picture on / off, one per BG_SLOT_*
     SL_BG0, SL_BG_LAST = SL_BG0 + BG_SLOTS - 1,                // background picture dim
+    SL_LAYERB0, SL_LAYERB_LAST = SL_LAYERB0 + VM_L_COUNT - 1,  // brightness of one map layer in the look being edited
+    A_LAYERB_RESET,                                            // all layer brightnesses back to the default (must stay below 256)
 };
+_Static_assert(A_LAYERB_RESET < 256, "actions travel in the low byte of a row id");
 #define NAV_BASE 100000
 #define NAV(p, ctx) (NAV_BASE + (p) + ((ctx) << 8))
 
@@ -138,6 +141,7 @@ void set_page_radar_labels(void);
 void set_page_radar_motion(void);
 void set_page_maplook(void);
 void set_page_maplayers(void);
+void set_page_layerbright(void);
 
 // ---------- settings_wifi.c ----------
 void set_wifi_reset(void);

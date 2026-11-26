@@ -145,6 +145,11 @@ static void slider_commit(int id, int v)
     else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).wx_opacity = (uint8_t)v; put_f(&f); }
     else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
     else if (id == SL_LINEBRIGHT) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).line_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
+    else if (id >= SL_LAYERB0 && id <= SL_LAYERB_LAST) {
+        flight_cfg_t f = set_cf();
+        *(flights_look(&f, g_set.ctx == LOOK_SAVER).layer_bright + (id - SL_LAYERB0)) = (uint8_t)v;
+        put_f(&f);
+    }
     else if (id == SL_FIT) { ui_cfg_t u = set_cu(); u.fit_inset = v; put_u(&u); }
     else if (id == SL_FITX) { ui_cfg_t u = set_cu(); u.fit_dx = v - FIT_SHIFT_MID; put_u(&u); launcher_fit_changed(); }
     else if (id == SL_FITY) { ui_cfg_t u = set_cu(); u.fit_dy = v - FIT_SHIFT_MID; put_u(&u); launcher_fit_changed(); }
@@ -156,6 +161,7 @@ void set_slider_cb(lv_event_t *e)
     int id = (int)(intptr_t)lv_event_get_user_data(e);
     int v = lv_slider_get_value(sl);
     if (id == SL_RADIUS || id == SL_REFRESH) { v = (v + 2) / 5 * 5; if (v < 5) v = 5; }
+    if (id >= SL_LAYERB0 && id <= SL_LAYERB_LAST) v = (v + 2) / 5 * 5;  // 5 % steps
     lv_obj_t *vl = lv_obj_get_user_data(sl);
     char b[24];
     slider_text(id, v, b, sizeof(b));
@@ -302,6 +308,7 @@ static bool act_flights(int id)
         maptiles_prefetch_here(&total);
         return true;
     }
+    case A_LAYERB_RESET: for (int i = 0; i < VM_L_COUNT; i++) lk.layer_bright[i] = FLIGHT_LAYER_BRIGHT_DEFAULT; break;
     case A_MAPMODE: f.map_mode = (f.map_mode + 1) % 3; break;
     case A_WXMODE: f.wx_mode = (f.wx_mode + 1) % (WX_AWAKE_SAVER + 1); break;
     case A_WXCOLOR: {

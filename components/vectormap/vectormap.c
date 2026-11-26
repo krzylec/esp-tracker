@@ -58,8 +58,19 @@ static int s_theme_idx;
 static unsigned s_layers = VM_L_ALL;
 static int s_bright = 100, s_width = 2, s_saver_pct = 100;
 
-void vectormap_set_style(int theme, unsigned layers, int line_bright_pct, int line_width, int saver_pct)
+// per-layer brightness, index = bit position of the VM_L_* layer
+enum { VM_LI_COAST, VM_LI_BORDER, VM_LI_ADMIN, VM_LI_RIVER, VM_LI_LAKE, VM_LI_ROAD, VM_LI_RUNWAY, VM_LI_CITY, VM_LI_AIRPORT };
+_Static_assert(VM_LI_AIRPORT + 1 == VM_L_COUNT, "layer index enum must match VM_L_COUNT");
+#define LAYER_PCT_MIN 20
+#define LAYER_PCT_MAX 200
+static int s_layer_pct[VM_L_COUNT] = {100, 100, 100, 100, 100, 100, 100, 100, 100};
+
+void vectormap_set_style(int theme, unsigned layers, int line_bright_pct, int line_width, int saver_pct, const uint8_t *layer_bright)
 {
+    for (int i = 0; i < VM_L_COUNT; i++) {
+        int p = layer_bright ? layer_bright[i] : 100;
+        s_layer_pct[i] = p < LAYER_PCT_MIN ? LAYER_PCT_MIN : p > LAYER_PCT_MAX ? LAYER_PCT_MAX : p;
+    }
     s_saver_pct = saver_pct < 20 ? 20 : saver_pct > 200 ? 200 : saver_pct;
     s_theme_idx = theme;
     s_layers = layers & VM_L_ALL;
@@ -67,8 +78,10 @@ void vectormap_set_style(int theme, unsigned layers, int line_bright_pct, int li
     s_width = line_width < 1 || line_width > 3 ? 2 : line_width;
 }
 
+// vm_col565 takes any non-negative pct (channels saturate at 255); layer * line brightness spans 4..400 %
 uint16_t vm_col565(uint32_t hex, int pct)
 {
+    if (pct < 0) pct = 0;
     int r = (int)((hex >> 16) & 255) * pct / 100, g = (int)((hex >> 8) & 255) * pct / 100, b = (int)(hex & 255) * pct / 100;
     if (r > 255) r = 255;
     if (g > 255) g = 255;
@@ -484,9 +497,9 @@ static void draw_kind(const view_t *v, int kind, int style, const palette_t *pal
 }
 
 // Runways: the two ends are joined by a bright strip (thicker when zoomed in); long runways get a soft outline at close range.
-static void draw_runways(const view_t *v, int view_nm, const vm_theme_t *th)
+static void draw_runways(const view_t *v, int view_nm, const vm_theme_t *th, int pct)
 {
-    const uint16_t strip = vm_col565(th->runway, 100), outline = vm_col565(th->runway_edge, 100);
+    const uint16_t strip = vm_col565(th->runway, pct), outline = vm_col565(th->runway_edge, pct);
     const int w = view_nm <= 10 ? 3 : 2;
     for (uint32_t i = s_first[K_RUNWAY]; i < s_first[K_RUNWAY + 1]; i++) {
         const uint8_t *r = world_start + s_off[i];
@@ -564,17 +577,19 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
 
     const vm_theme_t *th = vm_theme_get(s_theme_idx);
     v.wd = s_width;
-    const int bp = s_bright;  // line brightness %
+    // effective brightness of a layer = overall line brightness * the layer's own (both percent)
+    int ep[VM_L_COUNT];
+    for (int i = 0; i < VM_L_COUNT; i++) ep[i] = s_bright * s_layer_pct[i] / 100;
     palette_t pal;
-    pal.col[ST_COAST] = vm_col565(th->coast, bp);
-    pal.col[ST_BORDER] = vm_col565(th->border, bp);
-    pal.col[ST_ADMIN] = vm_col565(th->admin, bp);
-    pal.col[ST_RIVER] = vm_col565(th->river, bp);
-    pal.col[ST_ROAD] = vm_col565(th->road, bp);
-    pal.col[ST_LAKE_OUT] = vm_col565(th->lake, bp);
-    pal.col[ST_URBAN_OUT] = vm_col565(th->urban, bp);
+    pal.col[ST_COAST] = vm_col565(th->coast, ep[VM_LI_COAST]);
+    pal.col[ST_BORDER] = vm_col565(th->border, ep[VM_LI_BORDER]);
+    pal.col[ST_ADMIN] = vm_col565(th->admin, ep[VM_LI_ADMIN]);
+    pal.col[ST_RIVER] = vm_col565(th->river, ep[VM_LI_RIVER]);
+    pal.col[ST_ROAD] = vm_col565(th->road, ep[VM_LI_ROAD]);
+    pal.col[ST_LAKE_OUT] = vm_col565(th->lake, ep[VM_LI_LAKE]);
+    pal.col[ST_URBAN_OUT] = vm_col565(th->urban, ep[VM_LI_CITY]);
     if (dim) {  // the saver lines follow the same brightness / width / layers settings; borders keep their old softer look
-        pal.col[ST_BORDER] = vm_col565(th->border, bp * DIM_BORDER_PCT / 100);
+        pal.col[ST_BORDER] = vm_col565(th->border, ep[VM_LI_BORDER] * DIM_BORDER_PCT / 100);
     }
     const int sp = s_saver_pct;  // saver detail level: dims markers and names only (the lines have their own brightness)
 
@@ -582,28 +597,28 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
         // level of detail by view radius; fills first, then lines from faint to bright; each layer can be switched off
         // built-up areas (simplified, size-limited rings from the data builder) belong to the city layer; water is drawn over them
         if ((s_layers & VM_L_CITY) && view_nm <= URBAN_MAX_NM)
-            urban_drawn = draw_rings(&v, K_URBAN, vm_col565(th->urban_fill, 100), URBAN_FILL_ALPHA, ST_URBAN_OUT, &pal);
+            urban_drawn = draw_rings(&v, K_URBAN, vm_col565(th->urban_fill, ep[VM_LI_CITY]), URBAN_FILL_ALPHA, ST_URBAN_OUT, &pal);
         if ((s_layers & VM_L_LAKE) && view_nm <= 250)
-            draw_rings(&v, K_LAKE, vm_col565(th->lake_fill, 100), LAKE_FILL_ALPHA, ST_LAKE_OUT, &pal);
+            draw_rings(&v, K_LAKE, vm_col565(th->lake_fill, ep[VM_LI_LAKE]), LAKE_FILL_ALPHA, ST_LAKE_OUT, &pal);
         if ((s_layers & VM_L_RIVER) && view_nm <= 250) draw_kind(&v, K_RIVER, ST_RIVER, &pal);
         if ((s_layers & VM_L_ROAD) && view_nm <= 100) draw_kind(&v, K_ROAD, ST_ROAD, &pal);
         if ((s_layers & VM_L_ADMIN) && view_nm <= 500) draw_kind(&v, K_ADMIN1, ST_ADMIN, &pal);
         if (s_layers & VM_L_BORDER) draw_kind(&v, K_BORDER, ST_BORDER, &pal);
         if (s_layers & VM_L_COAST) draw_kind(&v, K_COAST, ST_COAST, &pal);
-        if ((s_layers & VM_L_RUNWAY) && view_nm <= 60) draw_runways(&v, view_nm, th);
+        if ((s_layers & VM_L_RUNWAY) && view_nm <= 60) draw_runways(&v, view_nm, th, ep[VM_LI_RUNWAY]);
     }
     // screensaver (dim): only the selected items; markers and names dimmed (the burn-in drift moves them)
     // ---- cities and airports ----
     box_t *const boxes = s_boxes;
     int n = 0;
-    const uint16_t apt_col = vm_col565(th->airport, dim ? 53 * sp / 100 : 100);
+    const uint16_t apt_col = vm_col565(th->airport, (dim ? 53 * sp / 100 : 100) * s_layer_pct[VM_LI_AIRPORT] / 100);
     const bool want_cities = dim ? (flags & VM_F_CITIES) != 0 : (s_layers & VM_L_CITY) != 0;
     const bool want_apts = dim ? (flags & VM_F_AIRPORTS) != 0 : (s_layers & VM_L_AIRPORT) != 0;
     // Level of detail by view radius. Saver: rank 0 always, rank 1 up to 250 nm, never the small ones.
     // Awake (the map carries no raster names, so places come from here): rank 0 always, 1 to 1000 nm, 2 to 500 nm, 3 to 120 nm.
     const int max_rank = dim ? (view_nm <= 250 ? 1 : 0) : (view_nm <= 120 ? 3 : view_nm <= 500 ? 2 : view_nm <= 1000 ? 1 : 0);
     // dot color / size per rank (index 0..3)
-    const int dp = dim ? 32 * sp / 100 : 100;  // screensaver: dimmed
+    const int dp = (dim ? 32 * sp / 100 : 100) * s_layer_pct[VM_LI_CITY] / 100;  // screensaver: dimmed
     const uint16_t dot_col[4] = {vm_col565(th->city[0], dp), vm_col565(th->city[1], dp), vm_col565(th->city[2], dp), vm_col565(th->city[3], dp)};
 
 

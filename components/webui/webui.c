@@ -594,6 +594,13 @@ static esp_err_t flights_get_h(httpd_req_t *req)
     return fr;
 }
 
+static void fcfg_add_layer_array(cJSON *o, const char *key, const uint8_t *v)
+{
+    cJSON *a = cJSON_AddArrayToObject(o, key);
+    if (a)
+        for (int i = 0; i < FLIGHT_LAYER_N; i++) cJSON_AddItemToArray(a, cJSON_CreateNumber(v[i]));
+}
+
 static cJSON *fcfg_to_json(const flight_cfg_t *c)
 {
     cJSON *o = cJSON_CreateObject();
@@ -656,6 +663,8 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "saver_theme", c->saver_theme);
     cJSON_AddNumberToObject(o, "saver_line_bright", c->saver_line_bright);
     cJSON_AddNumberToObject(o, "saver_line_width", c->saver_line_width);
+    fcfg_add_layer_array(o, "layer_bright", c->layer_bright);
+    fcfg_add_layer_array(o, "saver_layer_bright", c->saver_layer_bright);
     cJSON_AddBoolToObject(o, "auto_zoom", c->auto_zoom != 0);
     cJSON_AddNumberToObject(o, "auto_zoom_count", c->auto_zoom_count);
     cJSON *zoom = cJSON_AddArrayToObject(o, "zoom");
@@ -744,6 +753,23 @@ static bool url_scheme_ok(const char *u)  // empty clears the custom source
     return !u[0] || !strncasecmp(u, "http://", 7) || !strncasecmp(u, "https://", 8);
 }
 
+// Per-layer brightness array: absent = keep; present = exactly FLIGHT_LAYER_N numbers in range, else the reason it was refused.
+static bool fcfg_apply_layer_array(const cJSON *j, const char *key, uint8_t *dst)
+{
+    const cJSON *a = cJSON_GetObjectItem(j, key);
+    if (!a) return true;
+    if (!cJSON_IsArray(a) || cJSON_GetArraySize(a) != FLIGHT_LAYER_N) return false;
+    uint8_t tmp[FLIGHT_LAYER_N];
+    int i = 0;
+    const cJSON *it;
+    cJSON_ArrayForEach(it, a) {
+        if (!cJSON_IsNumber(it) || it->valuedouble < FLIGHT_LAYER_BRIGHT_MIN || it->valuedouble > FLIGHT_LAYER_BRIGHT_MAX) return false;
+        tmp[i++] = (uint8_t)it->valuedouble;
+    }
+    memcpy(dst, tmp, sizeof(tmp));
+    return true;
+}
+
 // Returns NULL, or the reason a text field was refused (nothing is applied then).
 static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
 {
@@ -810,6 +836,8 @@ static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "saver_theme", c.saver_theme);
     FNUM(j, "saver_line_bright", c.saver_line_bright);
     FNUM(j, "saver_line_width", c.saver_line_width);
+    if (!fcfg_apply_layer_array(j, "layer_bright", c.layer_bright)) return "layer_bright: 9 values 20 to 200";
+    if (!fcfg_apply_layer_array(j, "saver_layer_bright", c.saver_layer_bright)) return "saver_layer_bright: 9 values 20 to 200";
     {
         const cJSON *az = cJSON_GetObjectItem(j, "auto_zoom");
         if (cJSON_IsBool(az)) c.auto_zoom = cJSON_IsTrue(az) ? 1 : 0;

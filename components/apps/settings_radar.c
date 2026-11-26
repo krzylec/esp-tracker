@@ -206,7 +206,7 @@ void set_page_maplook(void)
     row_back();
     row_info(saver_look ? "Map of the screensaver" : "Map of the awake radar", UI_COL_MUTED);
     const radar_look_t lk = flights_look(&f, saver_look);
-    row_slider("Line brightness", SL_LINEBRIGHT, 20, 200, *lk.line_bright < 20 ? 100 : *lk.line_bright);
+    row_slider("Overall line brightness", SL_LINEBRIGHT, 20, 200, *lk.line_bright < 20 ? 100 : *lk.line_bright);
     snprintf(b, sizeof(b), "%d", *lk.line_width < 1 || *lk.line_width > 3 ? 2 : *lk.line_width);
     row_text("Line width", b, A_LINEWIDTH);
     if (saver_look) {
@@ -223,4 +223,25 @@ void set_page_maplayers(void)
     const radar_look_t lk = flights_look(&f, g_set.ctx == LOOK_SAVER);
     row_back();
     for (int i = 0; i < VM_L_COUNT; i++) row_switch(vm_layer_name(i), SW_LAYER0 + i, (*lk.map_layers >> i) & 1);
+    row_text("Layer brightness", ">", NAV(P_LAYERB, g_set.ctx));
+}
+
+_Static_assert(FLIGHT_LAYER_N == VM_L_COUNT, "one brightness per map layer");
+
+// One slider per layer that is on in the edited look; the per-layer value multiplies the overall line brightness.
+void set_page_layerbright(void)
+{
+    flight_cfg_t f = set_cf();
+    const radar_look_t lk = flights_look(&f, g_set.ctx == LOOK_SAVER);
+    int shown = 0;
+    row_back();
+    for (int i = 0; i < VM_L_COUNT; i++) {
+        if (!((*lk.map_layers >> i) & 1)) continue;
+        const int v = lk.layer_bright[i];
+        row_slider(vm_layer_name(i), SL_LAYERB0 + i, FLIGHT_LAYER_BRIGHT_MIN, FLIGHT_LAYER_BRIGHT_MAX,
+                   v < FLIGHT_LAYER_BRIGHT_MIN || v > FLIGHT_LAYER_BRIGHT_MAX ? FLIGHT_LAYER_BRIGHT_DEFAULT : v);
+        shown++;
+    }
+    if (!shown) row_info("No layers on", UI_COL_MUTED);
+    else row_text("Reset all to 100%", "", A_LAYERB_RESET);
 }

@@ -357,6 +357,19 @@ static void mark_bucket(int bk)
 }
 
 // 0xRRGGBB scaled by pct percent (saturating: above 100 it brightens)
+// layer indexes (VM_L_* bit positions) of the map labels
+#define VM_LI_CITY_IDX 7
+#define VM_LI_AIRPORT_IDX 8
+_Static_assert(VM_L_CITY == 1u << VM_LI_CITY_IDX && VM_L_AIRPORT == 1u << VM_LI_AIRPORT_IDX, "label layer indexes out of sync with VM_L_*");
+
+// FNV-1a over the per-layer brightness values of the current mode: part of the static layer key so a slider change redraws the map
+static uint32_t layer_bright_hash(const uint8_t *lb)
+{
+    uint32_t h = 2166136261u;
+    for (int i = 0; i < VM_L_COUNT; i++) h = (h ^ lb[i]) * 16777619u;
+    return h;
+}
+
 static uint32_t dim_rgb(uint32_t c, int pct)
 {
     uint32_t out = 0;
@@ -490,7 +503,7 @@ static void draw_static_layer(bool reuse_map)
     int mv = map_view();
     const radar_look_t lk = look();
     const vm_theme_t *th = vm_theme_get(*lk.theme);
-    vectormap_set_style(*lk.theme, *lk.map_layers, *lk.line_bright, *lk.line_width, s_sv_detail);
+    vectormap_set_style(*lk.theme, *lk.map_layers, *lk.line_bright, *lk.line_width, s_sv_detail, lk.layer_bright);
     if (s_in_saver) {  // rare: only when one of the saver map inputs changes
         static uint64_t s_logged;
         const uint64_t sig = (uint64_t)mv | ((uint64_t)*lk.line_bright << 8) | ((uint64_t)*lk.line_width << 16) | ((uint64_t)*lk.map_bright << 20) |
@@ -551,8 +564,10 @@ static void draw_static_layer(bool reuse_map)
     for (int i = 0; i < nvl; i++) {
         const bool dimmed = (mv & MV_DIM) != 0;
         uint32_t col = s_vl[i].airport ? th->label_apt : th->label;
-        if (dimmed) col = dim_rgb(col, 40 * s_sv_detail / 100);  // screensaver: dim text
-        else if (!s_vl[i].airport && s_vl[i].rank > 1) col = dim_rgb(col, 85);  // small towns a little quieter
+        const int lpct = lk.layer_bright[s_vl[i].airport ? VM_LI_AIRPORT_IDX : VM_LI_CITY_IDX];  // names follow their layer's brightness
+        if (dimmed) col = dim_rgb(col, 40 * s_sv_detail / 100 * lpct / 100);  // screensaver: dim text
+        else if (!s_vl[i].airport && s_vl[i].rank > 1) col = dim_rgb(col, 85 * lpct / 100);  // small towns a little quieter
+        else col = dim_rgb(col, lpct);
         // large cities get the big font (vectormap reserved a matching label box for rank 0-1 when awake)
         const lv_font_t *font = (!dimmed && !s_vl[i].airport && s_vl[i].rank <= 1) ? &lv_font_montserrat_20 : &lv_font_montserrat_14;
         if (!dimmed)  // a dark 1 px shadow keeps the text readable over fills and lines
@@ -903,6 +918,7 @@ void flights_render_radar(void)
     uint64_t key = (uint64_t)*lk.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
     key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && view > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
     key = key * 1000003u + (uint64_t)(*lk.theme | (*lk.line_bright << 8) | (*lk.line_width << 16)) + ((uint64_t)*lk.map_layers << 24);  // look of map + radar face
+    key = key * 1000003u + layer_bright_hash(lk.layer_bright);  // per-layer brightness
     key = key * 1000003u + items_now() + (s_in_saver ? 0x100u : 0) + ((uint64_t)face_pct() << 9);  // radar parts + brightness of the face
     int mv = map_view();
     if (mv) {  // the map depends on its kind and the view center (the raster basemap also on which tiles have arrived, see below)

@@ -66,8 +66,9 @@ int vm_theme_count(void);
 const vm_theme_t *vm_theme_get(int i);
 /** Map look: theme, VM_L_* layers, line brightness in percent (20..200) and line width 1..3 (0 = auto = 2) of the awake map, and the
  *  detail level of the screensaver markers and names in percent (20..200, 100 = default; the saver lines use the line brightness,
- *  width and layers given here). Call before vectormap_render. */
-void vectormap_set_style(int theme, unsigned layers, int line_bright_pct, int line_width, int saver_pct);
+ *  width and layers given here). layer_bright: VM_L_COUNT percents (20..200, index = VM_L_* bit position) multiplied with the line
+ *  brightness for that layer's lines, fills, markers; NULL = all 100. Call before vectormap_render. */
+void vectormap_set_style(int theme, unsigned layers, int line_bright_pct, int line_width, int saver_pct, const uint8_t *layer_bright);
 
 /**
  * Paints the offline vector map (coastlines, country borders, city and airport markers) into an RGB565 canvas `dst`

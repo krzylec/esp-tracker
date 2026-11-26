@@ -437,6 +437,7 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_RADAR_MOTION] = {"Motion", set_page_radar_motion},
     [P_MAPLOOK] = {"Map look", set_page_maplook},
     [P_MAPLAYERS] = {"Map layers", set_page_maplayers},
+    [P_LAYERB] = {"Layer brightness", set_page_layerbright},
 };
 
 void set_build(page_t p)

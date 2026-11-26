@@ -159,6 +159,8 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->radar_detail = SAVER_DETAIL_DEF;
     cfg_copy_look_to_saver(c);
     cfg_saver_map_defaults(c);
+    memset(c->layer_bright, FLIGHT_LAYER_BRIGHT_DEFAULT, sizeof(c->layer_bright));
+    memset(c->saver_layer_bright, FLIGHT_LAYER_BRIGHT_DEFAULT, sizeof(c->saver_layer_bright));
 }
 
 static const uint16_t ZOOM_DEFAULT_NM[FLIGHT_ZOOM_MAX_N] = {10, 25, 50, 100, 250};
@@ -259,6 +261,12 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->saver_map_bright < 40 || c->saver_map_bright > 250) c->saver_map_bright = c->map_bright;
     if (c->saver_wx_opacity < SAVER_WX_OPACITY_MIN || c->saver_wx_opacity > 100) c->saver_wx_opacity = c->wx_opacity;
     c->cfg_rsv = 0;
+    // also catches the 0 bytes of a blob that ends before the arrays
+    for (int i = 0; i < FLIGHT_LAYER_N; i++) {
+        if (c->layer_bright[i] < FLIGHT_LAYER_BRIGHT_MIN || c->layer_bright[i] > FLIGHT_LAYER_BRIGHT_MAX) c->layer_bright[i] = FLIGHT_LAYER_BRIGHT_DEFAULT;
+        if (c->saver_layer_bright[i] < FLIGHT_LAYER_BRIGHT_MIN || c->saver_layer_bright[i] > FLIGHT_LAYER_BRIGHT_MAX)
+            c->saver_layer_bright[i] = FLIGHT_LAYER_BRIGHT_DEFAULT;
+    }
     cfg_sanitize_zoom(c);
 }
 
@@ -279,7 +287,9 @@ static void cfg_load(void)
     // then zoom_n + auto_zoom + auto_zoom_count + zoom_nm[] (blobs of 290 bytes or less keep the pre-filled default presets, auto zoom off)
     // then wx_color_mode + wx_color_rgb[3] (blobs of 304 bytes or less keep the pre-filled RainViewer palette and default tint)
     // then cfg_rev + saver_map_bright + saver_wx_opacity + cfg_rsv (blobs of 308 bytes or less: saver map look migrated once by cfg_saver_map_defaults)
-    _Static_assert(sizeof(flight_cfg_t) == 312, "flight_cfg_t size changed: append fields only and extend the migration below");
+    // then layer_bright[9] + saver_layer_bright[9] (blobs of 312 bytes or less keep the pre-filled 100 % for every layer)
+    _Static_assert(sizeof(flight_cfg_t) == 330, "flight_cfg_t size changed: append fields only and extend the migration below");
+    _Static_assert(FLIGHT_LAYER_N == VM_L_COUNT, "FLIGHT_LAYER_N (flights.h) must match VM_L_COUNT (vectormap.h)");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode
