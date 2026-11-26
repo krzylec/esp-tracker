@@ -665,6 +665,8 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "saver_line_width", c->saver_line_width);
     fcfg_add_layer_array(o, "layer_bright", c->layer_bright);
     fcfg_add_layer_array(o, "saver_layer_bright", c->saver_layer_bright);
+    cJSON_AddNumberToObject(o, "label_max_nm", c->label_max_nm);
+    cJSON_AddNumberToObject(o, "names_max_nm", c->names_max_nm);
     cJSON_AddBoolToObject(o, "auto_zoom", c->auto_zoom != 0);
     cJSON_AddNumberToObject(o, "auto_zoom_count", c->auto_zoom_count);
     cJSON *zoom = cJSON_AddArrayToObject(o, "zoom");
@@ -843,6 +845,10 @@ static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
         if (cJSON_IsBool(az)) c.auto_zoom = cJSON_IsTrue(az) ? 1 : 0;
         else if (cJSON_IsNumber(az)) c.auto_zoom = az->valuedouble != 0 ? 1 : 0;
     }
+    if (!num_in_range(j, "label_max_nm", 0, FLIGHT_ZOOM_NM_MAX)) return "label_max_nm: 0 to 2500";
+    FNUM(j, "label_max_nm", c.label_max_nm);
+    if (!num_in_range(j, "names_max_nm", 0, FLIGHT_ZOOM_NM_MAX)) return "names_max_nm: 0 to 2500";
+    FNUM(j, "names_max_nm", c.names_max_nm);
     FNUM(j, "auto_zoom_count", c.auto_zoom_count);  // range is enforced by flights_cfg_set
     fcfg_apply_zoom(cJSON_GetObjectItem(j, "zoom"), &c);
     if (c.theme >= vm_theme_count()) c.theme = cp->theme;  // unknown theme: keep the current one

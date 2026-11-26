@@ -161,6 +161,8 @@ void flights_cfg_defaults(flight_cfg_t *c)
     cfg_saver_map_defaults(c);
     memset(c->layer_bright, FLIGHT_LAYER_BRIGHT_DEFAULT, sizeof(c->layer_bright));
     memset(c->saver_layer_bright, FLIGHT_LAYER_BRIGHT_DEFAULT, sizeof(c->saver_layer_bright));
+    c->label_max_nm = 0;
+    c->names_max_nm = 0;
 }
 
 static const uint16_t ZOOM_DEFAULT_NM[FLIGHT_ZOOM_MAX_N] = {10, 25, 50, 100, 250};
@@ -267,6 +269,8 @@ static void cfg_sanitize(flight_cfg_t *c)
         if (c->saver_layer_bright[i] < FLIGHT_LAYER_BRIGHT_MIN || c->saver_layer_bright[i] > FLIGHT_LAYER_BRIGHT_MAX)
             c->saver_layer_bright[i] = FLIGHT_LAYER_BRIGHT_DEFAULT;
     }
+    if (c->label_max_nm > FLIGHT_ZOOM_NM_MAX) c->label_max_nm = FLIGHT_ZOOM_NM_MAX;
+    if (c->names_max_nm > FLIGHT_ZOOM_NM_MAX) c->names_max_nm = FLIGHT_ZOOM_NM_MAX;
     cfg_sanitize_zoom(c);
 }
 
@@ -288,7 +292,8 @@ static void cfg_load(void)
     // then wx_color_mode + wx_color_rgb[3] (blobs of 304 bytes or less keep the pre-filled RainViewer palette and default tint)
     // then cfg_rev + saver_map_bright + saver_wx_opacity + cfg_rsv (blobs of 308 bytes or less: saver map look migrated once by cfg_saver_map_defaults)
     // then layer_bright[9] + saver_layer_bright[9] (blobs of 312 bytes or less keep the pre-filled 100 % for every layer)
-    _Static_assert(sizeof(flight_cfg_t) == 330, "flight_cfg_t size changed: append fields only and extend the migration below");
+    // then label_max_nm + names_max_nm (blobs of 330 bytes or less keep the pre-filled 0 = no limit)
+    _Static_assert(sizeof(flight_cfg_t) == 334, "flight_cfg_t size changed: append fields only and extend the migration below");
     _Static_assert(FLIGHT_LAYER_N == VM_L_COUNT, "FLIGHT_LAYER_N (flights.h) must match VM_L_COUNT (vectormap.h)");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode)) {

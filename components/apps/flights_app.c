@@ -49,6 +49,11 @@ static bool s_show_list;
 // ---------- helpers ----------
 static int view_nm(void) { const int z = zoom_view_nm(); return z > 0 ? z : (s_f.radius_nm > 0 ? s_f.radius_nm : 25); }
 
+// 0 = no limit. Both limits apply to the awake and the screensaver look alike and compare against the target view radius.
+static bool above_limit(int view, uint16_t max_nm) { return max_nm != 0 && view > max_nm; }
+static bool label_hidden_by_radius(void) { return above_limit(view_nm(), s_cfg.label_max_nm); }
+static bool names_hidden_by_radius(void) { return above_limit(view_nm(), s_cfg.names_max_nm); }
+
 static const aircraft_t *find_sel(void)
 {
     if (!s_sel[0]) return NULL;
@@ -539,7 +544,7 @@ static void draw_static_layer(bool reuse_map)
                                        (mv & MV_DIM) ? (VM_F_DIM | ((mv & MV_SLINES) ? VM_F_LINES : 0) | ((mv & MV_SAPT) ? VM_F_AIRPORTS : 0) |
                                                         ((mv & MV_SCITY) ? VM_F_CITIES : 0))
                                                      : 0u,
-                                       s_vl, VM_MAX_LABELS);
+                                       s_vl, names_hidden_by_radius() ? 0 : VM_MAX_LABELS);  // 0: dots and markers stay, no names
         }
         s_nvl = nvl;
         s_bgmap_valid = false;
@@ -947,7 +952,17 @@ void flights_render_radar(void)
     const int view = view_nm();  // target radius: the static layer (map, rings) is built for it once the easing has arrived
     uint32_t now0 = lv_tick_get();
     const radar_look_t lk = look();
-    uint64_t key = (uint64_t)*lk.rings * 4 + s_cfg.unit_dist;  // the radius is handled below (debounced)
+    const bool names_hidden = names_hidden_by_radius();
+    static int8_t s_names_state = -1, s_labels_state = -1;  // last logged state; -1 = not logged yet
+    if (s_names_state != (int8_t)names_hidden) {
+        s_names_state = names_hidden;
+        ESP_LOGI("radar", "map names %s: view %d nm, limit %u nm", names_hidden ? "hidden" : "shown", view, (unsigned)s_cfg.names_max_nm);
+    }
+    if (s_labels_state != (int8_t)label_hidden_by_radius()) {
+        s_labels_state = label_hidden_by_radius();
+        ESP_LOGI("radar", "aircraft labels %s: view %d nm, limit %u nm", s_labels_state ? "hidden" : "shown", view, (unsigned)s_cfg.label_max_nm);
+    }
+    uint64_t key = (uint64_t)*lk.rings * 4 + s_cfg.unit_dist + (names_hidden ? 0x80000u : 0);  // names are part of the cached layer; the radius is handled below (debounced)
     key = key * 1000003u + (uint32_t)((s_f.radius_nm > 0 && view > s_f.radius_nm) ? s_f.radius_nm : 0);  // data-range ring
     key = key * 1000003u + (uint64_t)(*lk.theme | (*lk.line_bright << 8) | (*lk.line_width << 16)) + ((uint64_t)*lk.map_layers << 24);  // look of map + radar face
     key = key * 1000003u + layer_bright_hash(lk.layer_bright);  // per-layer brightness
@@ -1022,6 +1037,7 @@ void flights_render_radar(void)
     }
 
     int cx = CANVAS_SIZE / 2, cy = CANVAS_SIZE / 2;
+    const bool labels_hidden = label_hidden_by_radius();  // evaluated per frame: s_lab[] stays radius-independent
     const float radius_f = zoom_view_nm_f();  // the animated radius: aircraft glide while the static layer waits for the end
     const int radius = (int)(radius_f + 0.5f);
     float scale = (float)R_PX / radius_f;
@@ -1174,7 +1190,7 @@ void flights_render_radar(void)
             if (!((a->flags & FLIGHT_F_EMERGENCY) && !blink)) lv_draw_arc(layer, &arc);
         }
         // labels
-        if (*lk.labels != LABEL_NONE && (s_lab[i] || sel) && shows(RADAR_I_LABELS)) {
+        if (*lk.labels != LABEL_NONE && ((s_lab[i] && !labels_hidden) || sel) && shows(RADAR_I_LABELS)) {
             char alt[16], t[32];
             flights_fmt_alt(&s_cfg, a, alt, sizeof(alt));
             switch (*lk.labels) {

@@ -177,7 +177,10 @@ typedef struct {
     // number; the effective line brightness is line_bright * layer_bright[i] / 100.
     uint8_t layer_bright[FLIGHT_LAYER_N];        // awake radar, FLIGHT_LAYER_BRIGHT_MIN..MAX %
     uint8_t saver_layer_bright[FLIGHT_LAYER_N];  // screensaver radar
-} flight_cfg_t;  // 330 bytes: the struct is 2-byte aligned and 330 is even, so there is no padding
+    // declutter at wide views, shared by both looks (appended later; 0 = no limit)
+    uint16_t label_max_nm;   // aircraft labels hidden above this view radius (the selected aircraft keeps its label)
+    uint16_t names_max_nm;   // map names (cities, ICAO codes) hidden above this view radius; dots and markers stay
+} flight_cfg_t;  // 334 bytes: the struct is 2-byte aligned and 334 is even, so there is no padding
 
 /** The look values of one side (awake radar or screensaver): pointers into a flight_cfg_t, so one table of rows / one drawing
  *  path serves both. */

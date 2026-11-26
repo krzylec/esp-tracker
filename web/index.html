@@ -255,6 +255,12 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <div><label>Label the</label><select id="fc_label_rank"><option value="0">Nearest aircraft</option><option value="1">Lowest aircraft</option><option value="2">Fastest aircraft</option><option value="3">Highest aircraft</option></select></div></div>
     <label>Labels on <b id="fc_label_count_v"></b> aircraft</label>
     <input id="fc_label_count" type="range" min="0" max="20" step="1">
+    <label>Hide aircraft labels beyond</label>
+    <select id="fc_label_max_nm" class="nmlim"></select>
+    <p class="mut">When the radar is zoomed out further than this, aircraft names disappear (the selected aircraft keeps its name). Off = always show.</p>
+    <label>Hide map names beyond</label>
+    <select id="fc_names_max_nm" class="nmlim"></select>
+    <p class="mut">City names and airport codes disappear when zoomed out further than this; the dots stay. Off = always show.</p>
     <label>Smooth motion</label>
     <select id="fc_smooth"><option value="0">Off</option><option value="1">Normal</option><option value="2">High</option><option value="3">Max</option></select>
     <p class="mut">Off: aircraft jump at each update. Normal: they glide. High / Max: also smooth turns, fades and a faster redraw (more CPU).</p>
@@ -729,10 +735,18 @@ $('snd_test').onclick=async()=>{
 
 
 // ---- flights configuration (radar look, filters, units...) ----
-const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','sweep_style','wx_mode','wx_color_mode','theme','line_width','smooth',
+const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','label_max_nm','names_max_nm','color_mode','icon_size','source','trails','rings','map_mode','map_kind','sweep_style','wx_mode','wx_color_mode','theme','line_width','smooth',
   'saver_labels','saver_icon_size','saver_trails','saver_rings','saver_sweep_style','saver_theme','saver_line_width'],
  rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright','saver_map_bright','saver_wx_opacity','auto_zoom_count'],chk:['auto_zoom','source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
  txt:['callsigns','custom_url','alt_min_ft','alt_max_ft']};
+// "hide beyond N nm" presets (0 = off), the same list as the on-device Settings; an off-list stored value shows as the preset below it
+const NM_LIMIT_PRESETS=[0,100,150,250,400,500,750,1000,1500,2000],NM_LIMIT_KEYS=['label_max_nm','names_max_nm'];
+NM_LIMIT_KEYS.forEach(k=>{const s=$('fc_'+k);
+  s.innerHTML=NM_LIMIT_PRESETS.map(n=>`<option value="${n}">${n?n+' nm':'Off'}</option>`).join('');
+  s.addEventListener('change',()=>{delete s.dataset.raw})});
+function nmLimitLoad(s,v){delete s.dataset.raw;v=Number(v);
+  if(!(v>0)){s.value='0';return}
+  const p=NM_LIMIT_PRESETS.filter(n=>n<=v).pop()||0;s.value=String(p);if(p!==v)s.dataset.raw=String(Math.round(v))}
 function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=t?'none':'block';$('mapdlbox').style.display=t?'block':'none';lookDeps()}
 // the custom feed URL only matters for the Custom source
 function srcUi(){$('fc_custom_url').style.display=$('fc_source').value==='2'?'block':'none'}
@@ -779,6 +793,7 @@ async function loadFcfg(){
       document.querySelectorAll('#'+id+' input[type=range]').forEach(x=>{const v=+arr[x.dataset.bit];x.value=v>=20&&v<=200?v:LB_DEF});
       lbSync($(id))});
     FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{if(c[k]!=null)$('fc_'+k).value=c[k]});
+    NM_LIMIT_KEYS.forEach(k=>nmLimitLoad($('fc_'+k),c[k]));
     FCF.chk.forEach(k=>{$('fc_'+k).checked=!!c[k]});
     if(Array.isArray(c.zoom))zoomList=c.zoom.filter(n=>n>=1&&n<=ZOOM_NM_MAX).slice(0,ZOOM_MAX_N);
     if(/^#[0-9a-f]{6}$/i.test(c.wx_color))$('fc_wx_color').value=c.wx_color;
@@ -790,6 +805,7 @@ async function saveFc(){
   if(amin&&amax&&amin>amax)throw new Error('Min altitude must be below max altitude');
   const b={};
   FCF.sel.concat(FCF.rng).forEach(k=>{const v=$('fc_'+k).value;if(v!=='')b[k]=+v});  // a select with no matching option keeps the device value
+  NM_LIMIT_KEYS.forEach(k=>{const raw=$('fc_'+k).dataset.raw;if(raw)b[k]=+raw});  // an off-list stored value stays until the user picks another
   FCF.chk.forEach(k=>b[k]=$('fc_'+k).checked?1:0);
   const rm=itemsMask($('fc_radar_items'));if(rm!==null)b.radar_items=rm;
   LAYER_BOXES.forEach(([id,k,bk])=>{

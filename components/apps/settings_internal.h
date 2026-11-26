@@ -43,6 +43,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     A_ZOOM_DEL, A_ZOOM_NEXT, A_ZOOM_ADD, SL_AUTO_COUNT, SW_AUTO_ZOOM,   // A_ZOOM_DEL carries the preset index in the upper bits
     A_AWAKE_CLK, SL_BOUNCE, SL_CAL_LEAD2, SW_CAL_QUIET, SL_CAL_QFROM, SL_CAL_QTO,
     SW_AIRCRAFT_OVER_CLOCK, SW_CAL_CHIP,
+    A_LABEL_MAX_NM, A_NAMES_MAX_NM,
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit
@@ -54,6 +55,12 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
 _Static_assert(A_LAYERB_RESET < 256, "actions travel in the low byte of a row id");
 #define NAV_BASE 100000
 #define NAV(p, ctx) (NAV_BASE + (p) + ((ctx) << 8))
+
+/** Presets of the "hide beyond N nm" radar options (0 = off); the same list as the web panel. */
+extern const uint16_t NM_LIMIT_PRESETS[];
+extern const int NM_LIMIT_PRESET_N;
+/** Index of the largest preset not above `nm` (0 = Off for 0 or anything below the first real preset). */
+int nm_limit_preset_index(uint16_t nm);
 
 /** Weather overlay colour presets cycled by the A_WXCOLOR row (touch colour picking is too heavy; the panel has a free picker). */
 typedef struct {

@@ -299,6 +299,12 @@ static bool act_flights(int id)
     case A_LINEWIDTH: *lk.line_width = *lk.line_width >= 3 || *lk.line_width < 1 ? 1 : *lk.line_width + 1; break;
     case A_LABELS: *lk.labels = (*lk.labels + 1) % 5; break;
     case A_LABELRANK: f.label_rank = (f.label_rank + 1) % 4; break;  // one setting for both looks (which aircraft get a label)
+    case A_LABEL_MAX_NM:  // one setting for both looks; a stored off-list value moves to the next preset above its nearest one below
+        f.label_max_nm = NM_LIMIT_PRESETS[(nm_limit_preset_index(f.label_max_nm) + 1) % NM_LIMIT_PRESET_N];
+        break;
+    case A_NAMES_MAX_NM:
+        f.names_max_nm = NM_LIMIT_PRESETS[(nm_limit_preset_index(f.names_max_nm) + 1) % NM_LIMIT_PRESET_N];
+        break;
     case A_RINGS: *lk.rings = *lk.rings >= 4 ? 1 : *lk.rings + 1; break;
     case A_TRAILS: *lk.trails = next_trail(*lk.trails); break;
     case A_ICON_SIZE: *lk.icon_size = *lk.icon_size >= 3 || *lk.icon_size < 1 ? 1 : *lk.icon_size + 1; break;

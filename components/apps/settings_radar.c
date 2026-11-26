@@ -35,6 +35,25 @@ int wx_color_preset_find(const flight_cfg_t *f)
     return -1;
 }
 
+const uint16_t NM_LIMIT_PRESETS[] = {0, 100, 150, 250, 400, 500, 750, 1000, 1500, 2000};
+const int NM_LIMIT_PRESET_N = (int)(sizeof(NM_LIMIT_PRESETS) / sizeof(NM_LIMIT_PRESETS[0]));
+
+int nm_limit_preset_index(uint16_t nm)
+{
+    int idx = 0;
+    for (int i = 0; i < NM_LIMIT_PRESET_N; i++) if (NM_LIMIT_PRESETS[i] <= nm) idx = i;
+    return idx;
+}
+
+static void row_nm_limit(const char *label, uint16_t nm, int action)
+{
+    char b[16];
+    const uint16_t shown = NM_LIMIT_PRESETS[nm_limit_preset_index(nm)];
+    if (shown) snprintf(b, sizeof(b), "%u nm", (unsigned)shown);
+    else snprintf(b, sizeof(b), "Off");
+    row_text(label, b, action);
+}
+
 // ---------- hub and data pages ----------
 void set_page_radar_hub(void)
 {
@@ -175,6 +194,8 @@ void set_page_radar_labels(void)
     row_back();
     row_text("Labels", LABEL_NAME[*lk.labels > 4 ? 0 : *lk.labels], A_LABELS);
     row_text("Label rank", LABELRANK_NAME[f.label_rank > 3 ? 0 : f.label_rank], A_LABELRANK);
+    row_nm_limit("Hide labels beyond", f.label_max_nm, A_LABEL_MAX_NM);
+    row_nm_limit("Hide map names beyond", f.names_max_nm, A_NAMES_MAX_NM);
     snprintf(b, sizeof(b), "%d", *lk.icon_size);
     row_text("Icon size", b, A_ICON_SIZE);
     if ((saver_look ? u.saver_items : f.radar_items) & RADAR_I_RINGS) {
