@@ -362,6 +362,19 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <p class="mut">Runs one colour cycle of about 1 minute right away, at any time. Touch the screen to stop it.</p>
   </details>
 
+  <details><summary>Background pictures</summary><div id="bgbox">
+  <p class="mut">A PNG or animated GIF behind the radar or the home menu, one for each place. The browser first shrinks the picture to fit the board (PNG up to 466 x 466, GIF up to 240 x 240 and 60 frames) and to the size budget; PNG, JPEG, WebP and GIF are accepted. A static bright picture burns an AMOLED: keep it dim (default 40%). The "Home menu and clock, Screensaver" slot is also the picture of the clock screensaver.</p>
+  <label class="chk"><input type="checkbox" id="bg_white"> Make the white background transparent (white connected to the edge only)</label>
+  <details class="adv"><summary>Advanced</summary>
+  <label>White threshold: <b id="bg_thr_v"></b></label><input id="bg_thr" type="range" min="170" max="254" value="235">
+  <label class="chk"><input type="checkbox" id="bg_black"> Black background (flatten transparency onto black, always opaque)</label>
+  <label class="chk"><input type="checkbox" id="bg_dith"> Dither (smoother gradients, larger file)</label>
+  <label>Size budget per picture: <b id="bg_bud_v"></b> KB</label><input id="bg_bud" type="range" min="20" max="1024" step="10" value="300">
+  </details>
+  <p class="mut" id="bg_quota"></p>
+  <div id="bg_slots"></div>
+  </div></details>
+
 </div>
 <div class="grp" data-gt="Screensaver">
   <details><summary>Screensaver</summary>
@@ -375,19 +388,6 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <p class="mut">What the radar draws while the screensaver runs, and the clock size, are set in the Radar tab.</p>
   <div class="row"><button class="s" id="sv_go">Open Screensaver radar</button><button class="s" id="sv_clk">Open Clock on the radar</button></div>
   </details>
-
-  <details><summary>Background pictures</summary><div id="bgbox">
-  <p class="mut">A PNG or animated GIF behind the radar or the home menu, one for each place. The browser first shrinks the picture to fit the board (PNG up to 466 x 466, GIF up to 240 x 240 and 60 frames) and to the size budget; PNG, JPEG, WebP and GIF are accepted. A static bright picture burns an AMOLED: keep it dim (default 40%). The "Home menu and clock, Screensaver" slot is also the picture of the clock screensaver.</p>
-  <label class="chk"><input type="checkbox" id="bg_white"> Make the white background transparent (white connected to the edge only)</label>
-  <details class="adv"><summary>Advanced</summary>
-  <label>White threshold: <b id="bg_thr_v"></b></label><input id="bg_thr" type="range" min="170" max="254" value="235">
-  <label class="chk"><input type="checkbox" id="bg_black"> Black background (flatten transparency onto black, always opaque)</label>
-  <label class="chk"><input type="checkbox" id="bg_dith"> Dither (smoother gradients, larger file)</label>
-  <label>Size budget per picture: <b id="bg_bud_v"></b> KB</label><input id="bg_bud" type="range" min="20" max="1024" step="10" value="300">
-  </details>
-  <p class="mut" id="bg_quota"></p>
-  <div id="bg_slots"></div>
-  </div></details>
 
 </div>
   <label>Page theme (this browser only)</label>
