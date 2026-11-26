@@ -200,7 +200,9 @@ static void time_in_tz(int idx, time_t now, struct tm *out)
 // ---------- page 0: bouncing digital block (CLOCK_POS_BOUNCE) ----------
 // The block drifts like the DVD logo. The motion is a translate style on the four labels, so it never fights with the
 // lv_obj_align offsets that clock_update sets. The 100 ms tick timer drives it, so no extra timer has to be created or freed.
-#define BOUNCE_SUB 16            // position unit: 1/16 px, for smooth sub-pixel motion at ~25 px/s
+#define IDLE_TICK_MS 100         // page tick (seconds, timers); only the bounce mode needs a faster one
+#define BOUNCE_TICK_MS 33
+#define BOUNCE_SUB 16           // position unit: 1/16 px, for smooth sub-pixel motion at ~25 px/s
 #define BOUNCE_SPEED_MIN 20      // px/s per axis
 #define BOUNCE_SPEED_RANGE 11
 #define BOUNCE_R_SAFE 225        // the block corners stay inside this radius (display radius is 233)
@@ -216,9 +218,11 @@ static uint32_t s_b_t0;
 static void bounce_apply(void)
 {
     lv_obj_t *o[4] = {s_time, s_sec, s_date, s_zone};
+    const int x = s_bx / BOUNCE_SUB, y = s_by / BOUNCE_SUB;
+    // at ~1 px per step an axis often stays put: skip it so nothing is invalidated and redrawn for nothing
     for (int i = 0; i < 4; i++) {
-        lv_obj_set_style_translate_x(o[i], s_bx / BOUNCE_SUB, 0);
-        lv_obj_set_style_translate_y(o[i], s_by / BOUNCE_SUB, 0);
+        if (lv_obj_get_style_translate_x(o[i], 0) != x) lv_obj_set_style_translate_x(o[i], x, 0);
+        if (lv_obj_get_style_translate_y(o[i], 0) != y) lv_obj_set_style_translate_y(o[i], y, 0);
     }
 }
 
@@ -251,6 +255,7 @@ static void bounce_set(bool on)
 {
     if (on == s_bounce) return;
     s_bounce = on;
+    if (s_timer) lv_timer_set_period(s_timer, on ? BOUNCE_TICK_MS : IDLE_TICK_MS);  // ~30 fps keeps the 20-30 px/s drift at about 1 px per step
     if (on) {
         s_bx = ((int)(esp_random() % BOUNCE_START_SPREAD) - BOUNCE_START_SPREAD / 2) * BOUNCE_SUB;
         s_by = ((int)(esp_random() % BOUNCE_START_SPREAD) - BOUNCE_START_SPREAD / 2) * BOUNCE_SUB;
@@ -705,6 +710,7 @@ static void show_page(int i)
     for (int k = 0; k < PG_N; k++) set_vis(s_pg[k], k == i);
     dots_update();
     s_last_sec = -1;  // refresh at once
+    if (i != PG_CLOCK) bounce_set(false);  // the 30 fps tick is only for the drift animation on the clock page
     if (i == PG_STOP) stop_update();
     if (i == PG_TIMER) timer_update();
     if (i == PG_ALARM) alarms_update();
@@ -776,7 +782,7 @@ static void clock_create(lv_obj_t *scr)
     }
     set_vis(s_dots, !s_saver);
     show_page(PG_CLOCK);
-    s_timer = lv_timer_create(tick, 100, NULL);
+    s_timer = lv_timer_create(tick, IDLE_TICK_MS, NULL);
     tick(NULL);
 }
 

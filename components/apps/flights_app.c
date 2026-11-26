@@ -1496,7 +1496,8 @@ static int s_clock_pct = -1; // brightness applied to the label (ui_cfg_t.saver_
 #define SAVER_CLOCK_RGB 0x9aa3ad
 #define SAVER_CLOCK_TOP_DY (-150)         // label center above the screen center; the bottom position mirrors it
 #define SAVER_CLOCK_TOP_DY_LARGE (-135)   // large size (taller label)
-#define SAVER_CLOCK_OWN_CLEAR 22          // center position: free pixels between the label and the own-position mark / ring cross
+#define SAVER_CLOCK_FIXED_W 230           // label width in the fixed positions (centered text)
+#define SAVER_CLOCK_OWN_CLEAR 22         // center position: free pixels between the label and the own-position mark / ring cross
 
 static void apply_clock_size(int sz, int pos)
 {
@@ -1507,19 +1508,26 @@ static void apply_clock_size(int sz, int pos)
     if (sz != s_clock_sz) {
         s_clock_sz = sz;
         lv_obj_set_style_text_font(s_saver_clock, big ? &lv_font_montserrat_48 : &lv_font_montserrat_28, 0);
-        lv_obj_set_width(s_saver_clock, 230);
         lv_obj_set_style_text_align(s_saver_clock, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_transform_scale(s_saver_clock, sz == 3 ? 384 : 256, 0);  // 3 = large: the 48 px font at 150%
-        lv_obj_set_style_transform_pivot_x(s_saver_clock, 115, 0);
-        lv_obj_set_style_transform_pivot_y(s_saver_clock, big ? 28 : 16, 0);
     }
-    if (pos == CLOCK_POS_BOUNCE) return;  // bounce_timer_cb places the label
+    lv_obj_set_style_translate_x(s_saver_clock, 0, 0);
+    lv_obj_set_style_translate_y(s_saver_clock, 0, 0);
+    if (pos == CLOCK_POS_BOUNCE) {
+        // the label hugs its text so each step dirties only the text box; bounce_measure sets the pivot, bounce_timer_cb the translate
+        lv_obj_set_width(s_saver_clock, LV_SIZE_CONTENT);
+        lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0, 0);
+        return;
+    }
+    lv_obj_set_width(s_saver_clock, SAVER_CLOCK_FIXED_W);
+    lv_obj_set_style_transform_pivot_x(s_saver_clock, SAVER_CLOCK_FIXED_W / 2, 0);
+    lv_obj_set_style_transform_pivot_y(s_saver_clock, big ? 28 : 16, 0);
     lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, 0,
                  ui_clock_dy(pos, sz == 3 ? SAVER_CLOCK_TOP_DY_LARGE : SAVER_CLOCK_TOP_DY, -(half_h + SAVER_CLOCK_OWN_CLEAR)));
 }
 
 // bouncing mode: a fast timer that exists only while the saver shows the clock in that mode
-#define SAVER_CLOCK_BOUNCE_MS 100
+#define SAVER_CLOCK_BOUNCE_MS 33  // ~30 fps: about 1 px per step at 20-30 px/s
 static lv_timer_t *s_bounce_timer;
 static ui_bounce_t s_bnc;
 
@@ -1527,16 +1535,23 @@ static void bounce_measure(int *w, int *h)
 {
     lv_obj_update_layout(s_saver_clock);
     const int sc = lv_obj_get_style_transform_scale_x(s_saver_clock, 0);
-    *w = lv_obj_get_self_width(s_saver_clock) * sc / 256;
-    *h = lv_obj_get_height(s_saver_clock) * sc / 256;
+    const int w0 = lv_obj_get_width(s_saver_clock), h0 = lv_obj_get_height(s_saver_clock);
+    // the text width changes with the minute: keep the scale pivot at the center of the hugging box
+    if (lv_obj_get_style_transform_pivot_x(s_saver_clock, 0) != w0 / 2) lv_obj_set_style_transform_pivot_x(s_saver_clock, w0 / 2, 0);
+    if (lv_obj_get_style_transform_pivot_y(s_saver_clock, 0) != h0 / 2) lv_obj_set_style_transform_pivot_y(s_saver_clock, h0 / 2, 0);
+    *w = w0 * sc / 256;
+    *h = h0 * sc / 256;
 }
 
+// translate style: no layout pass, and an axis whose integer pixel did not change is not touched (no invalidation)
 static void bounce_timer_cb(lv_timer_t *t)
 {
     (void)t;
     if (!s_saver_clock) return;
     ui_bounce_step(&s_bnc);
-    lv_obj_align(s_saver_clock, LV_ALIGN_CENTER, ui_bounce_x(&s_bnc), ui_bounce_y(&s_bnc));
+    const int x = ui_bounce_x(&s_bnc), y = ui_bounce_y(&s_bnc);
+    if (lv_obj_get_style_translate_x(s_saver_clock, 0) != x) lv_obj_set_style_translate_x(s_saver_clock, x, 0);
+    if (lv_obj_get_style_translate_y(s_saver_clock, 0) != y) lv_obj_set_style_translate_y(s_saver_clock, y, 0);
 }
 
 static void bounce_stop(void)
