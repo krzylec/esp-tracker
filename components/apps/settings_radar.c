@@ -110,10 +110,7 @@ void set_page_radar_map(void)
     row_back();
     row_text("Map background", MAP_NAME[f.map_mode > 2 ? 0 : f.map_mode], A_MAPMODE);
     row_text("Map type", f.map_kind == MAPK_TILES ? "Satellite" : "Vector", A_MAPKIND);
-    if (f.map_kind != MAPK_VECTOR) {
-        row_slider("Map brightness", SL_MAPBRIGHT, 40, 250, f.map_bright < 40 ? 150 : f.map_bright);
-        row_text("Download map now", ">", A_MAPDL);
-    }
+    if (f.map_kind != MAPK_VECTOR) row_text("Download map now", ">", A_MAPDL);  // brightness: Radar look, per mode
     row_text("Map lines and layers", ">", NAV(P_MAPLOOK, LOOK_AWAKE));
 }
 
@@ -131,8 +128,8 @@ void set_page_weather(void)
     row_back();
     row_text("Weather radar", WX_NAME[f.wx_mode > WX_AWAKE_SAVER ? WX_OFF : f.wx_mode], A_WXMODE);
     row_text("Weather colour", ci >= 0 ? WX_COLOR_PRESETS[ci].name : "Custom", A_WXCOLOR);
-    row_slider("Weather opacity", SL_WXOP, 20, 100, f.wx_opacity < 20 ? 60 : f.wx_opacity);
     row_switch("Animate weather", SW_WXANIM, f.wx_anim);
+    row_info("Opacity is set per mode on Radar look.", UI_COL_MUTED);
 }
 
 // ---------- radar look (the awake radar or the screensaver radar, chosen by g_set.ctx) ----------
@@ -149,6 +146,10 @@ void set_page_radar_look(void)
     row_text("Radar theme", vm_theme_get(*lk.theme)->name, A_THEME);
     row_slider(saver_look ? "Rings, map and clock" : "Rings and compass", SL_DETAIL, SAVER_DETAIL_MIN, SAVER_DETAIL_MAX,
                saver_look ? u.saver_detail : f.radar_detail);
+    if (f.map_kind != MAPK_VECTOR) row_slider("Map brightness", SL_MAPBRIGHT, 40, 250, *lk.map_bright < 40 ? 150 : *lk.map_bright);
+    row_slider("Weather opacity", SL_WXOP, 20, 100, *lk.wx_opacity < 20 ? 60 : *lk.wx_opacity);
+    row_text("Clock on the radar", SET_CLK_SIZE[(saver_look ? u.saver_clock_size : u.awake_clock_size) & 3],
+             saver_look ? A_SAVER_CLK : A_AWAKE_CLK);
     row_text("Parts shown", ">", NAV(P_RADAR_ITEMS, g_set.ctx));
     row_text("Labels and icons", ">", NAV(P_RADAR_LABELS, g_set.ctx));
     row_text("Motion", ">", NAV(P_RADAR_MOTION, g_set.ctx));
@@ -196,7 +197,7 @@ void set_page_radar_motion(void)
 }
 
 // Lines of the vector map for the look in g_set.ctx. The screensaver map also has its own on/off for lines, airports and
-// cities (it is drawn dim, only the items asked for).
+// cities; the layer mask and line look apply to the screensaver map like to the awake one.
 void set_page_maplook(void)
 {
     flight_cfg_t f = set_cf();
@@ -213,7 +214,7 @@ void set_page_maplook(void)
         row_switch("Airports", SW_SAVAPT, f.saver_airports);
         row_switch("Cities", SW_SAVCITY, f.saver_cities);
     }
-    if (!saver_look || f.map_saver) row_text("Map layers", ">", NAV(P_MAPLAYERS, g_set.ctx));
+    row_text("Map layers", ">", NAV(P_MAPLAYERS, g_set.ctx));
 }
 
 void set_page_maplayers(void)

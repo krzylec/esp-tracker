@@ -14,6 +14,7 @@
 #include "alarm.h"
 #include "calfeed.h"
 #include "ui_geom.h"
+#include "ui_bounce.h"
 
 #define C 233  // screen center
 #define R_FACE 205
@@ -216,6 +217,7 @@ static bool s_bounce;
 static int s_bx, s_by, s_bvx, s_bvy;  // offset from the layout position [1/16 px] and velocity [1/16 px/s]
 static int s_b_hw, s_b_top, s_b_bot;  // block extent relative to the screen center: half width, top and bottom edge [px]
 static uint32_t s_b_t0;
+static int s_b_pct = UI_BOUNCE_PCT_DEFAULT;  // speed setting the velocities were scaled with
 
 static void bounce_apply(void)
 {
@@ -261,17 +263,34 @@ static void bounce_set(bool on)
     if (on) {
         s_bx = ((int)(esp_random() % BOUNCE_START_SPREAD) - BOUNCE_START_SPREAD / 2) * BOUNCE_SUB;
         s_by = ((int)(esp_random() % BOUNCE_START_SPREAD) - BOUNCE_START_SPREAD / 2) * BOUNCE_SUB;
-        s_bvx = (BOUNCE_SPEED_MIN + (int)(esp_random() % BOUNCE_SPEED_RANGE)) * BOUNCE_SUB * ((esp_random() & 1) ? 1 : -1);
-        s_bvy = (BOUNCE_SPEED_MIN + (int)(esp_random() % BOUNCE_SPEED_RANGE)) * BOUNCE_SUB * ((esp_random() & 1) ? 1 : -1);
+        const int bvx = (BOUNCE_SPEED_MIN + (int)(esp_random() % BOUNCE_SPEED_RANGE)) * BOUNCE_SUB;
+        const int bvy = (BOUNCE_SPEED_MIN + (int)(esp_random() % BOUNCE_SPEED_RANGE)) * BOUNCE_SUB;
+        ui_cfg_t u;
+        uicfg_get(&u);
+        s_b_pct = ui_bounce_clamp_pct(u.bounce_speed);
+        s_bvx = ui_bounce_scale(bvx, s_b_pct, 100) * ((esp_random() & 1) ? 1 : -1);
+        s_bvy = ui_bounce_scale(bvy, s_b_pct, 100) * ((esp_random() & 1) ? 1 : -1);
         s_b_t0 = lv_tick_get();
         bounce_measure();
         if (bounce_far2(s_bx, s_by) > (int64_t)BOUNCE_R_SAFE * BOUNCE_R_SAFE) s_bx = s_by = 0;
-        ESP_LOGI(TAG_CLK, "bounce clock started (saver=%d, block half width %d, top %d, bottom %d)", s_saver, s_b_hw, s_b_top, s_b_bot);
+        ESP_LOGI(TAG_CLK, "bounce clock started (saver=%d, speed %d%%, block half width %d, top %d, bottom %d)", s_saver, s_b_pct, s_b_hw, s_b_top,
+                 s_b_bot);
     } else {
         s_bx = s_by = 0;
         if (s_time) bounce_apply();
         ESP_LOGI(TAG_CLK, "bounce clock stopped");
     }
+}
+
+// the speed setting changed from the panel while the block moves: rescale, each axis keeps its direction
+static void bounce_follow_speed(int pct)
+{
+    pct = ui_bounce_clamp_pct(pct);
+    if (pct == s_b_pct) return;
+    s_bvx = ui_bounce_scale(s_bvx, pct, s_b_pct);
+    s_bvy = ui_bounce_scale(s_bvy, pct, s_b_pct);
+    ESP_LOGI(TAG_CLK, "bounce speed %d%% -> %d%%", s_b_pct, pct);
+    s_b_pct = pct;
 }
 
 // one animation step; a move that would leave the safe circle is undone and that axis reflects (a move toward the center is always allowed)
@@ -312,6 +331,7 @@ static void clock_update(const struct tm *tm, bool ok)
     // the motion idles while the block is hidden (night blank, no time, analog face)
     const bool want_bounce = ok && !blank && !analog && u.clock_pos == CLOCK_POS_BOUNCE;
     bounce_set(want_bounce);
+    if (want_bounce) bounce_follow_speed(u.bounce_speed);
     if (blank) return;
     if (!ok) { set_text(s_wait, "Waiting for the time\n(needs Wi-Fi)"); return; }
 

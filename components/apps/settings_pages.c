@@ -19,7 +19,7 @@
 #define QR_ROW_H 176
 #define QR_SIZE 140
 
-static const char *CLK_SIZE[] = {"Off", "Small", "Medium", "Large"};
+const char *const SET_CLK_SIZE[4] = {"Off", "Small", "Medium", "Large"};  // declared in settings_internal.h
 static const char *const CLOCK_POS[CLOCK_POS_COUNT] = {"Top", "Center", "Bottom", "Bouncing"};
 static const char *SAVER_MODE[] = {"Flight radar", "Clock", "Auto (night: clock)"};
 static const char *ROT_NAME[] = {"0 deg", "90 deg", "180 deg", "270 deg", "Auto"};
@@ -163,7 +163,7 @@ static void build_display(void)
     row_back();
     row_slider("Brightness", SL_BRIGHT, 1, 100, s.brightness);
     row_text("Rotation", ROT_NAME[s.rotation > 4 ? 0 : s.rotation], A_ROT);
-    if (s.rotation == 4) row_info("Auto rotation is calibrated in the web panel (Display tab)", UI_COL_MUTED);
+    if (s.rotation == 4) row_info("Auto rotation is calibrated in the web panel (Screen)", UI_COL_MUTED);
     row_text("Night mode", ">", NAV(P_NIGHT, 0));
     row_text("Pixel cleaning", ">", NAV(P_PCLEAN, 0));
     row_text("Screen fit", ">", NAV(P_FIT, 0));
@@ -209,7 +209,7 @@ static void build_pclean(void)
     row_text("Clean screen now", ">", NAV(P_PCLEAN_CONFIRM, 0));
 }
 
-// Background pictures: one page per slot (on / off, dim, what is stored). The files are uploaded from the web panel (Display tab).
+// Background pictures: one page per slot (on / off, dim, what is stored). The files are uploaded from the web panel (Screen).
 static const char *const BG_SLOT_NAME[BG_SLOTS] = {"Radar", "Radar screensaver", "Home", "Home / clock saver"};
 static const char *const BG_SLOT_TITLE[BG_SLOTS] = {"Radar", "Radar saver", "Home", "Home saver"};  // titles fit the round glass
 
@@ -249,7 +249,7 @@ static void build_saver(void)
     row_text("Starts after", b, A_SAVER_T);
     row_text("Shows", SAVER_MODE[u.saver_mode], A_SAVER_MODE);
     row_slider("Backlight", SL_SAVER_DIM, 5, 100, u.saver_dim);
-    row_text("Clock", CLK_SIZE[u.saver_clock_size], A_SAVER_CLK);
+    row_text("Clock size", SET_CLK_SIZE[u.saver_clock_size & 3], A_SAVER_CLK);  // the Clock screensaver and the radar clock
     row_text("Radar look", ">", NAV(P_RADAR, LOOK_SAVER));
 }
 
@@ -281,7 +281,12 @@ static void build_clock_pos(void)
     ui_cfg_t u = set_cu();
     row_back();
     row_text("Clock position", CLOCK_POS[u.clock_pos % CLOCK_POS_COUNT], A_CLOCK_POS);
-    row_text("Radar clock position", CLOCK_POS[u.radar_clock_pos % CLOCK_POS_COUNT], A_RADAR_CLOCK_POS);
+    row_text("Clock on the radar", CLOCK_POS[u.radar_clock_pos % CLOCK_POS_COUNT], A_RADAR_CLOCK_POS);  // awake and screensaver
+    if (u.clock_pos == CLOCK_POS_BOUNCE || u.radar_clock_pos == CLOCK_POS_BOUNCE) {  // one speed for every bouncing clock
+        row_slider("Bounce speed", SL_BOUNCE, UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX,
+                   u.bounce_speed < UICFG_BOUNCE_SPEED_MIN || u.bounce_speed > UICFG_BOUNCE_SPEED_MAX ? UICFG_BOUNCE_SPEED_DEFAULT : u.bounce_speed);
+    }
+    row_info("The radar clock position is shared by the awake radar and the screensaver. Its size is set on Radar look.", UI_COL_MUTED);
     row_switch("Time on home screen", SW_HOMECLK, u.home_clock);
     row_switch("Open Clock by tapping the time", SW_CLOCK_TAP, u.clock_tap);
     if (u.clock_tap) {
@@ -305,7 +310,7 @@ static void build_location(void)
     row_back();
     row_text("Source", s.loc_source == LOC_GPS ? "GPS" : "Manual", A_LOCSRC);
     set_add_live(UI_COL_PHOSPHOR);
-    row_info("Set the coordinates in the web panel (Location tab)", UI_COL_MUTED);
+    row_info("Set the coordinates in the web panel (Radar, Location)", UI_COL_MUTED);
     row_text("GPS", ">", NAV(P_GPS, 0));
 }
 
@@ -361,7 +366,14 @@ static void build_calendar(void)
     row_switch("Calendar sync", SW_CAL_ENABLE, c.enabled);
     row_switch("Wake screen on notification", SW_CAL_WAKE, c.wake_screen);
     row_slider("Minutes before", SL_CAL_LEAD, 1, 60, c.lead_min);
+    if (c.lead_min > 1) row_slider("Second reminder", SL_CAL_LEAD2, 0, c.lead_min - 1, c.lead2_min < c.lead_min ? c.lead2_min : 0);
+    else row_info("Second reminder: Off (raise Minutes before to use it)", UI_COL_MUTED);
     row_slider("Refresh every", SL_CAL_REFRESH, 2, 60, c.refresh_min);
+    row_switch("Quiet hours", SW_CAL_QUIET, c.quiet_on);
+    if (c.quiet_on) {
+        row_slider("From hour", SL_CAL_QFROM, 0, 23, c.quiet_from > 23 ? 22 : c.quiet_from);
+        row_slider("To hour", SL_CAL_QTO, 0, 23, c.quiet_to > 23 ? 7 : c.quiet_to);
+    }
     row_info("Set the links in the web panel (Network, Calendar notifications).", UI_COL_MUTED);
     row_text("Delete calendar data", ">", NAV(P_CAL_CONFIRM, 0));
 }

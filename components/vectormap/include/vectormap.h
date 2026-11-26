@@ -65,7 +65,8 @@ int vm_theme_count(void);
 /** Theme by index; an out-of-range index returns theme 0 (Classic). */
 const vm_theme_t *vm_theme_get(int i);
 /** Map look: theme, VM_L_* layers, line brightness in percent (20..200) and line width 1..3 (0 = auto = 2) of the awake map, and the
- *  brightness of the dim screensaver look in percent (20..200, 100 = default). Call before vectormap_render. */
+ *  detail level of the screensaver markers and names in percent (20..200, 100 = default; the saver lines use the line brightness,
+ *  width and layers given here). Call before vectormap_render. */
 void vectormap_set_style(int theme, unsigned layers, int line_bright_pct, int line_width, int saver_pct);
 
 /**
@@ -73,8 +74,8 @@ void vectormap_set_style(int theme, unsigned layers, int line_bright_pct, int li
  * (w pixels wide) inside the disk of radius `radius_px` around (cx, cy). Azimuthal equidistant projection centered on
  * lat/lon at `px_per_nm` pixels per nautical mile; `view_nm` is the radar radius shown (selects the level of detail).
  * `flags` = 0 draws everything (awake look). With VM_F_DIM (screensaver look) only the items asked for are drawn, all dimmed:
- * VM_F_LINES (faint coast + country borders), VM_F_AIRPORTS (markers + ICAO), VM_F_CITIES (dots + names, ranks 0/1 only);
- * no fills, rivers, lakes, roads or regions in that mode. Labels (cities/airports that fit without overlapping) are
+ * VM_F_LINES (the selected line layers, drawn like the awake map; borders slightly softer), VM_F_AIRPORTS (markers + ICAO),
+ * VM_F_CITIES (dots + names, ranks 0/1 only). Labels (cities/airports that fit without overlapping) are
  * returned in `labels` (up to `max_labels`, at most VM_MAX_LABELS); pass max_labels = 0 for none.
  * Returns the number of labels. Draws only on top of the existing pixels (fill the canvas with black first).
  */

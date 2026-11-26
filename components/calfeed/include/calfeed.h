@@ -18,7 +18,7 @@ typedef struct {
     uint8_t quiet_on;       // 1 = no notifications between quiet_from and quiet_to (local hours)
     uint8_t quiet_from;     // 0..23, default 22
     uint8_t quiet_to;       // 0..23, default 7
-    uint8_t reserved;
+    uint8_t lead2_min;      // second reminder, minutes before start, 0 = off, otherwise < lead_min (old blobs: 0)
     char url[CAL_SRC_COUNT][CAL_URL_MAX]; // empty = source unused
 } cal_cfg_t;
 _Static_assert(sizeof(cal_cfg_t) == 8 + CAL_SRC_COUNT * CAL_URL_MAX, "cal_cfg_t is stored as an NVS blob: append fields at the end only");

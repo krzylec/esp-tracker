@@ -92,6 +92,22 @@ static void cfg_copy_look_to_saver(flight_cfg_t *c)
     c->saver_line_width = c->line_width;
 }
 
+// The dimmed screensaver map drew only coast and borders at fixed levels (25 % lines, 45 % weather) before it had look values of its own;
+// these values reproduce that look. Used for fresh defaults and for the one-time migration of blobs without cfg_rev.
+#define SAVER_LINE_BRIGHT_DEF 25
+#define SAVER_WX_PCT_DEF 45
+#define SAVER_WX_OPACITY_MIN 1  // below the awake minimum on purpose: the migrated 45 % of a low awake value
+static void cfg_saver_map_defaults(flight_cfg_t *c)
+{
+    c->saver_line_bright = SAVER_LINE_BRIGHT_DEF;
+    c->saver_line_width = 1;  // the old dimmed map always drew 1 px lines
+    c->saver_map_layers = VM_L_COAST | VM_L_BORDER;
+    c->saver_map_bright = c->map_bright;
+    unsigned wx = (unsigned)c->wx_opacity * SAVER_WX_PCT_DEF / 100;
+    c->saver_wx_opacity = (uint8_t)(wx < SAVER_WX_OPACITY_MIN ? SAVER_WX_OPACITY_MIN : wx);
+    c->cfg_rev = 1;
+}
+
 static void cfg_zoom_defaults(flight_cfg_t *c);
 
 void flights_cfg_defaults(flight_cfg_t *c)
@@ -126,7 +142,6 @@ void flights_cfg_defaults(flight_cfg_t *c)
     c->line_bright = 100;
     c->line_width = 2;
     c->map_layers = VM_L_ALL;
-    c->saver_map_layers = VM_L_ALL;
     c->radar_items = RADAR_I_ALL & ~RADAR_I_TRAILS;  // trails are off until switched on
     c->saver_airports = 1;
     c->map_style = MAPSTYLE_ESRI_IMAGERY;
@@ -143,6 +158,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     cfg_zoom_defaults(c);
     c->radar_detail = SAVER_DETAIL_DEF;
     cfg_copy_look_to_saver(c);
+    cfg_saver_map_defaults(c);
 }
 
 static const uint16_t ZOOM_DEFAULT_NM[FLIGHT_ZOOM_MAX_N] = {10, 25, 50, 100, 250};
@@ -240,8 +256,13 @@ static void cfg_sanitize(flight_cfg_t *c)
     if (c->saver_theme >= vm_theme_count()) c->saver_theme = c->theme;
     if (c->saver_line_bright < 20 || c->saver_line_bright > 200) c->saver_line_bright = c->line_bright;
     if (c->saver_line_width < 1 || c->saver_line_width > 3) c->saver_line_width = c->line_width;
+    if (c->saver_map_bright < 40 || c->saver_map_bright > 250) c->saver_map_bright = c->map_bright;
+    if (c->saver_wx_opacity < SAVER_WX_OPACITY_MIN || c->saver_wx_opacity > 100) c->saver_wx_opacity = c->wx_opacity;
+    c->cfg_rsv = 0;
     cfg_sanitize_zoom(c);
 }
+
+static bool s_cfg_migrated;  // cfg_load changed the stored layout: flights_start saves it once so the migration does not repeat on every boot
 
 static void cfg_load(void)
 {
@@ -257,7 +278,8 @@ static void cfg_load(void)
     // then radar_detail + the saver_* look values (blobs of 280 bytes or less: radar_detail 100, the saver_* copied from the awake values)
     // then zoom_n + auto_zoom + auto_zoom_count + zoom_nm[] (blobs of 290 bytes or less keep the pre-filled default presets, auto zoom off)
     // then wx_color_mode + wx_color_rgb[3] (blobs of 304 bytes or less keep the pre-filled RainViewer palette and default tint)
-    _Static_assert(sizeof(flight_cfg_t) == 308, "flight_cfg_t size changed: append fields only and extend the migration below");
+    // then cfg_rev + saver_map_bright + saver_wx_opacity + cfg_rsv (blobs of 308 bytes or less: saver map look migrated once by cfg_saver_map_defaults)
+    _Static_assert(sizeof(flight_cfg_t) == 312, "flight_cfg_t size changed: append fields only and extend the migration below");
     // an older (shorter) blob lacks the map fields: load what it has and keep the defaults for the rest
     if (nvs_get_blob(h, "fcfg", NULL, &len) == ESP_OK && len >= offsetof(flight_cfg_t, map_mode)) {
         // blobs written before the map options end before sweep_style (right after map_url); the oldest end before map_mode
@@ -285,6 +307,12 @@ static void cfg_load(void)
                 tmp.radar_items = tmp.sweep ? RADAR_I_ALL : (RADAR_I_ALL & ~RADAR_I_SWEEP);
             cfg_sanitize(&tmp);
             if (len < offsetof(flight_cfg_t, radar_detail) + 1) cfg_copy_look_to_saver(&tmp);  // older blob: the saver keeps the look it had
+            if (len < offsetof(flight_cfg_t, cfg_rev) + 1 || tmp.cfg_rev == 0) {  // the tail is the prefilled default for a short blob
+                cfg_saver_map_defaults(&tmp);
+                s_cfg_migrated = true;
+                ESP_LOGI(TAG, "flight config migrated: saver map lines %u%% (1 px), layers 0x%x, map %u%%, weather %u%%", (unsigned)tmp.saver_line_bright,
+                         (unsigned)tmp.saver_map_layers, (unsigned)tmp.saver_map_bright, (unsigned)tmp.saver_wx_opacity);
+            }
             s_cfg = tmp;
         }
     }
@@ -478,12 +506,26 @@ static trail_t *trail_find(const char *hex, bool create)
     return free_slot;
 }
 
-#define TRAIL_MOVED_DEG 1e-5f  // a smaller change of position is the same report again
-#define DEMO_TRAIL_DIV 40      // artificial traffic is published every second: its trail points are radius / this apart
+#define TRAIL_MIN_NM 0.1f      // a smaller change of position is the same report again (floor of the spacing)
+#define TRAIL_SPACING_DIV 40   // trail points are radius / this apart
+#define TRAIL_MAX_SPACING_NM 20.0f  // stays below TRAIL_JUMP_NM, or the wide views would cut every trail as a "jump"
+#define NM_PER_DEG 60.0f       // one degree of latitude
+static volatile uint32_t s_trail_points;  // trail points recorded since boot (diagnostics)
 
-// `min_deg`: an aircraft gets a new trail point only when it moved at least this far (degrees of latitude or longitude).
+// Spacing by distance, not by time: with one point per feed refresh the 8-point trail shrank to a few pixels at large radii
+// (an aircraft covers ~5 nm per minute whatever the zoom). Radius / 40 keeps the trail length in pixels similar at every zoom.
+static float trail_spacing_nm(int radius_nm)
+{
+    const float s = (float)radius_nm / TRAIL_SPACING_DIV;
+    if (s > TRAIL_MAX_SPACING_NM) return TRAIL_MAX_SPACING_NM;
+    return s > TRAIL_MIN_NM ? s : TRAIL_MIN_NM;
+}
+
+uint32_t flights_trail_points(void) { return s_trail_points; }
+
+// `min_nm`: an aircraft gets a new trail point only when it moved at least this far from its last point.
 // Only the aircraft in `idx` (sorted, nearest first) get trails: slots are not spent on the far end of a large feed.
-static void trails_update(const aircraft_t *all, const uint16_t *idx, int n, int keep, float min_deg)
+static void trails_update(const aircraft_t *all, const uint16_t *idx, int n, int keep, float min_nm)
 {
     for (int i = 0; i < MAX_TRAILS; i++)
         if (s_trails[i].hex[0]) s_trails[i].miss++;
@@ -496,9 +538,11 @@ static void trails_update(const aircraft_t *all, const uint16_t *idx, int n, int
         trail_t *t = trail_find(a->hex, true);
         if (!t) continue;
         t->miss = 0;
-        if (t->n && fabsf(t->pts[t->n - 1].lat - (float)a->lat) < min_deg &&
-            fabsf(t->pts[t->n - 1].lon - (float)a->lon) < min_deg)
-            continue;  // not moved
+        if (t->n) {
+            const float dn = ((float)a->lat - t->pts[t->n - 1].lat) * NM_PER_DEG;
+            const float de = ((float)a->lon - t->pts[t->n - 1].lon) * NM_PER_DEG * cosf((float)a->lat * (float)M_PI / 180.0f);
+            if (hypotf(dn, de) < min_nm) continue;  // not moved far enough
+        }
         if (t->n >= FLIGHT_TRAIL_MAX) {
             memmove(&t->pts[0], &t->pts[1], (FLIGHT_TRAIL_MAX - 1) * sizeof(flight_pos_t));
             t->n = FLIGHT_TRAIL_MAX - 1;
@@ -506,6 +550,7 @@ static void trails_update(const aircraft_t *all, const uint16_t *idx, int n, int
         t->pts[t->n].lat = (float)a->lat;
         t->pts[t->n].lon = (float)a->lon;
         t->n++;
+        s_trail_points++;
     }
     for (int i = 0; i < MAX_TRAILS; i++)
         if (s_trails[i].hex[0] && s_trails[i].miss >= 3) s_trails[i].hex[0] = 0;
@@ -708,8 +753,7 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     bool alert = false;
     char alert_hex[8] = "";
     const int shown = keep < FLIGHTS_MAX ? keep : FLIGHTS_MAX;
-    trails_update(all, idx, shown + TRAIL_SPARES < n ? shown + TRAIL_SPARES : n, trail_len,
-                  demo ? (float)radius / (60.0f * DEMO_TRAIL_DIV) : TRAIL_MOVED_DEG);
+    trails_update(all, idx, shown + TRAIL_SPARES < n ? shown + TRAIL_SPARES : n, trail_len, trail_spacing_nm(radius));
     for (int i = 0; i < shown; i++) trail_fill(&all[idx[i]], trail_len, clat, clon);  // the trigonometry stays outside the lock
 
     if (!sim) blend_from_previous(all, idx, shown, demo, c.smooth);
@@ -941,6 +985,7 @@ esp_err_t flights_start(void)
         cfg_load();
         // the NVS writer is created here, not on the first change: that would happen in an HTTP or LVGL thread under the mutex
         if (xTaskCreate(cfg_save_task, "cfg_save", 4096, NULL, 2, &s_cfg_task) != pdPASS) { s_cfg_task = NULL; what = "config writer task"; }
+        else if (s_cfg_migrated) xTaskNotifyGive(s_cfg_task);
     }
     if (!what) {
         flights_route_init();  // optional: without it the card simply shows no route

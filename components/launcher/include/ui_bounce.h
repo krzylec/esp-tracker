@@ -13,13 +13,37 @@
 #define UI_BOUNCE_R_SAFE 225
 #define UI_BOUNCE_MAX_DT_MS 200  // clamp after a stall so the box does not jump
 #define UI_BOUNCE_START_SPREAD 41
+#define UI_BOUNCE_PCT_MIN 25     // speed setting [% of the 20..30 px/s base]; at the 250 % maximum a 33 ms step moves at most 2.5 px
+#define UI_BOUNCE_PCT_MAX 250
+#define UI_BOUNCE_PCT_DEFAULT 100
 
 typedef struct {
     int x, y;        // [1/16 px] offset of the box center from the screen center
-    int vx, vy;      // [1/16 px/s]
+    int vx, vy;      // [1/16 px/s], already scaled by speed_pct
     int hw, hh;      // box half width and half height [px], after scaling
     uint32_t t0;     // tick of the previous step
+    int speed_pct;   // speed setting the velocities were scaled with
 } ui_bounce_t;
+
+static inline int ui_bounce_clamp_pct(int pct)
+{
+    return pct < UI_BOUNCE_PCT_MIN ? UI_BOUNCE_PCT_MIN : pct > UI_BOUNCE_PCT_MAX ? UI_BOUNCE_PCT_MAX : pct;
+}
+
+static inline int ui_bounce_scale(int v, int num_pct, int den_pct)
+{
+    return (int)((int64_t)v * num_pct / den_pct);
+}
+
+// the speed setting changed while moving: rescale both velocities, each keeps its direction
+static inline void ui_bounce_set_speed(ui_bounce_t *b, int pct)
+{
+    pct = ui_bounce_clamp_pct(pct);
+    if (pct == b->speed_pct) return;
+    b->vx = ui_bounce_scale(b->vx, pct, b->speed_pct);
+    b->vy = ui_bounce_scale(b->vy, pct, b->speed_pct);
+    b->speed_pct = pct;
+}
 
 static inline int64_t ui_bounce_far2(const ui_bounce_t *b, int ox, int oy)
 {
@@ -37,12 +61,15 @@ static inline void ui_bounce_set_size(ui_bounce_t *b, int w, int h)
 }
 
 // new session: random start near the center and a random diagonal direction
-static inline void ui_bounce_start(ui_bounce_t *b, int w, int h)
+static inline void ui_bounce_start(ui_bounce_t *b, int w, int h, int speed_pct)
 {
+    b->speed_pct = ui_bounce_clamp_pct(speed_pct);
     b->x = ((int)(esp_random() % UI_BOUNCE_START_SPREAD) - UI_BOUNCE_START_SPREAD / 2) * UI_BOUNCE_SUB;
     b->y = ((int)(esp_random() % UI_BOUNCE_START_SPREAD) - UI_BOUNCE_START_SPREAD / 2) * UI_BOUNCE_SUB;
-    b->vx = (UI_BOUNCE_SPEED_MIN + (int)(esp_random() % UI_BOUNCE_SPEED_RANGE)) * UI_BOUNCE_SUB * ((esp_random() & 1) ? 1 : -1);
-    b->vy = (UI_BOUNCE_SPEED_MIN + (int)(esp_random() % UI_BOUNCE_SPEED_RANGE)) * UI_BOUNCE_SUB * ((esp_random() & 1) ? 1 : -1);
+    const int bx = (UI_BOUNCE_SPEED_MIN + (int)(esp_random() % UI_BOUNCE_SPEED_RANGE)) * UI_BOUNCE_SUB;
+    const int by = (UI_BOUNCE_SPEED_MIN + (int)(esp_random() % UI_BOUNCE_SPEED_RANGE)) * UI_BOUNCE_SUB;
+    b->vx = ui_bounce_scale(bx, b->speed_pct, 100) * ((esp_random() & 1) ? 1 : -1);
+    b->vy = ui_bounce_scale(by, b->speed_pct, 100) * ((esp_random() & 1) ? 1 : -1);
     b->t0 = lv_tick_get();
     ui_bounce_set_size(b, w, h);
 }

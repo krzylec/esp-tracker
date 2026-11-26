@@ -52,6 +52,8 @@ enum { K_COAST, K_BORDER, K_ADMIN1, K_RIVER, K_ROAD, K_LAKE, K_URBAN, K_RUNWAY }
 
 #define RGB565(r, g, b) ((uint16_t)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3)))
 
+#define DIM_BORDER_PCT 72  // saver borders: 18/25 of the line brightness, as the old fixed 18% vs 25% pair (keeps migrated looks)
+
 static int s_theme_idx;
 static unsigned s_layers = VM_L_ALL;
 static int s_bright = 100, s_width = 2, s_saver_pct = 100;
@@ -298,7 +300,7 @@ static bool rec_visible(const view_t *v, const uint8_t *r)
     return lon_overlap(v, rd16(r + 2) * 0.01f * DEG, rd16(r + 6) * 0.01f * DEG);
 }
 
-enum { ST_COAST, ST_BORDER, ST_ADMIN, ST_RIVER, ST_ROAD, ST_LAKE_OUT, ST_COAST_DIM, ST_BORDER_DIM, ST_URBAN_OUT, ST_COUNT };
+enum { ST_COAST, ST_BORDER, ST_ADMIN, ST_RIVER, ST_ROAD, ST_LAKE_OUT, ST_URBAN_OUT, ST_COUNT };
 
 typedef struct { uint16_t col[ST_COUNT]; } palette_t;
 
@@ -329,7 +331,6 @@ static void draw_seg(const view_t *v, int style, const palette_t *pal, int x0, i
     case ST_URBAN_OUT: line_aa(v, x0, y0, x1, y1, pal->col[style], 24); break;
     case ST_BORDER:  line(v, x0, y0, x1, y1, pal->col[style], v->wd >= 3 ? 8 : 4); break;
     case ST_ADMIN:   line(v, x0, y0, x1, y1, pal->col[style], v->wd >= 3 ? 4 : 2); break;
-    case ST_BORDER_DIM: line(v, x0, y0, x1, y1, pal->col[style], 3); break;
     default:         line(v, x0, y0, x1, y1, pal->col[style], 0); break;
     }
 }
@@ -572,16 +573,12 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
     pal.col[ST_ROAD] = vm_col565(th->road, bp);
     pal.col[ST_LAKE_OUT] = vm_col565(th->lake, bp);
     pal.col[ST_URBAN_OUT] = vm_col565(th->urban, bp);
-    const int sp = s_saver_pct;  // screensaver: very faint lines only, scaled by the saver detail level
-    pal.col[ST_COAST_DIM] = vm_col565(th->coast, 25 * sp / 100);
-    pal.col[ST_BORDER_DIM] = vm_col565(th->border, 18 * sp / 100);
+    if (dim) {  // the saver lines follow the same brightness / width / layers settings; borders keep their old softer look
+        pal.col[ST_BORDER] = vm_col565(th->border, bp * DIM_BORDER_PCT / 100);
+    }
+    const int sp = s_saver_pct;  // saver detail level: dims markers and names only (the lines have their own brightness)
 
-    if (dim) {
-        if (flags & VM_F_LINES) {
-            draw_kind(&v, K_BORDER, ST_BORDER_DIM, &pal);
-            draw_kind(&v, K_COAST, ST_COAST_DIM, &pal);
-        }
-    } else {
+    if (!dim || (flags & VM_F_LINES)) {
         // level of detail by view radius; fills first, then lines from faint to bright; each layer can be switched off
         // built-up areas (simplified, size-limited rings from the data builder) belong to the city layer; water is drawn over them
         if ((s_layers & VM_L_CITY) && view_nm <= URBAN_MAX_NM)
@@ -593,7 +590,7 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
         if ((s_layers & VM_L_ADMIN) && view_nm <= 500) draw_kind(&v, K_ADMIN1, ST_ADMIN, &pal);
         if (s_layers & VM_L_BORDER) draw_kind(&v, K_BORDER, ST_BORDER, &pal);
         if (s_layers & VM_L_COAST) draw_kind(&v, K_COAST, ST_COAST, &pal);
-        if ((s_layers & VM_L_RUNWAY) && view_nm <= 60) draw_runways(&v, view_nm, th);  // not in the dim screensaver mode
+        if ((s_layers & VM_L_RUNWAY) && view_nm <= 60) draw_runways(&v, view_nm, th);
     }
     // screensaver (dim): only the selected items; markers and names dimmed (the burn-in drift moves them)
     // ---- cities and airports ----

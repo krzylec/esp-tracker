@@ -30,7 +30,7 @@ between steps. The same radar at 250 nm and at 100 nm (rings and compass on):
 |---|---|
 | <img src="docs/img/radar_rings.png" width="260"> | <img src="docs/img/radar_zoom_100.png" width="260"> |
 
-**Radar screensaver** with its own theme, independent of the awake radar (dimmed, with a slow pixel drift against burn-in):
+**Radar screensaver** with its own theme and the same look options as the awake radar (map lines and layers, brightness, trails, clock), each set separately (dimmed, with a slow pixel drift against burn-in):
 
 | Vaporwave | Phosphor | Amber | Ice |
 |---|---|---|---|
@@ -74,7 +74,7 @@ placeholders in these shots.
 
 ### Apps
 - **Clock:** SNTP time, time zones, digital/analog, world clocks, stopwatch, timer, 3 alarms.
-- **Calendar:** reads your iCal links (Google, Outlook), shows today / tomorrow and pops toast notifications before events.
+- **Calendar:** reads your iCal links (Google, Outlook), shows today / tomorrow and pops toast notifications before events (a second, optional reminder and quiet hours).
 - **Home Assistant:** lights, fans, switches, vacuum and scenes with favourites on the home app.
 - **PC monitor:** CPU, RAM, GPU and network gauges fed by a small agent over USB.
 - **Calculator** and a tilt game.

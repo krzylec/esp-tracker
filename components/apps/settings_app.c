@@ -89,6 +89,10 @@ static void slider_text(int id, int v, char *b, size_t n)
     case SL_RADIUS: snprintf(b, n, "%d nm", v); break;
     case SL_MAXAC: case SL_DEMOCNT: case SL_AUTO_COUNT: snprintf(b, n, "%d", v); break;
     case SL_PCLEAN_MIN: case SL_CAL_LEAD: case SL_CAL_REFRESH: snprintf(b, n, "%d min", v); break;
+    case SL_CAL_LEAD2:
+        if (v == 0) snprintf(b, n, "Off"); else snprintf(b, n, "%d min", v);
+        break;
+    case SL_CAL_QFROM: case SL_CAL_QTO: snprintf(b, n, "%02d:00", v); break;
     case SL_FIT: snprintf(b, n, "%d px", v); break;
     case SL_FITX: case SL_FITY: snprintf(b, n, "%+d px", v - FIT_SHIFT_MID); break;
     default: snprintf(b, n, "%d%%", v); break;
@@ -117,12 +121,20 @@ static void slider_commit(int id, int v)
     else if (id == SL_VOLUME) { ui_cfg_t u = set_cu(); u.volume = v; put_u(&u); }
     else if (id == SL_NIGHT_BRIGHT) { ui_cfg_t u = set_cu(); u.night_bright = v; put_u(&u); launcher_refresh_brightness(); }
     else if (id == SL_PCLEAN_MIN) { ui_cfg_t u = set_cu(); u.pclean_min = v; put_u(&u); }
-    else if (id == SL_CAL_LEAD || id == SL_CAL_REFRESH) {
+    else if (id == SL_BOUNCE) { ui_cfg_t u = set_cu(); u.bounce_speed = (uint8_t)v; put_u(&u); }
+    else if (id == SL_CAL_LEAD || id == SL_CAL_REFRESH || id == SL_CAL_LEAD2 || id == SL_CAL_QFROM || id == SL_CAL_QTO) {
         cal_cfg_t c;
         calfeed_get(&c);
-        if (id == SL_CAL_LEAD) c.lead_min = (uint8_t)v;
+        if (id == SL_CAL_LEAD) {
+            c.lead_min = (uint8_t)v;
+            if (c.lead2_min >= c.lead_min) c.lead2_min = c.lead_min > 1 ? (uint8_t)(c.lead_min - 1) : 0;  // must stay below the first
+        }
+        else if (id == SL_CAL_LEAD2) c.lead2_min = (uint8_t)v;
+        else if (id == SL_CAL_QFROM) c.quiet_from = (uint8_t)v;
+        else if (id == SL_CAL_QTO) c.quiet_to = (uint8_t)v;
         else c.refresh_min = (uint8_t)v;
         calfeed_set(&c);  // sanitizes and saves through its deferred worker
+        if (id == SL_CAL_LEAD) set_rebuild_async();  // the second reminder's range follows this value
     }
     else if (id == SL_SWEEP_S) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).sweep_s = (uint8_t)v; put_f(&f); }
     else if (id == SL_RADIUS) { settings_t s = set_cs(); s.radius_nm = v; put_s(&s); }
@@ -130,8 +142,8 @@ static void slider_commit(int id, int v)
     else if (id == SL_MAXAC) { flight_cfg_t f = set_cf(); f.max_aircraft = v; put_f(&f); }
     else if (id == SL_AUTO_COUNT) { flight_cfg_t f = set_cf(); f.auto_zoom_count = (uint8_t)v; put_f(&f); }
     else if (id == SL_DEMOCNT) { flight_cfg_t f = set_cf(); f.demo_count = v; put_f(&f); }
-    else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); f.wx_opacity = v; put_f(&f); }
-    else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); f.map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
+    else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).wx_opacity = (uint8_t)v; put_f(&f); }
+    else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
     else if (id == SL_LINEBRIGHT) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).line_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
     else if (id == SL_FIT) { ui_cfg_t u = set_cu(); u.fit_inset = v; put_u(&u); }
     else if (id == SL_FITX) { ui_cfg_t u = set_cu(); u.fit_dx = v - FIT_SHIFT_MID; put_u(&u); launcher_fit_changed(); }
@@ -160,18 +172,20 @@ void set_switch_cb(lv_event_t *e)
     int on = lv_obj_has_state(sw, LV_STATE_CHECKED) ? 1 : 0;
     if (id == SW_GPS_SIM) { gps_set_sim(on != 0); return; }
     if (id == SW_DEMO) { settings_t s = set_cs(); s.flights_demo = on; put_s(&s); flights_refresh_now(); return; }
-    if (id == SW_CAL_ENABLE || id == SW_CAL_WAKE) {
+    if (id == SW_CAL_ENABLE || id == SW_CAL_WAKE || id == SW_CAL_QUIET) {
         cal_cfg_t c;
         calfeed_get(&c);
         if (id == SW_CAL_ENABLE) c.enabled = (uint8_t)on;
+        else if (id == SW_CAL_QUIET) c.quiet_on = (uint8_t)on;
         else c.wake_screen = (uint8_t)on;
         calfeed_set(&c);
+        if (id == SW_CAL_QUIET) set_rebuild_async();  // shows or hides the hour rows
         return;
     }
     if (id == SW_AUTO_ZOOM) { flight_cfg_t f = set_cf(); f.auto_zoom = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the count row
     if (id == SW_FEED_STRICT) { flight_cfg_t f = set_cf(); f.source_strict = on; put_f(&f); return; }
     if (id == SW_WXANIM) { flight_cfg_t f = set_cf(); f.wx_anim = on; put_f(&f); return; }
-    if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); set_rebuild_async(); return; }  // shows or hides the layer rows
+    if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); return; }
     if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
     if (id == SW_SAVCITY) { flight_cfg_t f = set_cf(); f.saver_cities = on; put_f(&f); return; }
     if (id >= SW_BG0 && id <= SW_BG_LAST) {  // background picture of one slot
@@ -240,6 +254,7 @@ static bool act_device(int id)
     case A_LOCSRC: s.loc_source = s.loc_source == LOC_GPS ? LOC_MANUAL : LOC_GPS; put_s(&s); flights_refresh_now(); return true;
     case A_SAVER_MODE: u.saver_mode = (u.saver_mode + 1) % (SAVER_MODE_MAX + 1); put_u(&u); return true;
     case A_SAVER_CLK: u.saver_clock_size = (u.saver_clock_size + 1) % 4; put_u(&u); return true;
+    case A_AWAKE_CLK: u.awake_clock_size = (u.awake_clock_size + 1) % 4; put_u(&u); return true;
     case A_NIGHT_START: u.night_start_h = (u.night_start_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
     case A_NIGHT_END: u.night_end_h = (u.night_end_h + 1) % 24; put_u(&u); launcher_refresh_brightness(); return true;
     case A_PCLEAN_H: u.pclean_h = (u.pclean_h + 1) % 24; put_u(&u); return true;

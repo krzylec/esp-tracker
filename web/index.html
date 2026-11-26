@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a0d0c">
+<meta name="theme-color" content="#000000">
 <title>ESP Tracker</title>
 <style>
 /* Instrument look: cool near-black, green accent (switchable with data-accent), amber only as the warning colour.
    Title, tab and section-heading text is drawn from an embedded 5x7 bitmap font (script at the end), so it is crisp on every device
    with no downloaded font. Body text and dashboard values stay system sans for readability. */
-:root{color-scheme:dark;--bg:#0a0d0c;--card:#111715;--card2:#18201d;--fg:#e6ede9;--mut:#8fa097;--acc:#3ddc84;--oa:#04150b;--bd:#1f2a25;--bd2:#34453d;--ok:#4cff8f;--bad:#ff6b5e;--amb:#ffc247;--warn:#f5a524;
+:root{color-scheme:dark;--bg:#000;--card:#111715;--card2:#18201d;--fg:#e6ede9;--mut:#8fa097;--acc:#3ddc84;--oa:#04150b;--bd:#1f2a25;--bd2:#34453d;--ok:#4cff8f;--bad:#ff6b5e;--amb:#ffc247;--warn:#f5a524;
 --glow:#3ddc8466;--scan:#0000003d;--ring:#3ddc8426;--sweep:#3ddc8433;
 --px:ui-monospace,'Cascadia Mono','SF Mono',Menlo,Consolas,'Liberation Mono',monospace;--sans:system-ui,-apple-system,'Segoe UI',Roboto,'Helvetica Neue',sans-serif;
 --ck:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 8.5l3.2 3.2L13 4.5' fill='none' stroke='%2304150b' stroke-width='2.4'/%3E%3C/svg%3E");
@@ -82,7 +82,7 @@ th{color:var(--mut);font:600 11px var(--px);text-transform:uppercase;letter-spac
 @media(max-width:480px){.row>select{flex-basis:100%}}
 #map{height:260px;border-radius:2px;margin-top:12px;display:none}
 #toast{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:calc(100% - 32px);background:var(--card2);color:var(--fg);border:1px solid var(--acc);padding:12px 18px;border-radius:2px;opacity:0;transition:.25s;pointer-events:none;box-shadow:0 6px 20px #0008;z-index:30}
-#toast.show{opacity:1}
+#toast.show{opacity:1}#toast.bad{border-color:var(--bad)}
 .net{display:flex;justify-content:space-between;align-items:center;gap:8px;min-height:48px;padding:6px 0;border-bottom:1px solid var(--bd);cursor:pointer}
 .mt{display:flex;align-items:center;gap:8px;margin:6px 0;font:12px var(--px)}.mt>b{width:64px;flex:none;font:600 12px var(--px);color:var(--mut)}
 .bar{position:relative;flex:1;height:22px;background:var(--bg);border:1px solid var(--bd2);border-radius:2px;overflow:hidden}.bar i{display:block;height:100%;opacity:.75}
@@ -131,7 +131,7 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:16px;heigh
 input[type=range]::-moz-range-thumb{width:10px;height:22px;border-radius:2px;background:var(--acc);border:3px solid var(--card)}
 .al{border-top:1px solid var(--bd);padding:10px 0}.days{display:flex;gap:6px;margin:8px 0}
 .days label{margin:0;flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border:1px solid var(--bd2);border-radius:2px;font:600 14px var(--px);font-variant:normal;letter-spacing:0;color:var(--mut);cursor:pointer}
-.days input{display:none}.days label.on{background:var(--acc);border-color:var(--acc);color:var(--oa)}
+.days input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}.days label:focus-within{outline:2px solid var(--acc);outline-offset:1px}.days label.on{background:var(--acc);border-color:var(--acc);color:var(--oa)}
 .mrow{display:flex;align-items:center;gap:8px;min-height:52px;padding:4px 0;border-bottom:1px solid var(--bd)}.mrow span{flex:1}.mrow button{width:44px;padding:0}.mrow .chk{padding:0;margin:0}
 #ha_chips button{min-height:36px}
 h3,h4{display:flex;align-items:center;gap:8px;font:600 12px var(--px);text-transform:uppercase;letter-spacing:.08em;color:var(--acc)}
@@ -144,7 +144,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 </style>
 </head>
 <body>
-<div class="top"><header><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7 1h2v2H7zM6 3h4v10H6zM1 8h14v2H1zM3 6h10v2H3zM4 13h8v2H4z"/></svg><span class="ttl">ESP TRACKER</span><small><span id="live"></span><span class="sub">ESP32-S3 / AMOLED</span></small></header>
+<div class="top"><header><svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M7 1h2v2H7zM6 3h4v10H6zM1 8h14v2H1zM3 6h10v2H3zM4 13h8v2H4z"/></svg><span class="ttl">ESP TRACKER</span><small><span id="live" role="status"></span><span class="sub">ESP32-S3 / AMOLED</span></small></header>
 <nav id="tabs"></nav></div>
 <div id="undobar"><button class="s" id="undo" disabled>Undo changes</button><button class="s" id="defs">Restore defaults</button></div>
 <main>
@@ -169,12 +169,12 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 <div class="grp" data-gt="Feed & filters">
   <details><summary>Data</summary>
     <label>Radar radius: <b id="rv"></b> nm (<span id="rkm"></span> km)</label>
-    <input id="radius" type="range" min="5" max="250" step="5">
+    <input id="radius" type="range" min="1" max="250" step="1">
     <label>Refresh interval: <b id="fv"></b> s</label>
-    <input id="refresh" type="range" min="5" max="120" step="5">
+    <input id="refresh" type="range" min="5" max="300" step="1">
     <label>Source</label>
     <select id="fc_source"><option value="0">adsb.lol</option><option value="3">adsb.fi</option><option value="1">airplanes.live</option><option value="2">Custom URL (e.g. your own receiver)</option></select>
-    <input id="fc_custom_url" placeholder="https://host/path/{lat}/{lon}/{r}  or  http://192.168.1.20/data/aircraft.json" style="margin-top:8px">
+    <input id="fc_custom_url" maxlength="95" placeholder="https://host/path/{lat}/{lon}/{r}  or  http://192.168.1.20/data/aircraft.json" style="margin-top:8px;display:none">
     <label class="chk"><input type="checkbox" id="demo"> Demo data (artificial aircraft, no internet needed)</label>
   <details class="adv"><summary>Advanced</summary>
     <label class="chk"><input type="checkbox" id="fc_source_strict"> Only this source (otherwise another public feed takes over while it keeps failing)</label>
@@ -206,7 +206,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   </details>
 
   <details><summary>Alert</summary>
-    <label>Alert when an aircraft is closer than <b id="fc_alert_nm_v"></b> nm (0 = off)</label>
+    <label>Alert when an aircraft is closer than <b id="fc_alert_nm_v"></b></label>
     <input id="fc_alert_nm" type="range" min="0" max="50" step="1">
     <p class="mut">The aircraft gets a pulsing ring and the radar status line names it. Aircraft squawking 7500/7600/7700 always blink red.</p>
   </details>
@@ -214,7 +214,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <h3 style="margin:22px 0 4px">Live view</h3>
   <div id="flres" class="mut">Loading…</div>
   <table style="margin-top:8px"><thead><tr><th>Callsign</th><th>Type</th><th>Alt</th><th>Spd</th><th>nm</th></tr></thead><tbody id="fltb"></tbody></table>
-  <p class="mut">Data: adsb.lol or airplanes.live (community ADS-B networks). Large radii return a lot of data; keep it under about 100 nm.</p>
+  <p class="mut">Data: adsb.lol, adsb.fi or airplanes.live (community ADS-B networks), or your own receiver (custom source). Large radii return a lot of data; keep it under about 100 nm.</p>
 </div>
 <div class="grp" data-gt="Map & look">
   <details><summary>Map background</summary>
@@ -224,9 +224,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <select id="fc_map_kind"><option value="2">Vector (default, offline, no download)</option><option value="1">Satellite photo (downloaded once)</option></select>
     <p class="mut" id="vecnote">The vector map is built into the firmware: coastlines, country borders, big cities and airports. No internet needed. Map data: Natural Earth and OurAirports (public domain).</p>
     <div id="tilesopts">
-    <label>Map brightness: <b id="fc_map_bright_v"></b>%</label>
-    <input id="fc_map_bright" type="range" min="40" max="250" step="10">
-    <p class="mut">The photo carries no text, so the radar draws its own city and airport names on it. Switching to it downloads the map for your location once (about 90 tiles, 2 MB of the board flash).</p>
+    <p class="mut">Photo brightness is set per mode under Awake radar and Screensaver radar. The photo carries no text, so the radar draws its own city and airport names on it. Switching to it downloads the map for your location once (about 70-90 small tiles, 2 MB of the board flash).</p>
     <p class="mut">Tiles are downloaded one at a time, only for the visible area, and stored in the board's flash, so a view you have seen before appears instantly and offline. The photo is kept in color and dimmed by the brightness slider for the AMOLED. Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community.</p>
     </div>
   </details>
@@ -234,8 +232,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <details><summary>Weather radar overlay</summary>
     <label>Show rain radar on the map</label>
     <select id="fc_wx_mode"><option value="0">Off</option><option value="1">On (while the screen is awake)</option><option value="2">Awake and screensaver</option></select>
-    <label>Opacity: <b id="fc_wx_opacity_v"></b>%</label>
-    <input id="fc_wx_opacity" type="range" min="20" max="100" step="5">
+    <p class="mut">Opacity is set per mode under Awake radar and Screensaver radar. In the screensaver the overlay shows only with "Awake and screensaver".</p>
     <label class="chk"><input type="checkbox" id="fc_wx_anim"> Animate the last hour</label>
     <label>Overlay colour</label>
     <select id="fc_wx_color_mode"><option value="0">Radar colours</option><option value="1">Gray</option><option value="2">Custom</option></select>
@@ -260,7 +257,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <label>Smooth motion</label>
     <select id="fc_smooth"><option value="0">Off</option><option value="1">Normal</option><option value="2">High</option><option value="3">Max</option></select>
     <p class="mut">Off: aircraft jump at each update. Normal: they glide. High / Max: also smooth turns, fades and a faster redraw (more CPU).</p>
-    <p class="mut">Both have the same options. To draw no rings at all, untick "Range rings" (the cross, the outer edge and the distance labels go with it). Static parts burn in on AMOLED: keep them dim. Themes are a table in the firmware (components/vectormap/themes.c): one entry adds one.</p>
+    <p class="mut">The two looks below (Awake radar, Screensaver radar) have the same options. Static parts burn in on AMOLED: keep them dim.</p>
   </details>
 
   <details><summary>Awake radar</summary>
@@ -271,13 +268,23 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <div id="look_saver"></div>
   </details>
 
+  <details><summary>Clock on the radar</summary>
+    <div class="row"><div><label>Awake</label><select id="ui_awake_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div>
+    <div><label>Screensaver</label><select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
+    <label>Position (both modes)</label>
+    <select id="ui_radar_clock_pos"><option value="0">Top</option><option value="1">Center (above own position)</option><option value="2">Bottom</option><option value="3">Bouncing (DVD style)</option></select>
+    <label>Bounce speed: <b id="ui_bounce_speed_v"></b> %</label>
+    <input id="ui_bounce_speed" type="range" min="25" max="250" step="5">
+    <p class="mut">A size other than Off shows the time on the radar; Bouncing also needs a size other than Off. Bounce speed applies to every bouncing clock, including the one in the Clock app. The Clock screensaver uses the Screensaver size.</p>
+  </details>
+
 </div>
 <div class="grp" data-gt="Location">
   <details><summary>Location</summary>
   <label>Location source</label>
-  <select id="locsrc"><option value="0">Manual (the coordinates above)</option><option value="1">GPS (when the module has a fix)</option></select>
-  <div class="row"><div><label>Latitude</label><input id="lat" type="number" step="0.0001"></div>
-  <div><label>Longitude</label><input id="lon" type="number" step="0.0001"></div></div>
+  <select id="locsrc"><option value="0">Manual (the coordinates below)</option><option value="1">GPS (when the module has a fix)</option></select>
+  <div class="row"><div><label>Latitude</label><input id="lat" type="number" step="0.0001" min="-90" max="90"></div>
+  <div><label>Longitude</label><input id="lon" type="number" step="0.0001" min="-180" max="180"></div></div>
   <div class="row" style="margin-top:12px"><button class="s" id="geobtn" style="flex:1">📍 Use my phone's location</button>
   <button class="s" id="mapbtn" style="flex:1">Pick on map</button></div>
   <p class="mut" id="geonote">Phone location needs a secure (HTTPS) page. The first time, your browser will warn about the board's self-signed certificate: choose "Advanced" and continue.</p>
@@ -285,7 +292,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <p class="mut" id="mapnote"></p>
   <div id="mapdlbox" style="margin-top:10px"><button class="s" id="mapdl">Download the map for this location</button>
   <span class="mut" id="mapdlst" style="margin-left:8px"></span></div>
-  <p class="mut">The map is fetched once (about 70 small tiles) and kept in the board's flash, so it appears instantly and works offline. It also downloads automatically when you save a new location.</p>
+  <p class="mut">The map is fetched once (about 70-90 small tiles) and kept in the board's flash, so it appears instantly and works offline. It also downloads automatically when you save a new location.</p>
   </details>
   <details><summary>GPS test</summary>
   <div id="gpsres" class="mut">Loading…</div>
@@ -317,7 +324,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <input id="ui_fit_dx" type="range" min="-20" max="20" step="1">
   <label>Shift the whole picture down: <b id="ui_fit_dy_v"></b> px</label>
   <input id="ui_fit_dy" type="range" min="-20" max="20" step="1">
-  <p class="mut">Radar outer ring distance from the edge of the glass. Raise it if the ring or its labels are cut off. On the board: Settings, Display, Screen fit shows a red ring while you adjust. Applies when the radar is opened.</p>
+  <p class="mut">Radar outer ring distance from the edge of the glass. Raise it if the ring or its labels are cut off. On the board: Settings, Display, Screen fit shows a guide ring while you adjust. Applies when the radar is opened.</p>
   </details>
 
   <details><summary>Night mode</summary>
@@ -351,15 +358,15 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <select id="saver"><option value="0">Never</option><option value="60">1 minute</option><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600">10 minutes</option><option value="1800">30 minutes</option></select>
   <label>Shows</label>
   <select id="ui_saver_mode"><option value="0">Flight radar</option><option value="1">Clock</option><option value="2">Auto: radar by day, clock at night</option></select>
-  <label>Clock on the screensaver</label>
-  <select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select>
+  <p class="warn" id="saver_warn" style="display:none;font-size:13px">The Clock screensaver with the clock size Off shows a black screen. Choose a size under Radar, Clock on the radar.</p>
   <label>Backlight: <b id="ui_saver_dim_v"></b>% of normal brightness</label>
   <input id="ui_saver_dim" type="range" min="5" max="100" step="5">
-  <p class="mut">What the radar draws while the screensaver runs is set in the Radar tab, Map &amp; look, "Screensaver radar".</p>
+  <p class="mut">What the radar draws while the screensaver runs, and the clock size, are set in the Radar tab.</p>
+  <div class="row"><button class="s" id="sv_go">Open Screensaver radar</button><button class="s" id="sv_clk">Open Clock on the radar</button></div>
   </details>
 
   <details><summary>Background pictures</summary><div id="bgbox">
-  <p class="mut">A PNG or animated GIF behind the radar or the home menu, one for each place. The browser first shrinks the picture to fit the board (PNG up to 466 x 466, GIF up to 240 x 240 and 60 frames) and to the size budget; PNG, JPEG, WebP and GIF are accepted. A static bright picture burns an AMOLED: keep it dim (default 40%). The "home screensaver" slot is also the picture of the clock screensaver.</p>
+  <p class="mut">A PNG or animated GIF behind the radar or the home menu, one for each place. The browser first shrinks the picture to fit the board (PNG up to 466 x 466, GIF up to 240 x 240 and 60 frames) and to the size budget; PNG, JPEG, WebP and GIF are accepted. A static bright picture burns an AMOLED: keep it dim (default 40%). The "Home menu and clock, Screensaver" slot is also the picture of the clock screensaver.</p>
   <label class="chk"><input type="checkbox" id="bg_white"> Make the white background transparent (white connected to the edge only)</label>
   <details class="adv"><summary>Advanced</summary>
   <label>White threshold: <b id="bg_thr_v"></b></label><input id="bg_thr" type="range" min="170" max="254" value="235">
@@ -388,9 +395,8 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label class="chk"><input type="checkbox" id="ui_show_seconds"> Show seconds</label>
   <label class="chk"><input type="checkbox" id="ui_home_clock"> Show the time on the home screen</label>
   <details class="adv"><summary>Advanced</summary>
-  <div class="row"><div><label>Clock position</label><select id="ui_clock_pos"><option value="0">Top</option><option value="1">Center</option><option value="2">Bottom</option><option value="3">Bouncing (DVD style)</option></select></div>
-  <div><label>Radar clock position</label><select id="ui_radar_clock_pos"><option value="0">Top</option><option value="1">Center (above own position)</option><option value="2">Bottom</option><option value="3">Bouncing (DVD style)</option></select></div></div>
-  <p class="mut">Clock position: digital face in the Clock app and the clock screensaver. Radar clock: the time on the screensaver radar.</p>
+  <label>Clock position</label><select id="ui_clock_pos"><option value="0">Top</option><option value="1">Center</option><option value="2">Bottom</option><option value="3">Bouncing (DVD style)</option></select>
+  <p class="mut">Digital face in the Clock app and the clock screensaver. The time on the radar is set in the Radar tab, Clock on the radar (it also holds the bounce speed).</p>
   <label class="chk"><input type="checkbox" id="ui_clock_tap"> Open Clock by tapping the time (hides the Clock tile)</label>
   </details>
   </details>
@@ -398,6 +404,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <details><summary>Sound</summary>
   <label>Speaker volume: <b id="ui_volume_v"></b>%</label>
   <input id="ui_volume" type="range" min="0" max="100" step="5">
+  <button class="s" id="snd_test" style="margin-top:8px">Test sound</button>
   </details>
 
   <details><summary>Alarms and world clocks</summary>
@@ -461,15 +468,18 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label class="chk"><input type="checkbox" id="cal_enabled"> Calendar sync</label>
   <label>Google Calendar (secret iCal address) <span id="cal_ok0" class="ok" style="display:none">(saved)</span></label>
   <input id="cal_url0" type="password" autocapitalize="none" autocomplete="new-password" maxlength="383" placeholder="https://calendar.google.com/...">
+  <button class="s" id="cal_clr0" style="display:none">Remove this link</button>
   <p class="mut">Google Calendar: Settings, your calendar, Integrate calendar, Secret address in iCal format. Anyone with this link can read the calendar.</p>
   <label>Outlook (published ICS link) <span id="cal_ok1" class="ok" style="display:none">(saved)</span></label>
   <input id="cal_url1" type="password" autocapitalize="none" autocomplete="new-password" maxlength="383" placeholder="https://outlook.live.com/...">
+  <button class="s" id="cal_clr1" style="display:none">Remove this link</button>
   <p class="mut">Outlook: Settings, Calendar, Shared calendars, Publish a calendar, copy the ICS link. Leave a field empty to keep the saved link.</p>
   <div class="row"><div><label>Notify minutes before</label><input id="cal_lead" type="number" min="1" max="60"></div>
-  <div><label>Refresh every (minutes)</label><input id="cal_refresh" type="number" min="2" max="60"></div></div>
+  <div><label>Second reminder (minutes before, 0 = off)</label><input id="cal_lead2" type="number" min="0" max="59"></div></div>
+  <label>Refresh every (minutes)</label><input id="cal_refresh" type="number" min="2" max="60">
   <label class="chk"><input type="checkbox" id="cal_wake"> Wake screen on notification</label>
   <label class="chk"><input type="checkbox" id="cal_quiet_on"> Quiet hours (no notifications)</label>
-  <div class="row"><div><label>From (hour)</label><select id="cal_quiet_from"></select></div>
+  <div class="row" id="cal_quiet_row" style="display:none"><div><label>From (hour)</label><select id="cal_quiet_from"></select></div>
   <div><label>To (hour)</label><select id="cal_quiet_to"></select></div></div>
   <div class="row"><button class="s" id="cal_save">Save</button><button class="s" id="cal_sync">Sync now</button><button class="s" id="cal_conn">Test connection</button><button class="s" id="cal_test">Send test notification</button></div>
   <div id="cal_result" class="mut" style="margin-top:8px"></div>
@@ -486,6 +496,11 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <p class="mut">Optional. Protects the whole panel (user name: <b>admin</b>). Leave it empty while testing.</p>
   <label>New password (empty = remove)</label><input id="newpw" type="password" autocomplete="new-password" maxlength="32">
   <button class="s" id="pwsave" style="margin-top:10px">Save password</button>
+  </details>
+  <details><summary>Restart</summary>
+  <p class="mut">Restarts the board (about 15 seconds). Settings are kept.</p>
+  <button class="s" id="rst">Restart the board</button>
+  <p class="mut" id="rstmsg"></p>
   </details>
   <details><summary>Firmware update</summary>
   <p class="mut">Choose <code>esp-tracker.bin</code> from the project's <code>build</code> folder. The board writes it to the inactive slot, reboots into it, and rolls back by itself if the new firmware does not start properly.</p>
@@ -508,15 +523,31 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   </details>
 </section>
 </main>
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 const $=id=>document.getElementById(id);
 const TABS=[['dash','Dashboard'],['radar','Radar'],['disp','Screen'],['clk','Clock & sound'],['menu','Menu'],['net','Network'],['sys','System']];
 const OLDTAB={status:'dash',fl:'radar',loc:'radar',gps:'radar',wifi:'net',ha:'net',upd:'sys'};
 let cur={},curTab='dash';
-function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2200)}
-async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error(r.status);return r.json()}
+let toastT;
+function toast(m,bad){const t=$('toast');clearTimeout(toastT);t.textContent=m;t.classList.toggle('bad',!!bad);t.classList.add('show');toastT=setTimeout(()=>t.classList.remove('show'),bad?4000:2200)}
+// the board answers errors with a plain-text reason (or {"err":..}): keep it in the message so the toast can show it; e.status holds the HTTP code
+async function api(p,o){const r=await fetch(p,o);
+  if(!r.ok){let t='';try{t=(await r.text()).trim()}catch(x){}
+    if(t[0]==='{'){try{const j=JSON.parse(t);t=String(j.err||j.error||j.message||'')}catch(x){t=''}}
+    if(/^</.test(t)||t.length>160)t='';
+    const e=new Error(t||('HTTP '+r.status));e.status=r.status;throw e}
+  return r.json()}
+const errText=(e,def)=>e&&e.message&&!/^HTTP \d+$/.test(e.message)&&e.message!=='Failed to fetch'?e.message:def;
+let lastUnreach=0;
+function unreach(){if(Date.now()-lastUnreach<10000)return;lastUnreach=Date.now();toast('Cannot reach the board',true)}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function fillHours(ids){for(let h=0;h<24;h++)ids.forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)})}
+const tbl=rows=>rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+// open a collapsed section from elsewhere: tab id, section title (data-k)
+function goTo(tab,key){show(tab);const d=document.querySelector('#t-'+tab+' details[data-k="'+key+'"]');
+  if(d){const g=d.closest('.grp');if(g)grpShow($('t-'+tab),[...$('t-'+tab).querySelectorAll(':scope>.grp')].indexOf(g));d.open=true;d.scrollIntoView({block:'start'})}}
 const J={method:'POST',headers:{'Content-Type':'application/json','X-Tracker':'1'}};
 // Slow board jobs (scan, calendar test, device search): POST starts one, GET is polled until it stops running
 async function runJob(p,maxMs){const t0=Date.now();await api(p,{...J,body:'{}'});
@@ -544,10 +575,12 @@ function show(id){if(OLDTAB[id])id=OLDTAB[id];if(!TABS.some(t=>t[0]===id))id='da
   TABS.forEach(([k])=>{$('t-'+k).classList.toggle('on',k===id)});
   [...$('tabs').children].forEach((b,i)=>{const on=TABS[i][0]===id;b.classList.toggle('on',on);if(on&&b.scrollIntoView)b.scrollIntoView({inline:'center',block:'nearest'})});
   try{localStorage.tab=id}catch(e){}
-  curTab=id;undoUi();
+  curTab=id;undoUi();loadTab(id)}
+// (re)fill the forms of a tab from the board; also used after a failed save to show what the board really holds
+function loadTab(id){
   if(id==='dash')loadDash();
-  if(id==='radar'){loadFl();loadFcfg();loadUi();mapStatus();loadGps()}  // the radar look includes screensaver fields of the UI config
-  if(id==='disp'){loadRot();loadUi();loadFcfg();if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
+  if(id==='radar'){loadFl();loadFcfg();loadUi();mapStatus();loadGps();api('/api/settings').then(fill).catch(()=>{})}  // the radar look includes screensaver fields of the UI config
+  if(id==='disp'){loadRot();loadUi();loadFcfg();api('/api/settings').then(fill).catch(()=>{});if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
   if(id==='clk'){loadUi();loadAlarms();loadStatus()}
   if(id==='menu')loadMenu();
   if(id==='net'){loadStatus();loadSaved();loadHa();loadCal()}
@@ -557,7 +590,7 @@ TABS.forEach(([k,n])=>{const b=document.createElement('button');b.textContent=n;
 function fill(s){cur=s;
   $('ssid').value=s.wifi_ssid;$('lat').value=s.lat;$('lon').value=s.lon;
   $('radius').value=s.radius_nm;$('refresh').value=s.refresh_s;$('bright').value=s.brightness;
-  $('locsrc').value=s.loc_source;$('demo').checked=!!s.flights_demo;$('saver').value=String(s.saver_s);$('rot').value=String(s.rotation);rotUi();upd()}
+  $('locsrc').value=s.loc_source;$('demo').checked=!!s.flights_demo;$('saver').value=String(s.saver_s);$('rot').value=String(s.rotation);rotUi();upd();saverDeps()}
 // The look of the radar, one template for both sides (awake: fc_<name>, screensaver: fc_saver_<name>); built before any handler binds to the ids
 function lookHtml(saver){
   const p=saver?'saver_':'',f=k=>'fc_'+p+k,det=saver?'ui_saver_detail':'fc_radar_detail';
@@ -571,30 +604,57 @@ function lookHtml(saver){
   <select id="${f('sweep_style')}"><option value="0">Smooth trail</option><option value="1">Beam only (lightest on the processor)</option><option value="2">Dual beam (two opposite beams)</option><option value="3">Long tail (slowly fading)</option></select>
   <label>One turn takes <b id="${f('sweep_s')}_v"></b> s</label><input id="${f('sweep_s')}" type="range" min="25" max="60" step="1">
   <label>Color theme (map, rings, labels and sweep)</label><select id="${f('theme')}"></select>
-  <label>${saver?'Rings, map and clock':'Rings and compass'} brightness: <b id="${det}_v"></b>%</label><input id="${det}" type="range" min="20" max="200" step="10">
+  <label>Rings, compass and labels brightness: <b id="${det}_v"></b>%</label><input id="${det}" type="range" min="20" max="200" step="10">
   <label>Map line brightness: <b id="${f('line_bright')}_v"></b>%</label><input id="${f('line_bright')}" type="range" min="20" max="200" step="10">
   <label>Map line width</label><select id="${f('line_width')}"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
+  <div id="${f('tiles_row')}"><label>Photo map brightness: <b id="${f('map_bright')}_v"></b>%</label><input id="${f('map_bright')}" type="range" min="40" max="250" step="10"></div>
+  <label>Weather overlay opacity: <b id="${f('wx_opacity')}_v"></b>%</label><input id="${f('wx_opacity')}" type="range" min="20" max="100" step="5">
+  <p class="mut" id="${f('look_note')}"></p>
   <label>Layers of the vector map</label><div id="${saver?'fc_saver_layers':'fc_layers'}"></div></details>`
-  +(saver?`<label class="chk"><input type="checkbox" id="fc_map_saver"> Map lines (the layers above apply when on)</label>
+  +(saver?`<div id="saver_vec_box"><label class="chk"><input type="checkbox" id="fc_map_saver"> Map lines (the layers in Advanced apply when on)</label>
   <label class="chk"><input type="checkbox" id="fc_saver_airports"> Airports</label>
-  <label class="chk"><input type="checkbox" id="fc_saver_cities"> Cities</label>`:'')}
+  <label class="chk"><input type="checkbox" id="fc_saver_cities"> Cities</label></div>
+  <p class="mut" id="saver_vec_note" style="display:none">These switches need the map background (Map background, not Off) with the vector map type.</p>`:'')}
 $('look_awake').innerHTML=lookHtml(false);$('look_saver').innerHTML=lookHtml(true);
+// hint for both looks, shown once at the top of the first
+$('look_awake').insertAdjacentHTML('afterbegin','<p class="mut">To draw no rings at all, untick "Range rings" (the cross, the outer edge and the distance labels go with it).</p>');
+// settings that do nothing in the current combination are greyed out and say why (the map and weather choices are shared by both looks)
+const itemOn=(box,name)=>{const i=RADAR_ITEMS.indexOf(name),x=i<0?null:document.querySelector('#'+box+' input[data-bit="'+i+'"]');return x?x.checked:true};
+function dim(id,off){const e=$(id);if(!e)return;e.disabled=off;[e,e.previousElementSibling].forEach(x=>{if(x)x.style.opacity=off?.4:''})}
+function lookDeps(){
+  const mm=$('fc_map_mode').value,vec=$('fc_map_kind').value==='2',wx=$('fc_wx_mode').value;
+  [['','fc_radar_items',wx!=='0'],['saver_','ui_saver_items',wx==='2']].forEach(([p,box,wxOn])=>{
+    $('fc_'+p+'tiles_row').style.display=vec?'none':'block';
+    dim('fc_'+p+'wx_opacity',!wxOn);
+    $('fc_'+p+'look_note').textContent=p?(wx==='2'?'':'The weather overlay does not show in the screensaver: set Weather radar overlay to "Awake and screensaver".'):(wx==='0'?'The weather overlay is off (Weather radar overlay).':'');
+    dim('fc_'+p+'rings',!itemOn(box,'Range rings'));dim('fc_'+p+'trails',!itemOn(box,'Trails'));
+    dim('fc_'+p+'sweep_style',!itemOn(box,'Sweep'));dim('fc_'+p+'sweep_s',!itemOn(box,'Sweep'))});
+  const off=mm==='0'||!vec;$('saver_vec_box').style.opacity=off?.4:'';
+  ['fc_map_saver','fc_saver_airports','fc_saver_cities'].forEach(id=>$(id).disabled=off);$('saver_vec_note').style.display=off?'block':'none'}
 let RADAR_ITEMS=['Aircraft','Aircraft labels','Trails','Sweep','Range rings','Compass and distances','Own position'];  // replaced by the board's list
 // RADAR_I_* checkboxes (same list for the awake radar and the screensaver): render once, then tick from the mask
 function itemsFill(box,mask){if(typeof mask!=='number')return;
   if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
   box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
 function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
-const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','pclean_h','clock_pos','radar_clock_pos'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap']};
-for(let h=0;h<24;h++)['ui_night_start_h','ui_night_end_h','ui_pclean_h'].forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)});
+const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap']};
+fillHours(['ui_night_start_h','ui_night_end_h','ui_pclean_h']);
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
 UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);
+$('ui_saver_items').addEventListener('change',lookDeps);$('fc_radar_items').addEventListener('change',lookDeps);
+// screensaver block: dependent settings are greyed while it never starts; the Clock screensaver without a clock size is a black screen
+function saverDeps(){const never=$('saver').value==='0';dim('ui_saver_mode',never);dim('ui_saver_dim',never);
+  $('saver_warn').style.display=!never&&$('ui_saver_mode').value==='1'&&$('ui_saver_clock_size').value==='0'?'block':'none'}
+['saver','ui_saver_mode','ui_saver_clock_size'].forEach(id=>$(id).addEventListener('change',saverDeps));
+$('sv_go').onclick=()=>goTo('radar','Screensaver radar');$('sv_clk').onclick=()=>goTo('radar','Clock on the radar');
+let uiLoaded=false;  // the UI form was filled from the board: saving an unloaded form would send blank values
 async function loadUi(){try{const u=await api('/api/ui');
   if(!$('ui_tz').options.length)u.tz_names.forEach((n,i)=>{const o=document.createElement('option');o.value=i;o.textContent=n;$('ui_tz').appendChild(o)});
-  UIF.sel.concat(UIF.rng).forEach(k=>{$('ui_'+k).value=u[k]});UIF.chk.forEach(k=>{$('ui_'+k).checked=!!u[k]});
-  itemsFill($('ui_saver_items'),u.saver_items);uiUpd();
-  const s=await api('/api/status');$('clocknow').textContent=s.time?'Board time now: '+s.time:'The board has no time yet (it is set over the internet after Wi-Fi connects).'}catch(e){}}
-async function saveUi(){const b={};UIF.sel.concat(UIF.rng).forEach(k=>b[k]=+$('ui_'+k).value);UIF.chk.forEach(k=>b[k]=$('ui_'+k).checked?1:0);
+  UIF.sel.concat(UIF.rng).forEach(k=>{if(u[k]!=null)$('ui_'+k).value=u[k]});UIF.chk.forEach(k=>{$('ui_'+k).checked=!!u[k]});
+  itemsFill($('ui_saver_items'),u.saver_items);uiUpd();saverDeps();lookDeps();uiLoaded=true;
+  const s=await api('/api/status');$('clocknow').textContent=s.time?'Board time now: '+s.time:'The board has no time yet (it is set over the internet after Wi-Fi connects).'}catch(e){unreach()}}
+async function saveUi(){if(!uiLoaded)throw new Error('The settings are not loaded yet: reload the page');
+  const b={};UIF.sel.concat(UIF.rng).forEach(k=>{const v=$('ui_'+k).value;if(v!=='')b[k]=+v});UIF.chk.forEach(k=>b[k]=$('ui_'+k).checked?1:0);
   const sm=itemsMask($('ui_saver_items'));if(sm!==null)b.saver_items=sm;  // not rendered: leave the device mask alone
   if(window.bgUi)Object.assign(b,bgUi());  // background picture switches and dim (second script)
   await api('/api/ui',{...J,body:JSON.stringify(b)})}
@@ -609,7 +669,7 @@ const DC={};
 function chip(k,t,c){DC[k]=[t,c];$('dchips').innerHTML=Object.keys(DC).sort().map(k=>`<span class="chip ${DC[k][1]}">${esc(DC[k][0])}</span>`).join('')}
 async function loadStatus(){
   try{const s=await api('/api/status');const w=s.wifi;
-    const tr=rows=>rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join(''),um=Math.floor(s.uptime_s/60);
+    const tr=tbl,um=Math.floor(s.uptime_s/60);
     $('stn').innerHTML=tr([['Wi-Fi',w.connected?`<span class=ok>connected</span> (${esc(w.ssid)}, ${w.rssi} dBm)`:'<span class=bad>not connected</span>'],
       ['IP address',esc(w.ip)||'—'],['Setup access point',w.ap?'on':'off']]);
     $('st').innerHTML=tr([['Battery',batt(s.power)],['Firmware',esc(s.fw)],['Uptime',um+' min'],
@@ -623,35 +683,55 @@ async function loadStatus(){
 
 async function loadFw(){
   try{const s=await api('/api/status');
-    $('fwt').innerHTML=[['Firmware version',esc(s.fw)],['Running slot',esc(s.partition)],['Panel password',s.panel_password?'<span class=ok>set</span>':'<span class=mut>not set (optional)</span>']]
-      .map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+    $('fwt').innerHTML=tbl([['Firmware version',esc(s.fw)],['Running slot',esc(s.partition)],['Panel password',s.panel_password?'<span class=ok>set</span>':'<span class=mut>not set (optional)</span>']]);
   }catch(e){$('fwt').innerHTML='<tr><td>Cannot reach the board</td></tr>'}}
 $('pwsave').onclick=async()=>{
+  if(!$('newpw').value&&!confirm('Remove the panel password? Anyone on your network will be able to change the settings.'))return;
   try{const r=await api('/api/password',{...J,body:JSON.stringify({pw:$('newpw').value})});
     toast(r.set?'Password saved. Use the user name admin when asked.':'Password removed');$('newpw').value='';loadFw()}
-  catch(e){toast('Could not save the password')}};
+  catch(e){toast(errText(e,'Could not save the password'),true)}};
 $('fwgo').onclick=()=>{
   const f=$('fwfile').files[0];if(!f)return toast('Choose a .bin file first');
-  const x=new XMLHttpRequest();x.open('POST','/api/ota');x.setRequestHeader('X-Tracker','1');
-  $('fwprog').style.display='block';$('fwmsg').textContent='Uploading…';
+  const x=new XMLHttpRequest(),go=$('fwgo');x.open('POST','/api/ota');x.setRequestHeader('X-Tracker','1');
+  go.disabled=true;$('fwprog').style.display='block';$('fwmsg').textContent='Uploading…';
   x.upload.onprogress=e=>{if(e.lengthComputable){$('fwprog').value=100*e.loaded/e.total}};
   x.onload=()=>{
     if(x.status===200){$('fwmsg').textContent='Installed. The board is restarting…';waitReboot()}
-    else $('fwmsg').textContent='Update failed: '+x.status+' '+x.responseText.replace(/<[^>]*>/g,'').slice(0,120)};
-  x.onerror=()=>{$('fwmsg').textContent='Upload failed (connection lost)'};
+    else{$('fwmsg').textContent='Update failed: '+x.status+' '+x.responseText.replace(/<[^>]*>/g,'').slice(0,120);go.disabled=false}};
+  x.onerror=()=>{$('fwmsg').textContent='Upload failed (connection lost)';go.disabled=false};
   x.send(f)};
+// poll /api/status until the board answers again after a restart; returns the status or null
+async function pollBoard(firstWaitMs,tries){
+  await sleep(firstWaitMs);
+  for(let i=0;i<tries;i++){try{return await api('/api/status')}catch(e){await sleep(1500)}}
+  return null}
 async function waitReboot(){
-  await new Promise(r=>setTimeout(r,6000));
-  for(let i=0;i<40;i++){try{const s=await api('/api/status');$('fwmsg').textContent='Done. Now running version '+s.fw+'.';loadFw();return}catch(e){await new Promise(r=>setTimeout(r,1500))}}
-  $('fwmsg').textContent='The board did not come back yet. Check the screen.'}
+  const s=await pollBoard(6000,40);
+  if(s){$('fwmsg').textContent='Done. Now running version '+s.fw+'.';loadFw()}
+  else $('fwmsg').textContent='The board did not come back yet. Check the screen.';
+  $('fwgo').disabled=false}
+$('rst').onclick=async()=>{
+  if(!confirm('Restart the board now?'))return;
+  const m=$('rstmsg'),b=$('rst');b.disabled=true;m.className='mut';m.textContent='Restarting…';
+  try{await api('/api/restart',{...J,body:'{}'})}catch(e){m.className='bad';m.textContent=errText(e,'Could not restart the board');b.disabled=false;return}
+  const s=await pollBoard(3000,40);b.disabled=false;
+  if(s){m.className='ok';m.textContent='The board is back (version '+s.fw+').';loadTab(curTab)}
+  else{m.className='bad';m.textContent='The board did not come back yet. Check the screen.'}};
+$('snd_test').onclick=async()=>{
+  try{const r=await api('/api/sound/test',{...J,body:'{}'});toast(r.available===false?'This board has no working speaker':'Playing the test sound',r.available===false)}
+  catch(e){toast(errText(e,'Could not play the sound'),true)}};
 
 
 // ---- flights configuration (radar look, filters, units...) ----
 const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','color_mode','icon_size','source','trails','rings','map_mode','map_kind','sweep_style','wx_mode','wx_color_mode','theme','line_width','smooth',
   'saver_labels','saver_icon_size','saver_trails','saver_rings','saver_sweep_style','saver_theme','saver_line_width'],
- rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright','auto_zoom_count'],chk:['auto_zoom','source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
+ rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright','saver_map_bright','saver_wx_opacity','auto_zoom_count'],chk:['auto_zoom','source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
  txt:['callsigns','custom_url','alt_min_ft','alt_max_ft']};
-function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=t?'none':'block';$('mapdlbox').style.display=t?'block':'none'}
+function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=t?'none':'block';$('mapdlbox').style.display=t?'block':'none';lookDeps()}
+// the custom feed URL only matters for the Custom source
+function srcUi(){$('fc_custom_url').style.display=$('fc_source').value==='2'?'block':'none'}
+$('fc_source').addEventListener('change',srcUi);
+['fc_map_mode','fc_wx_mode'].forEach(id=>$(id).addEventListener('change',lookDeps));
 // zoom presets: 2..5 radii in nm, kept ascending and unique; the board validates again
 const ZOOM_MIN_N=2,ZOOM_MAX_N=5,ZOOM_NM_MAX=2500;
 let zoomList=[];
@@ -669,7 +749,7 @@ $('zoom_add').onclick=()=>{const v=Math.round(+$('zoom_add_v').value);
 $('fc_auto_zoom').addEventListener('change',zoomUi);
 function wxColorUi(){$('wx_color_box').style.display=$('fc_wx_color_mode').value==='2'?'block':'none'}
 $('fc_wx_color_mode').addEventListener('change',wxColorUi);
-function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=$('fc_'+k).value})}
+function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=k==='alert_nm'?($('fc_'+k).value==='0'?'off':$('fc_'+k).value+' nm'):$('fc_'+k).value})}
 FCF.rng.forEach(k=>$('fc_'+k).oninput=fcUpd);
 $('fc_map_kind').onchange=mapKindUi;
 async function loadFcfg(){
@@ -680,14 +760,16 @@ async function loadFcfg(){
     [['fc_layers','map_layers'],['fc_saver_layers','saver_map_layers']].forEach(([id,k])=>{
       if(c.layers)$(id).innerHTML=c.layers.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
       document.querySelectorAll('#'+id+' input').forEach(x=>x.checked=!!((c[k]>>x.dataset.bit)&1))});
-    FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{$('fc_'+k).value=c[k]});
+    FCF.sel.concat(FCF.rng,FCF.txt).forEach(k=>{if(c[k]!=null)$('fc_'+k).value=c[k]});
     FCF.chk.forEach(k=>{$('fc_'+k).checked=!!c[k]});
     if(Array.isArray(c.zoom))zoomList=c.zoom.filter(n=>n>=1&&n<=ZOOM_NM_MAX).slice(0,ZOOM_MAX_N);
     if(/^#[0-9a-f]{6}$/i.test(c.wx_color))$('fc_wx_color').value=c.wx_color;
-    wxColorUi();zoomUi();fcUpd();mapKindUi();fcLoaded=true}catch(e){}}
+    wxColorUi();zoomUi();fcUpd();srcUi();mapKindUi();fcLoaded=true}catch(e){unreach()}}
 let fcLoaded=false;  // the flight form was filled from the board: saving an unloaded form would send blank / unchecked values
 async function saveFc(){
-  if(!fcLoaded)return;
+  if(!fcLoaded)throw new Error('The radar settings are not loaded yet: reload the page');
+  const amin=+$('fc_alt_min_ft').value||0,amax=+$('fc_alt_max_ft').value||0;
+  if(amin&&amax&&amin>amax)throw new Error('Min altitude must be below max altitude');
   const b={};
   FCF.sel.concat(FCF.rng).forEach(k=>{const v=$('fc_'+k).value;if(v!=='')b[k]=+v});  // a select with no matching option keeps the device value
   FCF.chk.forEach(k=>b[k]=$('fc_'+k).checked?1:0);
@@ -721,20 +803,26 @@ $('ha_save').onclick=async()=>{try{await haSave();toast('Saved')}catch(e){toast(
 $('ha_test').onclick=async()=>{$('ha_msg').textContent='Testing…';try{await haSave();const r=await api('/api/ha/test',{...J,body:'{}'});
   $('ha_msg').innerHTML='<b class="'+(r.ok?'ok':'bad')+'">'+esc(r.message||(r.ok?'OK':'Failed'))+'</b>';loadHa()}catch(e){$('ha_msg').textContent='Test failed'}};
 // ---- calendar notifications (the iCal addresses are write-only: the board returns url_set and a scheme+host hint) ----
-for(let h=0;h<24;h++)['cal_quiet_from','cal_quiet_to'].forEach(i=>{const o=document.createElement('option');o.value=h;o.textContent=String(h).padStart(2,'0')+':00';$(i).appendChild(o)});
+fillHours(['cal_quiet_from','cal_quiet_to']);
+// the From/To row exists only while quiet hours are on
+function calQuietUi(){$('cal_quiet_row').style.display=$('cal_quiet_on').checked?'':'none'}
+$('cal_quiet_on').addEventListener('change',calQuietUi);
+const evLine=e=>'<div>'+esc(new Date(e.start*1000).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))+' · '+esc(e.title)+' <span class="mut">('+(e.src===1?'Outlook':'Google')+')</span></div>';
 function calShow(c){
   const s=c.status||{};
   const when=s.last_sync>0?new Date(s.last_sync*1000).toLocaleString():'never';
   $('cal_status').innerHTML='Last sync: <b>'+esc(when)+'</b> · events: <b>'+esc(s.events||0)+'</b> · sources OK: '+esc(s.sources_ok||0)+(s.sources_err?' · <span class="bad">failed: '+esc(s.sources_err)+'</span>':'')+(s.last_error?'<br><span class="bad">'+esc(s.last_error)+'</span>':'');
-  (c.urls||[]).forEach((u,i)=>{$('cal_ok'+i).style.display=u.url_set?'inline':'none';$('cal_url'+i).placeholder=u.url_set?u.url_hint:$('cal_url'+i).dataset.ph})}
+  (c.urls||[]).forEach((u,i)=>{$('cal_ok'+i).style.display=u.url_set?'inline':'none';$('cal_clr'+i).style.display=u.url_set?'':'none';$('cal_url'+i).placeholder=u.url_set?u.url_hint:$('cal_url'+i).dataset.ph})}
+[0,1].forEach(i=>{$('cal_clr'+i).onclick=async()=>{if(!confirm('Remove the saved '+(i?'Outlook':'Google Calendar')+' link from the board?'))return;
+  try{calShow(await api('/api/cal',{...J,body:JSON.stringify({['clear_url_'+(i+1)]:true})}));toast('Link removed')}catch(e){toast(errText(e,'Could not remove the link'),true)}}});
 async function loadCal(){try{const c=await api('/api/cal');
   [0,1].forEach(i=>{if(!$('cal_url'+i).dataset.ph)$('cal_url'+i).dataset.ph=$('cal_url'+i).placeholder});
   $('cal_enabled').checked=!!c.enabled;$('cal_wake').checked=!!c.wake_screen;$('cal_quiet_on').checked=!!c.quiet_on;
-  $('cal_lead').value=c.lead_min;$('cal_refresh').value=c.refresh_min;$('cal_quiet_from').value=c.quiet_from;$('cal_quiet_to').value=c.quiet_to
+  $('cal_lead').value=c.lead_min;$('cal_lead2').value=c.lead2_min||0;$('cal_refresh').value=c.refresh_min;$('cal_quiet_from').value=c.quiet_from;$('cal_quiet_to').value=c.quiet_to;calQuietUi();
   calShow(c);calEvents()}catch(e){$('cal_status').textContent='Cannot reach the board'}}
 async function calEvents(){
   try{const r=await api('/api/cal/events'),ev=r.events||[];
-    $('cal_events').innerHTML=ev.length?ev.map(e=>'<div>'+esc(new Date(e.start*1000).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))+' · '+esc(e.title)+' <span class="mut">('+(e.src===1?'Outlook':'Google')+')</span></div>').join(''):'No events in the next 48 hours'}
+    $('cal_events').innerHTML=ev.length?ev.map(evLine).join(''):'No events in the next 48 hours'}
   catch(e){$('cal_events').textContent='Cannot read the event list'}}
 $('cal_conn').onclick=async()=>{const b=$('cal_conn'),m=$('cal_result');
   try{if(!await calSave())return;b.disabled=true;b.textContent='Testing…';m.className='mut';m.textContent='Downloading the calendar…';
@@ -745,17 +833,20 @@ $('cal_conn').onclick=async()=>{const b=$('cal_conn'),m=$('cal_result');
   catch(e){m.className='bad';m.textContent='Test failed: board not reachable'}
   finally{b.disabled=false;b.textContent='Test connection'}};
 async function calSave(){
-  const lead=+$('cal_lead').value,ref=+$('cal_refresh').value;
-  if(!(lead>=1&&lead<=60)||!(ref>=2&&ref<=60)){toast('Minutes before: 1-60, refresh: 2-60');return false}
-  const b={enabled:$('cal_enabled').checked,wake_screen:$('cal_wake').checked,lead_min:lead,refresh_min:ref,quiet_on:$('cal_quiet_on').checked,quiet_from:+$('cal_quiet_from').value,quiet_to:+$('cal_quiet_to').value};
+  const lead=+$('cal_lead').value,ref=+$('cal_refresh').value,lead2=Math.round(+$('cal_lead2').value||0);
+  if(!(lead>=1&&lead<=60)||!(ref>=2&&ref<=60)){toast('Minutes before: 1-60, refresh: 2-60',true);return false}
+  if(lead2<0||lead2>59||(lead2>0&&lead2>=lead)){toast('The second reminder must be 0 (off) or smaller than the first ('+lead+' min)',true);return false}
+  const qon=$('cal_quiet_on').checked;
+  const b={enabled:$('cal_enabled').checked,wake_screen:$('cal_wake').checked,lead_min:lead,lead2_min:lead2,refresh_min:ref,quiet_on:qon};
+  if(qon){b.quiet_from=+$('cal_quiet_from').value;b.quiet_to=+$('cal_quiet_to').value}  // hidden while off: the board keeps the stored hours
   [0,1].forEach(i=>{const v=$('cal_url'+i).value.trim();if(v)b['url_'+(i+1)]=v});
   const c=await api('/api/cal',{...J,body:JSON.stringify(b)});[0,1].forEach(i=>$('cal_url'+i).value='');calShow(c);return true}
-$('cal_save').onclick=async()=>{try{if(await calSave())toast('Saved')}catch(e){toast('Save failed')}};
-$('pclean_now').onclick=async()=>{try{await api('/api/pixelclean',{...J,body:'{}'});toast('Cleaning started')}catch(e){toast('Could not start cleaning')}};
-$('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/cal/sync',{...J,body:'{}'});toast('Sync started');setTimeout(loadCal,4000)}catch(e){toast('Sync failed')}};
-$('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stringify({title:'Test notification',text:'Calendar notifications work.'})});toast('Sent to the board')}catch(e){toast('Failed')}};
+$('cal_save').onclick=async()=>{try{if(await calSave())toast('Saved')}catch(e){toast(errText(e,'Save failed'),true)}};
+$('pclean_now').onclick=async()=>{try{await api('/api/pixelclean',{...J,body:'{}'});toast('Cleaning started')}catch(e){toast(errText(e,'Could not start cleaning'),true)}};
+$('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/cal/sync',{...J,body:'{}'});toast('Sync started');setTimeout(loadCal,4000)}catch(e){toast(errText(e,'Sync failed'),true)}};
+$('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stringify({title:'Test notification',text:'Calendar notifications work.'})});toast('Sent to the board')}catch(e){toast(errText(e,'Failed'),true)}};
 $('cal_wipe').onclick=async()=>{if(!confirm('Disable calendar sync and delete the saved links and all calendar data from the board?'))return;
-  try{await api('/api/cal/wipe',{...J,body:'{}'});toast('Calendar data deleted');loadCal()}catch(e){toast('Delete failed')}};
+  try{await api('/api/cal/wipe',{...J,body:'{}'});toast('Calendar data deleted');loadCal()}catch(e){toast(errText(e,'Delete failed'),true)}};
 const haDomOf=id=>String(id).split('.')[0];
 function haChips(){const cnt={};haList.forEach(l=>{const d=haDomOf(l.id);cnt[d]=(cnt[d]||0)+1});
   const doms=['all'].concat(HA_DOMS.filter(d=>cnt[d]),Object.keys(cnt).filter(d=>!HA_DOMS.includes(d)));
@@ -767,7 +858,7 @@ function haRender(){const q=haQ.trim().toLowerCase();
     if(haDom!=='all'&&haDomOf(l.id)!==haDom)return false;
     return !q||(l.id+' '+(l.name||'')).toLowerCase().includes(q)});
   $('ha_lights').innerHTML=rows.map(({l,i})=>{const sel=haSel.get(l.id);
-    return `<label class="chk"><input type="checkbox" data-i="${i}" ${sel?'checked':''}><span style="flex:1"><span class="mut" style="font-size:11px;text-transform:uppercase">${esc(haDomOf(l.id))}</span><br>${esc(l.name||l.id)}<br><span class="mut">${esc(l.id)}</span></span><input data-n="${i}" maxlength="23" value="${esc((sel&&sel.name)||l.name||l.id)}" style="width:42%"></label>`}).join('')||'No devices match';
+    return `<label class="chk"><input type="checkbox" data-i="${i}" ${sel?'checked':''}><span style="flex:1"><span class="mut" style="font-size:11px;text-transform:uppercase">${esc(haDomOf(l.id))}</span><br>${esc(l.name||l.id)}<br><span class="mut">${esc(l.id)}</span></span><input data-n="${i}" maxlength="23" aria-label="Name on the board for ${esc(l.name||l.id)}" value="${esc((sel&&sel.name)||l.name||l.id)}" style="width:42%"></label>`}).join('')||'No devices match';
   $('ha_lights').querySelectorAll('input[type=checkbox]').forEach(c=>c.onchange=()=>{const l=haList[+c.dataset.i];
     if(c.checked){if(haSel.size>=8){c.checked=false;toast('Up to 8 devices');return}
       haSel.set(l.id,{name:$('ha_lights').querySelector('input[data-n="'+c.dataset.i+'"]').value.trim()})}
@@ -788,7 +879,7 @@ $('ha_savefav').onclick=async()=>{const fav=[];
   haFav=fav;try{await haSave();toast('Saved '+fav.length+' device(s)')}catch(e){toast('Save failed')}};
 
 let tick=0;
-setInterval(()=>{tick++;const on=k=>$('t-'+k).classList.contains('on');
+setInterval(()=>{if(document.hidden)return;tick++;const on=k=>$('t-'+k).classList.contains('on');
   if(on('dash')){loadStatus();loadPc();loadRadarStats();if(tick%15===0){loadHist();loadDashCal()}}  // history has 30 s samples
   if(on('net')){loadHa();if(tick%3===0)loadStatus()}
   if(on('radar')){mapStatus();loadGps();loadFl()}
@@ -812,29 +903,36 @@ async function loadGps(){
       ['Sentences ok / bad',`${g.frames_ok} / ${g.frames_bad}`],
       ['Link',esc(g.link)||'—'],
       ['Location in use',`${g.location.lat.toFixed(4)}, ${g.location.lon.toFixed(4)} (${esc(g.location.source)})`]];
-    $('gpst').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+    $('gpst').innerHTML=tbl(rows);
     $('gpssim').checked=g.sim;
     $('nmea').textContent=g.nmea.length?g.nmea.join('\n'):'(none)';
   }catch(e){$('gpsres').textContent='Cannot reach the board'}}
-$('gpssim').onchange=async()=>{try{await api('/api/gps/sim',{...J,body:JSON.stringify({on:$('gpssim').checked})});setTimeout(loadGps,1200)}catch(e){toast('Error')}};
+$('gpssim').onchange=async()=>{try{await api('/api/gps/sim',{...J,body:JSON.stringify({on:$('gpssim').checked})});setTimeout(loadGps,1200)}catch(e){toast(errText(e,'Error'),true)}};
 
+// coordinates must be filled in and in range before anything is sent (an empty field would otherwise become 0,0)
+function checkLoc(){const a=$('lat').value.trim(),o=$('lon').value.trim();
+  if(a===''||o===''||!isFinite(+a)||!isFinite(+o)||Math.abs(+a)>90||Math.abs(+o)>180)throw new Error('Latitude must be -90..90 and longitude -180..180')}
 async function save(part,quiet,only){  // quiet: live apply (no toast, errors go to the caller, no form reload); only: /api/settings alone
   const body={};
+  if(part==='loc'||part==='radar')checkLoc();
   if(part==='loc'){body.lat=+$('lat').value;body.lon=+$('lon').value}
   if(part==='fl'){body.radius_nm=+$('radius').value;body.refresh_s=+$('refresh').value;body.flights_demo=$('demo').checked?1:0}
   if(part==='gps'){body.loc_source=+$('locsrc').value}
   if(part==='radar'){body.lat=+$('lat').value;body.lon=+$('lon').value;body.radius_nm=+$('radius').value;body.refresh_s=+$('refresh').value;body.flights_demo=$('demo').checked?1:0;body.loc_source=+$('locsrc').value}
   if(part==='disp'){body.brightness=+$('bright').value;body.saver_s=+$('saver').value;body.rotation=+$('rot').value}
-  try{fill(await api('/api/settings',{...J,body:JSON.stringify(body)}));if(!only&&(part==='fl'||part==='radar'))await saveFc();if(!only&&part==='disp'){await saveUi();await saveFc();if(!quiet)loadUi()}if(!quiet)toast('Saved')}
-  catch(e){if(quiet)throw e;toast('Save failed')}}
+  try{fill(await api('/api/settings',{...J,body:JSON.stringify(body)}));if(!only&&(part==='fl'||part==='radar')&&fcLoaded)await saveFc();if(!only&&part==='disp'){if(uiLoaded)await saveUi();if(fcLoaded)await saveFc();if(!quiet)loadUi()}if(!quiet)toast('Saved')}
+  catch(e){if(quiet)throw e;toast(errText(e,'Save failed'),true)}}
 
 // ---- live apply: every change is saved right away (sliders after a short pause); one save per area at a time ----
 const LIVE={};
 function liveMark(t,bad){const e=$('live');e.textContent=t;e.className=bad?'bad':/^SAVING/.test(t)?'warn':'ok'}
-function live(key,fn,ms){const L=LIVE[key]||(LIVE[key]={});clearTimeout(L.t);
-  L.t=setTimeout(async()=>{if(L.busy){L.again=1;return}L.busy=1;liveMark('SAVING…');
-    try{await fn();liveMark('● SAVED');undoDirty=true;undoUi()}catch(e){liveMark('ERROR: NOT SAVED',1)}
+function live(key,fn,ms){const L=LIVE[key]||(LIVE[key]={});clearTimeout(L.t);L.pend=1;
+  L.t=setTimeout(async()=>{L.pend=0;if(L.busy){L.again=1;return}L.busy=1;liveMark('SAVING…');
+    try{await fn();liveMark('● SAVED');undoDirty=true;undoUi()}
+    catch(e){liveMark('ERROR: NOT SAVED',1);toast(errText(e,'Could not save: check the board connection'),true);loadTab(curTab)}  // show what the board really holds
     L.busy=0;if(L.again){L.again=0;live(key,fn,0)}},ms)}
+// wait for debounced / running saves before undo, defaults or a reload (they would otherwise race with them)
+async function liveIdle(){for(let i=0;i<50;i++){if(!Object.values(LIVE).some(L=>L.pend||L.busy||L.again))return;await sleep(100)}}
 // pick(el) -> [key, save function] or null to ignore the element
 function liveBind(root,pick){
   const go=(el,ms)=>{const p=pick(el);if(p)live(p[0],p[1],ms)};
@@ -847,7 +945,9 @@ function owner(el,part){
   if(/^fc_/.test(el.id)||el.closest('#fc_layers')||el.closest('#fc_saver_layers')||el.closest('#fc_radar_items'))return ['fc',saveFc];
   return ['set_'+part,()=>save(part,1,1)]}
 liveBind($('t-radar'),el=>el.id==='gpssim'?null:owner(el,'radar'));
-liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'||(el.closest('#bgbox')&&!/^ui_/.test(el.id))?null:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));  // the picture converter (bg_*) has its own buttons
+// brightness is sent alone so dragging it never overwrites the rest of the form; rot, theme and accent have their own handlers
+async function saveBright(){await api('/api/settings',{...J,body:JSON.stringify({brightness:+$('bright').value})})}
+liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'||el.id==='accent'||(el.closest('#bgbox')&&!/^ui_/.test(el.id))?null:el.id==='bright'?['bright',saveBright]:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));  // the picture converter (bg_*) has its own buttons
 liveBind($('t-clk'),el=>isAlarm(el)?['alarms',alSave]:owner(el,'clk'));
 liveBind($('t-menu'),()=>['menu',menuSave]);
 
@@ -857,13 +957,18 @@ let undoSnap=null,undoDirty=false;
 function undoUi(){const on=!!DEF_AREA[curTab];$('undobar').style.display=on?'flex':'none';$('undo').disabled=!undoSnap||!undoDirty}
 (async()=>{try{undoSnap=await api('/api/backup');undoUi()}catch(e){}})();
 $('undo').onclick=async()=>{if(!confirm('Undo every change made since this page was opened?'))return;
+  await liveIdle();
   try{const ur=await api('/api/restore',{...J,body:JSON.stringify(undoSnap)});if(!ur.ok)throw new Error('not applied');undoDirty=false;liveMark('↺ UNDONE');show(curTab)}catch(e){liveMark('ERROR: NOT UNDONE',1)}};
+// the "display" defaults cover both the Screen tab and the Clock & sound tab (they share one settings group), so the question says so
+const DEF_WHAT={radar:'radar',display:'display',menu:'menu'};
 $('defs').onclick=async()=>{const a=DEF_AREA[curTab];
-  if(!a||!confirm('Restore the default '+a+' settings? Location, Wi-Fi, passwords, time zone, rotation, screen fit, alarms and Home Assistant stay. Undo changes can bring them back.'))return;
+  const what=a==='display'?'display (this resets the Screen tab and the Clock & sound tab together)':DEF_WHAT[a];
+  if(!a||!confirm('Restore the default '+what+' settings? Location, Wi-Fi, passwords, time zone, rotation, screen fit, alarms and Home Assistant stay. Undo changes can bring them back.'))return;
+  await liveIdle();
   try{const dr=await api('/api/defaults',{...J,body:JSON.stringify({parts:[a]})});if(!dr.ok)throw new Error('not applied');undoDirty=true;liveMark('DEFAULTS');show(curTab)}catch(e){liveMark('ERROR: NOT RESET',1)}};
 // Auto-rotation calibration: pose A = upright, pose B = turned 90 degrees clockwise (right edge down)
 function rotUi(){$('rotcal').style.display=$('rot').value==='4'?'block':'none'}
-$('rot').onchange=async()=>{rotUi();try{await api('/api/settings',{...J,body:JSON.stringify({rotation:+$('rot').value})})}catch(e){}loadRot()};
+$('rot').onchange=async()=>{rotUi();try{await api('/api/settings',{...J,body:JSON.stringify({rotation:+$('rot').value})})}catch(e){toast(errText(e,'Could not change the rotation'),true)}loadRot()};
 async function loadRot(){try{const o=await api('/api/orient');
   $('rotnote').textContent=o.calibrated?'Calibrated. Hold the board upright, then turn it to try it. Recalibrate any time with the buttons below.'
     :o.have_pose_a?'Pose 1 captured. Now turn the board 90° clockwise (right edge down), hold still and press button 2.'
@@ -874,9 +979,6 @@ async function capPose(p){
     if(!r.ok){toast(r.error||'Failed')}else toast(p==='A'?'Pose 1 saved':'Calibration saved');loadRot()}
   catch(e){toast('Error')}}
 $('calA').onclick=()=>capPose('A');$('calB').onclick=()=>capPose('B');
-// brightness applies live while dragging
-// (only brightness is sent, so the rest of the form is not overwritten while dragging)
-let bt;$('bright').addEventListener('input',()=>{clearTimeout(bt);bt=setTimeout(()=>api('/api/settings',{...J,body:JSON.stringify({brightness:+$('bright').value})}).catch(()=>{}),500)});
 
 // ---- Wi-Fi: saved networks, scan, add ----
 async function loadSaved(){
@@ -922,7 +1024,7 @@ $('wsave').onclick=async()=>{
   if(pass&&(pass.length<8||pass.length>63))return toast('A WPA password has 8-63 characters');
   try{await api('/api/wifi',{...J,body:JSON.stringify(body)});
     $('wmsg').textContent='Connecting…';$('pass').value='';watchConnect(ssid)}
-  catch(e){toast(e.message==='400'?'Check the name and password':'Error')}};
+  catch(e){toast(e.status===400?errText(e,'Check the name and password'):errText(e,'Error'),true)}};
 
 // Phone location: browsers allow geolocation only on secure origins, so plain http redirects to the board's https
 function doGeo(){
@@ -959,7 +1061,8 @@ $('mapbtn').onclick=async()=>{
   if(!map){map=L.map('map').setView(p,10);
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:18,attribution:'© OpenStreetMap'}).addTo(map);
     marker=L.marker(p).addTo(map);
-    map.on('click',e=>{marker.setLatLng(e.latlng);$('lat').value=e.latlng.lat.toFixed(4);$('lon').value=e.latlng.lng.toFixed(4)})}
+    map.on('click',e=>{marker.setLatLng(e.latlng);$('lat').value=e.latlng.lat.toFixed(4);$('lon').value=e.latlng.wrap().lng.toFixed(4);
+      $('lon').dispatchEvent(new Event('change',{bubbles:true}))})}  // the change handler of the Radar tab saves the location
   setTimeout(()=>map.invalidateSize(),50)};
 
 function setTheme(t){if(t==='light')document.documentElement.dataset.theme='light';else delete document.documentElement.dataset.theme;
@@ -981,8 +1084,8 @@ const mcol=p=>p<60?'var(--ok)':p<85?'var(--amb)':'var(--bad)';
 function meters(box,rows){const id=box.id;
   box.innerHTML=rows.map((r,i)=>`<div class="mt"><b>${esc(r.l)}</b><div class="bar"><i style="width:${Math.max(0,Math.min(100,r.p))}%;background:${r.c||mcol(r.p)}"></i><span>${esc(r.t)}</span></div><canvas id="${id}_${i}" width="144" height="40"></canvas></div>`).join('');
   rows.forEach((r,i)=>{const cv=$(id+'_'+i);if(!cv||!r.k)return;const a=H[r.k]||[],g=cv.getContext('2d'),w=cv.width,h=cv.height;
-    const mx=r.m||Math.max(1,...a);g.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--bd')||'#444';g.strokeRect(.5,.5,w-1,h-1);
-    g.strokeStyle='#4da3ff';g.lineWidth=2;g.beginPath();a.forEach((v,j)=>{const x=j*(w-2)/(HN-1)+1,y=h-2-Math.max(0,Math.min(1,v/mx))*(h-4);j?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()})}
+    const cs=getComputedStyle(document.documentElement),mx=r.m||Math.max(1,...a);g.strokeStyle=cs.getPropertyValue('--bd').trim()||'#444';g.strokeRect(.5,.5,w-1,h-1);
+    g.strokeStyle=cs.getPropertyValue('--acc').trim()||'#4da3ff';g.lineWidth=2;g.beginPath();a.forEach((v,j)=>{const x=j*(w-2)/(HN-1)+1,y=h-2-Math.max(0,Math.min(1,v/mx))*(h-4);j?g.lineTo(x,y):g.moveTo(x,y)});g.stroke()})}
 // ---- dashboard charts: GET /api/history (samples every interval_s, oldest first; rssi 0 = not connected) ----
 // low: values below it are shown in the warning colour; line: draw a dashed release-floor line; gap: values >= 0 break the line
 const CH=[{id:'int',t:'Internal RAM free',k:'int_free',aux:'int_largest',low:25,line:25,fmt:v=>Math.round(v)+' KB',note:'dim line: largest free block · dashed: 25 KB floor'},
@@ -1022,11 +1125,10 @@ async function loadDashCal(){const box=$('cdc');
     box.innerHTML=`<div class="chips" style="margin:0 0 8px"><span class="chip ${c.enabled?'ok':''}">${c.enabled?'Enabled':'Off'}</span>${set}</div>`
       +(set?'':'<p class="mut">No calendar is configured yet. <button class="s" id="cd_go" style="min-height:36px">Set up in Network</button></p>')
       +`<table><tr><td>Last sync</td><td>${s.last_sync>0?ago(s.last_sync):'never'}</td></tr><tr><td>Events (48 h)</td><td>${esc(s.events||0)}</td></tr>`
-      +`<tr><td>Notify</td><td>${esc(c.lead_min)} min before${c.quiet_on?', quiet '+hh(c.quiet_from)+'-'+hh(c.quiet_to):''}${c.wake_screen?', wakes screen':''}</td></tr></table>`
+      +`<tr><td>Notify</td><td>${esc(c.lead_min)}${c.lead2_min>0?' and '+esc(c.lead2_min):''} min before${c.quiet_on?', quiet '+hh(c.quiet_from)+'-'+hh(c.quiet_to):''}${c.wake_screen?', wakes screen':''}</td></tr></table>`
       +(s.last_error?`<p class="warn">${esc(s.last_error)}</p>`:'')
-      +(ev.length?'<div style="margin-top:8px">'+ev.map(e=>'<div>'+esc(new Date(e.start*1000).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))+' · '+esc(e.title)+' <span class="mut">('+(e.src===1?'Outlook':'Google')+')</span></div>').join('')+'</div>':'');
-    const go=$('cd_go');if(go)go.onclick=()=>{show('net');const d=document.querySelector('#t-net details[data-k="Calendar notifications"]');
-      if(d){const g=d.closest('.grp');if(g)grpShow($('t-net'),[...$('t-net').querySelectorAll(':scope>.grp')].indexOf(g));d.open=true;d.scrollIntoView({block:'start'})}}}
+      +(ev.length?'<div style="margin-top:8px">'+ev.map(evLine).join('')+'</div>':'');
+    const go=$('cd_go');if(go)go.onclick=()=>goTo('net','Calendar notifications')}
   catch(e){box.innerHTML='<span class="mut">Calendar status unavailable</span>'}}
 async function loadPc(){try{const d=await api('/api/pc');
   if(!d.ever){$('pcm').innerHTML='<span class="mut">PC agent not running: see tools/pc_agent.bat</span>';return}
@@ -1047,7 +1149,7 @@ async function loadRadarStats(){try{const f=await api('/api/flights?brief=1');
   const rows=[['Aircraft shown / received',f.shown+' / '+f.total],['Aircraft limit',f.max_aircraft],['Data radius',km(f.radius_nm)],
     ['Source',esc(f.source)+(f.demo?' (demo)':'')],['Refresh every',f.refresh_s+' s'],['Last update',f.age_ms<0?'—':Math.round(f.age_ms/1000)+' s ago'],
     ['Feed','<span class="'+(f.ok?'ok':'bad')+'">'+esc(f.status)+'</span>'],['Weather (RainViewer)',wt]];
-  $('rdr').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+  $('rdr').innerHTML=tbl(rows);
   const stale=f.age_ms<0||f.age_ms>3000*Math.max(f.refresh_s,10);
   $('dt_ac').textContent=!f.ok?'No data':stale?'Stale':'Live';$('dt_ac').className=!f.ok?'bad':stale?'warn':'ok';
   $('dt_ac2').textContent=f.shown+' shown of '+f.total+' received';
@@ -1061,9 +1163,9 @@ let menuApps=[];
 function menuDraw(){const box=$('menulist');box.textContent='';
   menuApps.forEach((a,i)=>{const r=document.createElement('div');r.className='mrow';
     const nm=document.createElement('span');nm.textContent=a.name;
-    const up=document.createElement('button');up.className='s';up.textContent='▲';up.disabled=i===0;up.onclick=()=>{[menuApps[i-1],menuApps[i]]=[menuApps[i],menuApps[i-1]];menuDraw();live('menu',menuSave,300)};
-    const dn=document.createElement('button');dn.className='s';dn.textContent='▼';dn.disabled=i===menuApps.length-1;dn.onclick=()=>{[menuApps[i+1],menuApps[i]]=[menuApps[i],menuApps[i+1]];menuDraw();live('menu',menuSave,300)};
-    const lb=document.createElement('label');lb.className='chk';lb.style.margin='0';const cb=document.createElement('input');cb.type='checkbox';cb.checked=!a.hidden;cb.onchange=()=>{a.hidden=!cb.checked};
+    const up=document.createElement('button');up.className='s';up.textContent='▲';up.setAttribute('aria-label','Move '+a.name+' up');up.disabled=i===0;up.onclick=()=>{[menuApps[i-1],menuApps[i]]=[menuApps[i],menuApps[i-1]];menuDraw();live('menu',menuSave,300)};
+    const dn=document.createElement('button');dn.className='s';dn.textContent='▼';dn.setAttribute('aria-label','Move '+a.name+' down');dn.disabled=i===menuApps.length-1;dn.onclick=()=>{[menuApps[i+1],menuApps[i]]=[menuApps[i],menuApps[i+1]];menuDraw();live('menu',menuSave,300)};
+    const lb=document.createElement('label');lb.className='chk';lb.style.margin='0';const cb=document.createElement('input');cb.type='checkbox';cb.checked=!a.hidden;cb.setAttribute('aria-label','Show '+a.name);cb.onchange=()=>{a.hidden=!cb.checked};
     lb.appendChild(cb);lb.appendChild(document.createTextNode('show'));
     r.appendChild(nm);r.appendChild(up);r.appendChild(dn);r.appendChild(lb);box.appendChild(r)})}
 async function loadMenu(){try{const m=await api('/api/menu');menuApps=m.apps||[];menuDraw();
@@ -1073,7 +1175,7 @@ async function loadMenu(){try{const m=await api('/api/menu');menuApps=m.apps||[]
 async function menuSave(){await api('/api/menu',{...J,body:JSON.stringify({apps:menuApps.map(a=>({id:a.id,hidden:a.hidden?1:0})),start:+$('menu_start').value})})}
 
 // ---- alarms and world clocks ----
-const DAYN=['M','T','W','T','F','S','S'];let alTz=false;
+const DAYN=['M','T','W','T','F','S','S'],DAYFULL=['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];let alTz=false;
 async function loadAlarms(){try{const c=await api('/api/alarms');
   if(!alTz){c.tz_names.forEach((n,i)=>{['wz0','wz1','wz2'].forEach(id=>{const o=document.createElement('option');o.value=i;o.textContent=n;$(id).appendChild(o)})});alTz=true}
   [0,1,2].forEach(i=>$('wz'+i).value=c.world_tz[i]);$('al_snooze').value=c.snooze_min;$('al_snooze_v').textContent=c.snooze_min;
@@ -1082,8 +1184,9 @@ async function loadAlarms(){try{const c=await api('/api/alarms');
     d.innerHTML=`<div class="row" style="align-items:center"><div><input type="time" id="al_t${i}"></div><div><input id="al_l${i}" maxlength="15" placeholder="label (optional)"></div></div>
       <div class="days" id="al_d${i}"></div><label class="chk" style="margin-top:6px"><input type="checkbox" id="al_on${i}"> Enabled</label>`;
     box.appendChild(d);
+    $('al_t'+i).setAttribute('aria-label','Alarm '+(i+1)+' time');$('al_l'+i).setAttribute('aria-label','Alarm '+(i+1)+' label');$('al_on'+i).setAttribute('aria-label','Alarm '+(i+1)+' enabled');
     $('al_t'+i).value=String(a.hour).padStart(2,'0')+':'+String(a.min).padStart(2,'0');$('al_l'+i).value=a.label||'';$('al_on'+i).checked=!!a.on;
-    DAYN.forEach((n,k)=>{const l=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=!!(a.days>>k&1);
+    DAYN.forEach((n,k)=>{const l=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.setAttribute('aria-label','Alarm '+(i+1)+' '+DAYFULL[k]);cb.checked=!!(a.days>>k&1);
       l.className=cb.checked?'on':'';cb.onchange=()=>l.classList.toggle('on',cb.checked);l.appendChild(cb);l.appendChild(document.createTextNode(n));$('al_d'+i).appendChild(l)})});
   }catch(e){$('alarms').textContent='Cannot reach the board'}}
 $('al_snooze').oninput=()=>{$('al_snooze_v').textContent=$('al_snooze').value};
@@ -1098,7 +1201,7 @@ async function loadDiag(){try{const d=await api('/api/diag');
   const rows=[['Last restart reason',esc(d.reset_reason)],['Uptime',dur(d.uptime_s)],['Running slot',esc(d.partition)],
     ['Internal RAM free / lowest / largest block',`${Math.round(d.heap_free_internal/1024)} / ${Math.round(d.heap_min_free_internal/1024)} / ${Math.round(d.heap_largest_internal/1024)} KB`],
     ['PSRAM free',(d.psram_free/1048576).toFixed(1)+' MB'],['Wi-Fi',d.wifi_connected?d.wifi_rssi+' dBm':'<span class=bad>not connected</span>']];
-  $('diagt').innerHTML=rows.map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('');
+  $('diagt').innerHTML=tbl(rows);
   $('taskt').innerHTML=(d.tasks||[]).slice().sort((a,b)=>a.stack_high_water-b.stack_high_water).map(t=>`<tr><td>${esc(t.name)}</td><td>${t.stack_high_water}</td></tr>`).join('')||'<tr><td>not available in this build</td></tr>'}
   catch(e){$('diagt').innerHTML='<tr><td>Cannot reach the board</td></tr>'}}
 $('bkdl').onclick=async()=>{try{const r=await fetch('/api/backup');if(!r.ok)throw 0;const b=await r.blob();const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='esp-tracker-backup.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);toast('Backup downloaded')}catch(e){toast('Backup failed')}};
@@ -1123,7 +1226,7 @@ $('bkgo').onclick=async()=>{const f=$('bkfile').files[0];if(!f)return toast('Cho
 // Background pictures: the converter runs in the browser (decode, matte, scale, own median-cut quantiser, own indexed-PNG / GIF
 // encoders) so that what reaches the board is a small file inside the firmware limits; the board validates it again.
 (()=>{
-const SL=['Radar, awake','Radar, screensaver','Home menu, awake','Home menu and clock, screensaver'];
+const SL=['Radar, Awake','Radar, Screensaver','Home menu, Awake','Home menu and clock, Screensaver'];
 let LIM={png_dim:466,gif_dim:240,gif_frames:60,file_bytes:1048576};
 const S=SL.map(()=>({tok:0})),tick=()=>new Promise(r=>setTimeout(r)),kb=n=>(n/1024).toFixed(n<10240?1:0)+' KB';
 $('bg_slots').innerHTML=SL.map((n,i)=>`<div class="bgc"><h4>${n}</h4><p class="mut" id="bg_st${i}"></p>
@@ -1285,6 +1388,13 @@ window.loadBg=async function(){
   catch(e){}};
 lbl();if(curTab==='disp')loadBg();
 })();
+</script>
+<script>
+// Label association: every plain label (no checkbox inside) points at the control that follows it, so a tap on the text focuses the field
+// and screen readers announce it. Runs last because the look and picture blocks are built by the scripts above.
+(()=>{let n=0;document.querySelectorAll('label:not(.chk)').forEach(l=>{if(l.htmlFor||l.closest('.days'))return;
+  const c=l.nextElementSibling;if(!c||!/^(INPUT|SELECT|TEXTAREA)$/.test(c.tagName))return;
+  if(!c.id)c.id='auto_'+(n++);l.htmlFor=c.id})})();
 </script>
 <script>
 // Bitmap accent text: 5x7 glyphs (35 cells, row by row) drawn on a canvas and used as a CSS mask, so it takes the element's colour.

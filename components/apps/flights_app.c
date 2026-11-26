@@ -28,8 +28,9 @@ static uint32_t s_base_ms = 40;  // wanted frame period for the current mode
 static uint32_t s_cur_ms = 40;   // period set on the frame timer
 static int s_render_ema_us;      // smoothed render time
 static uint32_t s_fps_frames;    // rendered frames (the statistics overlay turns the difference into fps)
-#define TRAIL_OPA_MIN 70   // oldest trail segment: still visible over the map background
-#define TRAIL_OPA_MAX 230
+#define TRAIL_OPA_MAX 255         // at the aircraft; the trail fades to zero at its tail (draw_trail_segment)
+#define TRAIL_FADE_STEPS 3        // pieces per segment for the smooth fade (1 with many aircraft in view, see lod)
+#define TRAIL_THICK_FROM_NM 100   // from this radius a 1 px trail vanishes next to the 5-9 px point spacing: draw 2 px
 #define FRAME_MS 40       // animation frame period while the sweep runs (10 fps; the screensaver and idle views use less)
 #define CANVAS_SIZE 466   // the whole screen
 
@@ -450,7 +451,6 @@ static int map_view(void)
 }
 
 #define NO_DATA_AFTER_MS 45000u      // the status line says "No data" when the last good reply is older than this (3 refreshes of 15 s)
-#define WX_SAVER_OPACITY_PCT 45     // screensaver overlay: share of the awake opacity (dim, the AMOLED stays calm)
 #define WX_SAVER_RETRY_MS 60000u     // missing tiles are retried this rarely in the saver (awake: 8 s)
 
 static bool wx_wanted(void)
@@ -462,9 +462,17 @@ static bool wx_wanted(void)
 // the simplified overlay: newest frame only, no loop, dimmed
 static bool wx_saver_view(void) { return s_in_saver && wx_wanted(); }
 
+// raster basemap brightness of the current mode; maptiles caches tiles at this level, so it is applied on every mode change
+static void apply_map_brightness(void)
+{
+    const radar_look_t lk = look();
+    maptiles_set_brightness(*lk.map_bright);
+}
+
 static int wx_opacity_now(void)
 {
-    const int op = s_in_saver ? s_cfg.wx_opacity * WX_SAVER_OPACITY_PCT / 100 : s_cfg.wx_opacity;
+    const radar_look_t lk = look();
+    const int op = *lk.wx_opacity;
     return op < 1 ? 1 : op;
 }
 
@@ -483,6 +491,16 @@ static void draw_static_layer(bool reuse_map)
     const radar_look_t lk = look();
     const vm_theme_t *th = vm_theme_get(*lk.theme);
     vectormap_set_style(*lk.theme, *lk.map_layers, *lk.line_bright, *lk.line_width, s_sv_detail);
+    if (s_in_saver) {  // rare: only when one of the saver map inputs changes
+        static uint64_t s_logged;
+        const uint64_t sig = (uint64_t)mv | ((uint64_t)*lk.line_bright << 8) | ((uint64_t)*lk.line_width << 16) | ((uint64_t)*lk.map_bright << 20) |
+                             ((uint64_t)*lk.map_layers << 32);
+        if (sig != s_logged) {
+            s_logged = sig;
+            ESP_LOGI("radar", "saver map: view 0x%x, line brightness %d%%, width %d, layers 0x%x, tile brightness %d%%", mv, *lk.line_bright,
+                     *lk.line_width, (unsigned)*lk.map_layers, *lk.map_bright);
+        }
+    }
     const bool have_pos = s_f.center_lat != 0 || s_f.center_lon != 0;
     const bool wx = wx_wanted();
     const int r = view_nm();
@@ -858,6 +876,23 @@ static void update_label_set(void)
     }
 }
 
+// One trail segment (index seg of n, 0 = the oldest) drawn as `steps` pieces whose opacity falls continuously from the aircraft to zero at the
+// tail end, so the trail fades out instead of ending in a visible cut when its oldest point drops off. The ease-out curve t * (2 - t) keeps most
+// of the trail bright. The pieces share their end points, so the line stays closed.
+static void draw_trail_segment(lv_layer_t *layer, lv_draw_line_dsc_t *tl, int x1, int y1, int x2, int y2, int seg, int n, int steps)
+{
+    for (int j = 0; j < steps; j++) {
+        const float t = ((float)(seg * steps + j) + 0.5f) / (float)(n * steps);  // 0 at the tail end, 1 at the aircraft
+        tl->opa = (lv_opa_t)lroundf(TRAIL_OPA_MAX * t * (2.0f - t));
+        if (tl->opa == LV_OPA_TRANSP) continue;
+        tl->p1.x = x1 + (x2 - x1) * j / steps;
+        tl->p1.y = y1 + (y2 - y1) * j / steps;
+        tl->p2.x = x1 + (x2 - x1) * (j + 1) / steps;
+        tl->p2.y = y1 + (y2 - y1) * (j + 1) / steps;
+        lv_draw_line(layer, tl);
+    }
+}
+
 void flights_render_radar(void)
 {
     if (!s_cbuf || !s_radar || !s_bg || !s_pix || !s_dyn) return;
@@ -871,7 +906,7 @@ void flights_render_radar(void)
     key = key * 1000003u + items_now() + (s_in_saver ? 0x100u : 0) + ((uint64_t)face_pct() << 9);  // radar parts + brightness of the face
     int mv = map_view();
     if (mv) {  // the map depends on its kind and the view center (the raster basemap also on which tiles have arrived, see below)
-        key = key * 1000003u + 1 + mv + ((uint64_t)s_cfg.map_bright << 16);  // brightness change rebuilds the layer
+        key = key * 1000003u + 1 + mv + ((uint64_t)*lk.map_bright << 16);  // brightness change (either mode) rebuilds the layer
         key = key * 1000003u + (uint32_t)(int32_t)(s_f.center_lat * 2000.0);
         key = key * 1000003u + (uint32_t)(int32_t)(s_f.center_lon * 2000.0);
     }
@@ -1044,7 +1079,7 @@ void flights_render_radar(void)
             if (lod && i >= 70 && !s_lab[i]) continue;  // no trails for the plain dots (beyond the 70 nearest)
             lv_draw_line_dsc_t tl;
             lv_draw_line_dsc_init(&tl);
-            tl.width = 1;
+            tl.width = radius >= TRAIL_THICK_FROM_NM ? 2 : 1;
             tl.color = lv_color_hex(aircraft_color(a));
             int px = 0, py = 0, cur_x, cur_y;
             int bx1 = 32767, by1 = 32767, bx2 = -1, by2 = -1;
@@ -1055,8 +1090,8 @@ void flights_render_radar(void)
             for (int k = 0; k <= tn; k++) {
                 int x, y;
                 if (k < tn) {
-                    x = cx + (int)(a->trail[t0 + k].east * scale);
-                    y = cy - (int)(a->trail[t0 + k].north * scale);
+                    x = cx + (int)lroundf(a->trail[t0 + k].east * scale);
+                    y = cy - (int)lroundf(a->trail[t0 + k].north * scale);
                 } else {
                     x = cur_x; y = cur_y;
                 }
@@ -1064,14 +1099,11 @@ void flights_render_radar(void)
                 if (x > bx2) bx2 = x;
                 if (y < by1) by1 = y;
                 if (y > by2) by2 = y;
-                if (k > 0) {
-                    tl.p1.x = px; tl.p1.y = py; tl.p2.x = x; tl.p2.y = y;
-                    tl.opa = (lv_opa_t)(TRAIL_OPA_MIN + (TRAIL_OPA_MAX - TRAIL_OPA_MIN) * k / (tn + 1));  // older = fainter
-                    lv_draw_line(layer, &tl);
-                }
+                if (k > 0) draw_trail_segment(layer, &tl, px, py, x, y, k - 1, tn, lod ? 1 : TRAIL_FADE_STEPS);
                 px = x; py = y;
             }
-            add_dyn(cur, &cur_n, bx1 - 2, by1 - 2, bx2 + 2, by2 + 2);
+            const int pad = tl.width + 1;  // line half width plus the anti-aliased edge
+            add_dyn(cur, &cur_n, bx1 - pad, by1 - pad, bx2 + pad, by2 + pad);
         }
     }
 
@@ -1382,7 +1414,7 @@ void flights_view_refresh(lv_timer_t *t)
     if (s_cfg.wx_mode && !s_wx_started && weather_start() == ESP_OK) s_wx_started = true;  // lazy: no task while the overlay is unused
     if (s_wx_started) weather_set_enabled(wx_wanted());
     s_snap_ms = lv_tick_get() - (s_f.age_ms == UINT32_MAX ? 0 : s_f.age_ms);
-    maptiles_set_brightness(s_cfg.map_bright);
+    apply_map_brightness();
     if (t) zoom_on_cfg(&s_cfg, &s_f, s_show_list || s_sel[0]);  // timer tick only: the zoom code itself calls this function with NULL
     char b[96] = "";
     uint32_t sc = 0;
@@ -1570,7 +1602,7 @@ static void bounce_stop(void)
 }
 
 // called once a second after the label text and size are up to date; want = saver active, clock visible, bouncing mode
-static void bounce_sync(bool want)
+static void bounce_sync(bool want, int speed_pct)
 {
     if (!want || !s_saver_clock) { bounce_stop(); return; }
     int w, h;
@@ -1578,8 +1610,8 @@ static void bounce_sync(bool want)
     if (s_bounce_timer) { ui_bounce_set_size(&s_bnc, w, h); return; }
     s_bounce_timer = lv_timer_create(bounce_timer_cb, SAVER_CLOCK_BOUNCE_MS, NULL);
     if (!s_bounce_timer) { ESP_LOGW("radar", "bounce clock: no memory for the timer"); return; }
-    ui_bounce_start(&s_bnc, w, h);
-    ESP_LOGI("radar", "bounce clock started (box %dx%d)", w, h);
+    ui_bounce_start(&s_bnc, w, h, speed_pct);
+    ESP_LOGI("radar", "bounce clock started (box %dx%d, speed %d%%)", w, h, s_bnc.speed_pct);
 }
 
 // screensaver parts may change from the panel while the saver runs: pick them up (once a second, from the clock tick)
@@ -1604,8 +1636,13 @@ static void saver_clock_tick(lv_timer_t *t)
     if (s_in_saver) saver_cfg_refresh(&u, night);  // the timer also ticks while awake (bounce mode): keep the saver state untouched then
     const bool night_off = night && u.night_hide_saver_clock;
     const bool bounce = u.radar_clock_pos == CLOCK_POS_BOUNCE;
-    if ((!s_in_saver && !bounce) || u.saver_clock_size == 0 || night_off || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); bounce_sync(false); return; }
-    apply_clock_size(u.saver_clock_size, u.radar_clock_pos);
+    const int size = s_in_saver ? u.saver_clock_size : u.awake_clock_size;  // each mode has its own size, the position is shared
+    if (size == 0 || night_off || !timesync_get(&tm)) { lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN); bounce_sync(false, 0); return; }
+    apply_clock_size(size, u.radar_clock_pos);
+    if (s_bounce_timer && s_bnc.speed_pct != ui_bounce_clamp_pct(u.bounce_speed)) {
+        ESP_LOGI("radar", "bounce clock speed %d%% -> %d%%", s_bnc.speed_pct, ui_bounce_clamp_pct(u.bounce_speed));
+        ui_bounce_set_speed(&s_bnc, u.bounce_speed);
+    }
     if (s_clock_pct != face_pct()) {
         s_clock_pct = face_pct();
         lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(dim_rgb(SAVER_CLOCK_RGB, s_clock_pct)), 0);
@@ -1615,13 +1652,14 @@ static void saver_clock_tick(lv_timer_t *t)
     const char *p = (!u.clock_24h && b[0] == '0') ? b + 1 : b;
     if (strcmp(lv_label_get_text(s_saver_clock), p)) lv_label_set_text(s_saver_clock, p);
     lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
-    bounce_sync(bounce);
+    bounce_sync(bounce, u.bounce_speed);
 }
 
 // the launcher tells the screensaver app when it is dimmed and when a touch woke it
 static void flights_on_saver(bool active)
 {
     s_in_saver = active;
+    apply_map_brightness();  // the saver has its own basemap brightness
     if (active) stats_hide();
     if (s_wx_started) weather_set_enabled(wx_wanted());  // off in the saver unless mode 2: no traffic, tiles are kept for a few minutes
     if (s_cfg.wx_mode == WX_AWAKE_SAVER)
@@ -1637,8 +1675,8 @@ static void flights_create(lv_obj_t *scr)
     if (!s_fp) return;  // no memory: leave an empty black screen rather than crash
     memset(&s_f, 0, sizeof(s_f));
     flights_cfg_get(&s_cfg);
-    maptiles_set_brightness(s_cfg.map_bright);
     s_in_saver = false;
+    apply_map_brightness();
     { ui_cfg_t fu; uicfg_get(&fu); s_rpx = 233 - fu.fit_inset - 3; }  // screen fit: radar edge ring radius; 3 px less so the burn-in drift (+-3 px) never leaves the fitted area
     s_snap_ms = lv_tick_get();
     s_sel[0] = 0;

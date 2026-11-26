@@ -6,6 +6,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "bg_internal.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/portmacro.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_spiffs.h"
@@ -32,19 +34,50 @@ static void make_path(int slot, bg_kind_t kind, char *p, size_t n) { snprintf(p,
 
 bool bg_store_ready(void) { return esp_spiffs_mounted(BG_PARTITION); }
 
+// SPIFFS has no directory index: every stat() walks the lookup pages in flash with the cache disabled, and a missing file is the
+// slowest case. /api/status asks for all slots (2 stats each) on every poll of an open panel, which starved the idle task. The
+// answer only changes when this file writes, so it is remembered per slot and dropped by every writer below.
+typedef struct { bool valid; bg_kind_t kind; size_t bytes; } find_cache_t;
+static find_cache_t s_find[BG_SLOTS];
+static portMUX_TYPE s_find_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void find_cache_drop(int slot)
+{
+    portENTER_CRITICAL(&s_find_mux);
+    s_find[slot].valid = false;
+    portEXIT_CRITICAL(&s_find_mux);
+}
+
 bg_kind_t bg_store_find(int slot, size_t *bytes)
 {
     if (slot < 0 || slot >= BG_SLOTS || !bg_store_ready()) return BG_KIND_NONE;
+    find_cache_t c;
+    portENTER_CRITICAL(&s_find_mux);
+    c = s_find[slot];
+    portEXIT_CRITICAL(&s_find_mux);
+    if (c.valid) {
+        if (bytes && c.kind != BG_KIND_NONE) *bytes = c.bytes;
+        return c.kind;
+    }
+    c.kind = BG_KIND_NONE;
+    c.bytes = 0;
     for (bg_kind_t k = BG_KIND_PNG; k <= BG_KIND_GIF; k++) {
         char p[32];
         struct stat st;
         make_path(slot, k, p, sizeof(p));
         if (stat(p, &st) == 0) {
-            if (bytes) *bytes = (size_t)st.st_size;
-            return k;
+            c.kind = k;
+            c.bytes = (size_t)st.st_size;
+            break;
         }
     }
-    return BG_KIND_NONE;
+    // a file that is still being written has no final size: do not remember it (bg_store_upload_close drops the entry anyway)
+    c.valid = !s_upload_busy;
+    portENTER_CRITICAL(&s_find_mux);
+    s_find[slot] = c;
+    portEXIT_CRITICAL(&s_find_mux);
+    if (bytes && c.kind != BG_KIND_NONE) *bytes = c.bytes;
+    return c.kind;
 }
 
 void bg_store_remove(int slot)
@@ -55,6 +88,7 @@ void bg_store_remove(int slot)
         make_path(slot, k, p, sizeof(p));
         remove(p);  // a missing file is the normal case
     }
+    find_cache_drop(slot);
 }
 
 void bg_store_usage(bg_quota_t *q)
@@ -173,6 +207,7 @@ void bg_upload_abort(bg_upload_t *u)
         u->f = NULL;
         remove(u->path);
     }
+    find_cache_drop(u->slot);
     upload_free(u);
 }
 
@@ -193,6 +228,7 @@ static bool upload_open(bg_upload_t *u, char err[BG_ERR_LEN])
     bg_store_remove(u->slot);
     make_path(u->slot, u->kind, u->path, sizeof(u->path));
     u->f = fopen(u->path, "wb");
+    find_cache_drop(u->slot);  // the new file exists from here on (size still growing)
     if (!u->f || fwrite(u->hdr, 1, BG_HDR_LEN, u->f) != BG_HDR_LEN) {
         snprintf(err, BG_ERR_LEN, "cannot write to flash");
         return false;
@@ -233,6 +269,7 @@ bool bg_store_upload_close(bg_upload_t *u, int *slot, bg_kind_t *kind, char err[
     }
     const int rc = fclose(u->f);
     u->f = NULL;
+    find_cache_drop(u->slot);  // the file now has its final size
     if (rc != 0) {
         snprintf(err, BG_ERR_LEN, "flash write failed on close");
         remove(u->path);

@@ -163,21 +163,28 @@ typedef struct {
     // weather overlay colour (appended later; blobs of 304 bytes or less get WX_COLOR_RAINVIEWER and the default custom colour)
     uint8_t wx_color_mode;   // WX_COLOR_*
     uint8_t wx_color_rgb[3]; // tint for WX_COLOR_CUSTOM: r, g, b (default WX_COLOR_DEF_R/G/B)
-} flight_cfg_t;  // 308 bytes: all fields are naturally aligned, so there is no padding
+    // saver map look in the same terms as the awake one (appended later; blobs of 308 bytes or less are migrated once, see cfg_load)
+    uint8_t cfg_rev;         // 0 = blob from before the saver map look values (migrated on load), 1 = current
+    uint8_t saver_map_bright;   // like map_bright, for the screensaver
+    uint8_t saver_wx_opacity;   // like wx_opacity, for the screensaver
+    uint8_t cfg_rsv;         // keeps the size even, no implicit padding (always 0)
+} flight_cfg_t;  // 312 bytes: all fields are naturally aligned, so there is no padding
 
 /** The look values of one side (awake radar or screensaver): pointers into a flight_cfg_t, so one table of rows / one drawing
  *  path serves both. */
 typedef struct {
     uint8_t *rings, *labels, *icon_size, *trails, *sweep_style, *sweep_s, *theme, *line_bright, *line_width;
     uint16_t *map_layers;
+    uint8_t *map_bright, *wx_opacity;
 } radar_look_t;
 
 static inline radar_look_t flights_look(flight_cfg_t *c, bool saver)
 {
     return saver ? (radar_look_t){&c->saver_rings, &c->saver_labels, &c->saver_icon_size, &c->saver_trails, &c->saver_sweep_style,
-                                  &c->saver_sweep_s, &c->saver_theme, &c->saver_line_bright, &c->saver_line_width, &c->saver_map_layers}
+                                  &c->saver_sweep_s, &c->saver_theme, &c->saver_line_bright, &c->saver_line_width, &c->saver_map_layers,
+                                  &c->saver_map_bright, &c->saver_wx_opacity}
                  : (radar_look_t){&c->rings, &c->labels, &c->icon_size, &c->trails, &c->sweep_style, &c->sweep_s, &c->theme,
-                                  &c->line_bright, &c->line_width, &c->map_layers};
+                                  &c->line_bright, &c->line_width, &c->map_layers, &c->map_bright, &c->wx_opacity};
 }
 
 // Why the radar shows artificial traffic (flights_snapshot_t.demo_reason).
@@ -242,6 +249,8 @@ typedef struct {
 } flights_zoom_diag_t;
 void flights_zoom_diag_set(const flights_zoom_diag_t *d);
 void flights_zoom_diag_get(flights_zoom_diag_t *out);
+/** Trail points recorded since boot (diagnostics: a trail that stays short or empty shows here). */
+uint32_t flights_trail_points(void);
 /** Stops fetching while true (a firmware upload is running); a fetch already in progress finishes first. */
 void flights_set_paused(bool paused);
 

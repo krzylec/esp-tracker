@@ -68,7 +68,14 @@ typedef struct {
     // background images (appended later: older blobs get every slot off and dim BG_DIM_DEF)
     uint8_t bg_on;          // bit mask of BG_SLOT_*: the slots that show their picture
     uint8_t bg_dim[BG_SLOTS];  // opacity of each slot's picture, % (0..100)
+    // awake radar clock and bounce speed (appended later: older blobs keep a visible bouncing clock, everything else off / 100 %)
+    uint8_t awake_clock_size;  // clock on the awake radar: 0 = off, 1..3 like saver_clock_size
+    uint8_t bounce_speed;      // speed of a bouncing clock, % of the base speed (UICFG_BOUNCE_SPEED_MIN..MAX)
 } ui_cfg_t;
+
+#define UICFG_BOUNCE_SPEED_MIN 25
+#define UICFG_BOUNCE_SPEED_MAX 250
+#define UICFG_BOUNCE_SPEED_DEFAULT 100
 
 /** Highest valid ui_cfg_t.saver_mode (2 = auto). */
 #define SAVER_MODE_MAX 2

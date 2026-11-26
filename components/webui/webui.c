@@ -216,6 +216,12 @@ static void num(cJSON *j, const char *k, double *dst)
     if (cJSON_IsNumber(v)) *dst = v->valuedouble;
 }
 static double clampd(double v, double hi) { return v != v ? 0 : v < 0 ? 0 : v > hi ? hi : v; }  // NaN-safe
+// Absent key: fine. Present: must be a number in [lo, hi]; the clamping macros below would silently turn anything else into another value.
+static bool num_in_range(const cJSON *j, const char *key, double lo, double hi)
+{
+    const cJSON *v = cJSON_GetObjectItem(j, key);
+    return !v || (cJSON_IsNumber(v) && v->valuedouble >= lo && v->valuedouble <= hi);
+}
 #define NUMI(j, k, field) do { cJSON *v_ = cJSON_GetObjectItem(j, k); if (cJSON_IsNumber(v_)) field = (typeof(field))clampd(v_->valuedouble, sizeof(field) == 1 ? 255.0 : 65535.0); } while (0)
 
 static esp_err_t map_prefetch_now(int *total);  // defined with the other map handlers below
@@ -517,6 +523,7 @@ static esp_err_t flights_get_h(httpd_req_t *req)
     cJSON_AddBoolToObject(o, "sim", f.sim);
     cJSON_AddNumberToObject(o, "sim_age_s", f.sim_age_s);
     cJSON_AddNumberToObject(o, "requests", flights_request_count());  // aircraft feed requests since boot
+    cJSON_AddNumberToObject(o, "trail_points", flights_trail_points());
     {   // radar zoom: the view radius and what the auto zoom did
         flights_zoom_diag_t zd;
         flights_zoom_diag_get(&zd);
@@ -621,10 +628,12 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "map_kind", c->map_kind);
     cJSON_AddNumberToObject(o, "map_saver", c->map_saver);
     cJSON_AddNumberToObject(o, "map_bright", c->map_bright);
+    cJSON_AddNumberToObject(o, "saver_map_bright", c->saver_map_bright);
     cJSON_AddNumberToObject(o, "saver_airports", c->saver_airports);
     cJSON_AddNumberToObject(o, "saver_cities", c->saver_cities);
     cJSON_AddNumberToObject(o, "wx_mode", c->wx_mode);
     cJSON_AddNumberToObject(o, "wx_opacity", c->wx_opacity);
+    cJSON_AddNumberToObject(o, "saver_wx_opacity", c->saver_wx_opacity);
     cJSON_AddNumberToObject(o, "wx_anim", c->wx_anim);
     cJSON_AddNumberToObject(o, "wx_color_mode", c->wx_color_mode);
     {
@@ -775,10 +784,14 @@ static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "map_kind", c.map_kind);
     FNUM(j, "map_saver", c.map_saver);
     FNUM(j, "map_bright", c.map_bright);
+    if (!num_in_range(j, "saver_map_bright", 40, 250)) return "saver_map_bright: 40 to 250";
+    FNUM(j, "saver_map_bright", c.saver_map_bright);
     FNUM(j, "saver_airports", c.saver_airports);
     FNUM(j, "saver_cities", c.saver_cities);
     FNUM(j, "wx_mode", c.wx_mode);
     FNUM(j, "wx_opacity", c.wx_opacity);
+    if (!num_in_range(j, "saver_wx_opacity", 1, 100)) return "saver_wx_opacity: 1 to 100";
+    FNUM(j, "saver_wx_opacity", c.saver_wx_opacity);
     FNUM(j, "wx_anim", c.wx_anim);
     FNUM(j, "wx_color_mode", c.wx_color_mode);  // range is enforced by flights_cfg_set
     fcfg_apply_color(cJSON_GetObjectItem(j, "wx_color"), c.wx_color_rgb);
@@ -1073,6 +1086,8 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "clock_tap", u.clock_tap);
     cJSON_AddNumberToObject(o, "clock_pos", u.clock_pos);
     cJSON_AddNumberToObject(o, "radar_clock_pos", u.radar_clock_pos);
+    cJSON_AddNumberToObject(o, "awake_clock_size", u.awake_clock_size);
+    cJSON_AddNumberToObject(o, "bounce_speed", u.bounce_speed);
     cJSON_AddNumberToObject(o, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];
@@ -1090,8 +1105,11 @@ static esp_err_t ui_get_h(httpd_req_t *req)
     return send_json(req, ui_to_json());
 }
 
-static void ui_apply_json(cJSON *j, ui_cfg_t *up)
+// Returns NULL, or the reason a value was refused (nothing is applied then).
+static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
 {
+    if (!num_in_range(j, "awake_clock_size", 0, 3)) return "awake_clock_size: 0 to 3";
+    if (!num_in_range(j, "bounce_speed", UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX)) return "bounce_speed: 25 to 250";
     ui_cfg_t u = *up;
     NUMI(j, "tz", u.tz);
     NUMI(j, "clock_24h", u.clock_24h);
@@ -1124,6 +1142,8 @@ static void ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "clock_tap", u.clock_tap);
     NUMI(j, "clock_pos", u.clock_pos);
     NUMI(j, "radar_clock_pos", u.radar_clock_pos);
+    NUMI(j, "awake_clock_size", u.awake_clock_size);
+    NUMI(j, "bounce_speed", u.bounce_speed);
     NUMI(j, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];
@@ -1131,6 +1151,7 @@ static void ui_apply_json(cJSON *j, ui_cfg_t *up)
         NUMI(j, key, u.bg_dim[i]);
     }
     *up = u;
+    return NULL;
 }
 
 static esp_err_t ui_post_h(httpd_req_t *req)
@@ -1140,8 +1161,9 @@ static esp_err_t ui_post_h(httpd_req_t *req)
     if (!j) return ESP_OK;  // read_json has answered
     ui_cfg_t u;
     uicfg_get(&u);
-    ui_apply_json(j, &u);
+    const char *bad = ui_apply_json(j, &u);
     cJSON_Delete(j);
+    if (bad) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, bad);
     const esp_err_t ur = uicfg_update(&u);
     if (ur != ESP_OK) return send_save_err(req, ur, "display settings");
     launcher_refresh_brightness();
@@ -1664,6 +1686,7 @@ static cJSON *cal_to_json(bool with_status)
     cJSON_AddBoolToObject(o, "enabled", c.enabled);
     cJSON_AddBoolToObject(o, "wake_screen", c.wake_screen);
     cJSON_AddNumberToObject(o, "lead_min", c.lead_min);
+    cJSON_AddNumberToObject(o, "lead2_min", c.lead2_min);
     cJSON_AddNumberToObject(o, "refresh_min", c.refresh_min);
     cJSON_AddBoolToObject(o, "quiet_on", c.quiet_on);
     cJSON_AddNumberToObject(o, "quiet_from", c.quiet_from);
@@ -1693,15 +1716,19 @@ static cJSON *cal_to_json(bool with_status)
 }
 
 // Absent URL keeps the stored one, a non-empty string replaces it, clear_url_N empties it.
-static esp_err_t cal_apply_json(cJSON *j)
+static esp_err_t cal_apply_json_why(cJSON *j, const char **why)
 {
     cal_cfg_t c;
     calfeed_get(&c);
     cJSON *v;
+    *why = NULL;
     if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "enabled"))) c.enabled = cJSON_IsTrue(v);
     if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "wake_screen"))) c.wake_screen = cJSON_IsTrue(v);
     if (cJSON_IsBool(v = cJSON_GetObjectItem(j, "quiet_on"))) c.quiet_on = cJSON_IsTrue(v);
     NUMI(j, "lead_min", c.lead_min);
+    if (!num_in_range(j, "lead2_min", 0, 59)) { *why = "lead2_min: 0 to 59"; return ESP_ERR_INVALID_ARG; }
+    NUMI(j, "lead2_min", c.lead2_min);
+    if (c.lead2_min && c.lead2_min >= c.lead_min) { *why = "lead2_min: must be shorter than lead_min (0 = off)"; return ESP_ERR_INVALID_ARG; }
     NUMI(j, "refresh_min", c.refresh_min);
     NUMI(j, "quiet_from", c.quiet_from);
     NUMI(j, "quiet_to", c.quiet_to);
@@ -1719,6 +1746,12 @@ static esp_err_t cal_apply_json(cJSON *j)
     return calfeed_set(&c);  // the component sanitizes (lead 1..60, refresh 2..60, hours 0..23)
 }
 
+static esp_err_t cal_apply_json(cJSON *j)  // backup restore
+{
+    const char *why;
+    return cal_apply_json_why(j, &why);
+}
+
 static esp_err_t cal_get_h(httpd_req_t *req)
 {
     AUTH();
@@ -1730,8 +1763,10 @@ static esp_err_t cal_post_h(httpd_req_t *req)
     AUTH();
     cJSON *j = read_json(req);
     if (!j) return ESP_OK;  // read_json has answered
-    const esp_err_t r = cal_apply_json(j);
+    const char *why;
+    const esp_err_t r = cal_apply_json_why(j, &why);
     cJSON_Delete(j);
+    if (why) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
     if (r != ESP_OK) return send_save_err(req, r, "calendar settings");
     return send_json(req, cal_to_json(true));
 }
@@ -2049,7 +2084,7 @@ static esp_err_t restore_ui(cJSON *part)
 {
     ui_cfg_t u;
     uicfg_get(&u);
-    ui_apply_json(part, &u);
+    if (ui_apply_json(part, &u)) return ESP_ERR_INVALID_ARG;
     return uicfg_update(&u);
 }
 
@@ -2202,7 +2237,42 @@ static esp_err_t defaults_post_h(httpd_req_t *req)
     return send_json(req, res);
 }
 
+// Same flushes as the on-device Restart row; the timer lets the answer leave before the board goes down.
+static esp_err_t restart_post_h(httpd_req_t *req)
+{
+    AUTH();
+    static esp_timer_handle_t t;
+    if (!t) {
+        const esp_timer_create_args_t a = {.callback = restart_cb, .name = "panel_restart"};
+        const esp_err_t er = esp_timer_create(&a, &t);
+        if (er != ESP_OK) {
+            ESP_LOGW(TAG, "restart timer failed: %s", esp_err_to_name(er));
+            return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Restart failed");
+        }
+    }
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    const esp_err_t r = send_json(req, o);
+    ESP_LOGI(TAG, "restart requested from the panel");
+    esp_timer_start_once(t, 1000000);
+    return r;
+}
+
+// The Settings "Sound test" row's sound; the player runs in its own task, so the handler returns at once.
+static esp_err_t sound_test_post_h(httpd_req_t *req)
+{
+    AUTH();
+    const bool avail = sound_available();
+    if (avail) sound_play_womp();
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", true);
+    cJSON_AddBoolToObject(o, "available", avail);
+    return send_json(req, o);
+}
+
 static const httpd_uri_t URIS[] = {
+    {.uri = "/api/restart", .method = HTTP_POST, .handler = restart_post_h},
+    {.uri = "/api/sound/test", .method = HTTP_POST, .handler = sound_test_post_h},
     {.uri = "/api/status", .method = HTTP_GET, .handler = status_get_h},
     {.uri = "/api/settings", .method = HTTP_GET, .handler = settings_get_h},
     {.uri = "/api/settings", .method = HTTP_POST, .handler = settings_post_h},

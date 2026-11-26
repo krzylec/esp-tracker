@@ -28,7 +28,7 @@ static const char *TAG = "calfeed";
 #define TASK_CORE 0
 #define RETRY_BASE_S 30               // back-off after a failed sync: 30 s, 60 s, ... up to refresh_min
 #define RETRY_MAX_SHIFT 5
-#define NOTIFIED_RING 32
+#define NOTIFIED_RING 64  // two keys per event (one per reminder stage)
 #define MAX_PER_TICK 8
 #define HTTPS_PREFIX "https://"
 #define ICS_MAGIC "BEGIN:VCALENDAR"
@@ -89,7 +89,7 @@ static void sanitize(cal_cfg_t *c)
     if (c->refresh_min < 2 || c->refresh_min > 60) c->refresh_min = DEF_REFRESH_MIN;
     if (c->quiet_from > 23) c->quiet_from = DEF_QUIET_FROM;
     if (c->quiet_to > 23) c->quiet_to = DEF_QUIET_TO;
-    c->reserved = 0;
+    if (c->lead2_min >= c->lead_min || c->lead2_min > 59) c->lead2_min = 0;  // off, or not before the first reminder
     for (int i = 0; i < CAL_SRC_COUNT; i++) {
         c->url[i][CAL_URL_MAX - 1] = 0;
         if (!url_valid(c->url[i])) memset(c->url[i], 0, CAL_URL_MAX);
@@ -461,18 +461,39 @@ static bool in_quiet(const cal_cfg_t *c, int hour)
     return hour >= c->quiet_from || hour < c->quiet_to;   // wraps past midnight
 }
 
-static bool ring_has(uint32_t id)
+// Each reminder stage of an event has its own key in the ring (stage 2 flips the bits, so it never equals a stage 1 id).
+static uint32_t ring_key(uint32_t id, int stage) { return stage == 2 ? ~id : id; }
+
+static bool ring_has(uint32_t key)
 {
     for (int i = 0; i < s_ring_n; i++)
-        if (s_ring[i] == id) return true;
+        if (s_ring[i] == key) return true;
     return false;
 }
 
-static void ring_add(uint32_t id)
+static void ring_add(uint32_t key)
 {
-    s_ring[s_ring_pos] = id;
+    s_ring[s_ring_pos] = key;
     s_ring_pos = (s_ring_pos + 1) % NOTIFIED_RING;
     if (s_ring_n < NOTIFIED_RING) s_ring_n++;
+}
+
+// Which reminder of `e` is due now (0 = none), marking it as sent; the caller has checked the lead window. Both lead times
+// already passed (event added late, or quiet hours just ended): one notification, both stages marked. Called under s_mx.
+static int reminder_stage(const cal_cfg_t *cfg, const cal_event_t *e, int64_t now)
+{
+    const bool late = cfg->lead2_min > 0 && now >= e->start - cfg->lead2_min * 60;  // the second reminder time has been reached
+    if (!ring_has(ring_key(e->id, 1))) {
+        ring_add(ring_key(e->id, 1));
+        if (!late) return 1;
+        ring_add(ring_key(e->id, 2));  // both times passed at once: one notification, the second stage is spent too
+        return 2;
+    }
+    if (late && !ring_has(ring_key(e->id, 2))) {
+        ring_add(ring_key(e->id, 2));
+        return 2;
+    }
+    return 0;
 }
 
 // Past events stay cached for the Calendar app (month view) for CAL_PAST_DAYS; older ones go.
@@ -496,6 +517,7 @@ static void check_notifications(const cal_cfg_t *cfg)
     const int32_t off = cal_local_offset(&lt, now);
     const bool quiet = in_quiet(cfg, lt.tm_hour);
     cal_event_t due[MAX_PER_TICK];
+    uint8_t due_stage[MAX_PER_TICK];
     int nd = 0;
     xSemaphoreTake(s_mx, portMAX_DELAY);
     prune_past(local_midnight(now, off));
@@ -504,9 +526,11 @@ static void check_notifications(const cal_cfg_t *cfg)
             const cal_event_t *e = &s_ev[i][j];
             if (e->all_day) continue;   // a whole-day entry has no start time to announce
             // Only events inside [start - lead, start + grace]: earlier events of today are cached but never announced.
-            if (now < e->start - cfg->lead_min * 60 || now > e->start + CAL_PAST_GRACE_S || ring_has(e->id)) continue;
-            due[nd++] = *e;
-            ring_add(e->id);
+            if (now < e->start - cfg->lead_min * 60 || now > e->start + CAL_PAST_GRACE_S) continue;
+            const int stage = reminder_stage(cfg, e, now);
+            if (!stage) continue;
+            due[nd] = *e;
+            due_stage[nd++] = (uint8_t)stage;
         }
     }
     xSemaphoreGive(s_mx);
@@ -516,6 +540,7 @@ static void check_notifications(const cal_cfg_t *cfg)
         char hhmm[8] = "--:--";
         if (gmtime_r(&local, &et)) snprintf(hhmm, sizeof(hhmm), "%02d:%02d", et.tm_hour, et.tm_min);
         calfeed_fold_ascii(due[k].title);   // due[] is a private copy; the device fonts are ASCII only
+        ESP_LOGI(TAG, "reminder %u sent for event %08x", (unsigned)due_stage[k], (unsigned)due[k].id);
         notify_push(hhmm, due[k].title, cfg->wake_screen);
     }
 }
