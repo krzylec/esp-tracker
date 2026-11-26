@@ -29,8 +29,9 @@ static uint32_t s_base_ms = 40;  // wanted frame period for the current mode
 static uint32_t s_cur_ms = 40;   // period set on the frame timer
 static int s_render_ema_us;      // smoothed render time
 static uint32_t s_fps_frames;    // rendered frames (the statistics overlay turns the difference into fps)
-#define TRAIL_OPA_MAX 255         // at the aircraft; the trail fades to zero at its tail (draw_trail_segment)
-#define TRAIL_FADE_STEPS 3        // pieces per segment for the smooth fade (1 with many aircraft in view, see lod)
+#define TRAIL_OPA_MAX 255         // at the aircraft; the trail fades to zero at its tail (trail_line)
+#define TRAIL_LOD_ICONS 70        // with more aircraft than this the plain dots beyond the nearest ones get no trail
+#define TRAIL_RECT_PAD 4          // dirty rectangle margin around a trail: 2 px line plus the anti-aliased edge
 #define TRAIL_THICK_FROM_NM 100   // from this radius a 1 px trail vanishes next to the 5-9 px point spacing: draw 2 px
 #define FRAME_MS 40       // animation frame period while the sweep runs (10 fps; the screensaver and idle views use less)
 #define CANVAS_SIZE 466   // the whole screen
@@ -897,20 +898,88 @@ static void update_label_set(void)
     }
 }
 
-// One trail segment (index seg of n, 0 = the oldest) drawn as `steps` pieces whose opacity falls continuously from the aircraft to zero at the
-// tail end, so the trail fades out instead of ending in a visible cut when its oldest point drops off. The ease-out curve t * (2 - t) keeps most
-// of the trail bright. The pieces share their end points, so the line stays closed.
-static void draw_trail_segment(lv_layer_t *layer, lv_draw_line_dsc_t *tl, int x1, int y1, int x2, int y2, int seg, int n, int steps)
+// ---- trails, drawn straight into the canvas buffer like the icons. A trail fades continuously from the aircraft to zero at its tail, so it
+// does not end in a visible cut when the oldest point drops off. Doing that with one lv_draw_line per piece cost 250-400 ms per frame with 38
+// aircraft (7 frames per 5 s); this rasterizer needs well under a millisecond for the same picture.
+static void trail_put(uint16_t *cbuf, int x, int y, uint16_t col, uint32_t cov, uint32_t opa)
 {
-    for (int j = 0; j < steps; j++) {
-        const float t = ((float)(seg * steps + j) + 0.5f) / (float)(n * steps);  // 0 at the tail end, 1 at the aircraft
-        tl->opa = (lv_opa_t)lroundf(TRAIL_OPA_MAX * t * (2.0f - t));
-        if (tl->opa == LV_OPA_TRANSP) continue;
-        tl->p1.x = x1 + (x2 - x1) * j / steps;
-        tl->p1.y = y1 + (y2 - y1) * j / steps;
-        tl->p2.x = x1 + (x2 - x1) * (j + 1) / steps;
-        tl->p2.y = y1 + (y2 - y1) * (j + 1) / steps;
-        lv_draw_line(layer, tl);
+    if ((unsigned)x >= CANVAS_SIZE || (unsigned)y >= CANVAS_SIZE) return;
+    uint32_t al = (cov * opa + 1023) >> 11;  // coverage 0..255 and opacity 0..255 -> blend weight 0..32
+    if (al > 32) al = 32;
+    if (al) {
+        uint16_t *p = cbuf + y * CANVAS_SIZE + x;
+        *p = blend565(*p, col, al);
+    }
+}
+
+// Anti-aliased (Wu) line; the opacity runs linearly from o0 at the first point to o1 at the last. `thick` makes it 2 px wide.
+static void trail_line(uint16_t *cbuf, int x0, int y0, int x1, int y1, uint16_t col, uint32_t o0, uint32_t o1, bool thick)
+{
+    const bool steep = abs(y1 - y0) > abs(x1 - x0);
+    if (steep) { int t = x0; x0 = y0; y0 = t; t = x1; x1 = y1; y1 = t; }  // walk along the longer axis
+    if (x0 > x1) {
+        int t = x0; x0 = x1; x1 = t;
+        t = y0; y0 = y1; y1 = t;
+        const uint32_t o = o0; o0 = o1; o1 = o;
+    }
+    const int dx = x1 - x0;
+    const int32_t grad = dx ? (int32_t)(((int64_t)(y1 - y0) << 16) / dx) : 0;  // 16.16 fixed point
+    int32_t yy = (int32_t)y0 << 16;
+    for (int x = x0; x <= x1; x++, yy += grad) {
+        const uint32_t opa = dx ? (o0 * (uint32_t)(x1 - x) + o1 * (uint32_t)(x - x0)) / (uint32_t)dx : o1;
+        const int y = yy >> 16;
+        const uint32_t f = (uint32_t)(yy >> 8) & 0xff;  // coverage that spills onto the next row
+        const uint32_t rows[3] = {255 - f, thick ? 255u : f, thick ? f : 0u};
+        for (int r = 0; r < 3; r++) {
+            if (!rows[r]) continue;
+            if (steep) trail_put(cbuf, y + r, x, col, rows[r], opa);
+            else trail_put(cbuf, x, y + r, col, rows[r], opa);
+        }
+    }
+}
+
+static uint32_t trail_opacity(int point, int n)  // 0 at the tail end, TRAIL_OPA_MAX at the aircraft; ease-out keeps most of the trail bright
+{
+    const float t = (float)point / (float)n;
+    return (uint32_t)lroundf(TRAIL_OPA_MAX * t * (2.0f - t));
+}
+
+static void draw_trails(uint16_t *cbuf, const radar_look_t *lk, int cx, int cy, float scale, int radius, bool lod, rect_t *cur, int *cur_n)
+{
+    const bool thick = radius >= TRAIL_THICK_FROM_NM;
+    for (int i = 0; i < s_f.count; i++) {
+        const aircraft_t *a = &s_f.list[i];
+        if (!a->trail_n) continue;
+        if (lod && i >= TRAIL_LOD_ICONS && !s_lab[i]) continue;  // no trails for the plain dots (beyond the nearest ones)
+        const uint32_t rgb = aircraft_color(a);
+        const uint16_t col = (uint16_t)(((rgb >> 8) & 0xF800) | ((rgb >> 5) & 0x07E0) | ((rgb >> 3) & 0x001F));
+        int cur_x, cur_y;
+        to_screen(a, cx, cy, scale, s_cfg.smooth, &cur_x, &cur_y);
+        // the feed keeps the longer of the two lengths; this look draws only its own number of the newest points
+        const int tn = a->trail_n < *lk->trails ? a->trail_n : *lk->trails;
+        if (tn < 1) continue;
+        const int t0 = a->trail_n - tn;
+        int px = 0, py = 0;
+        int bx1 = 32767, by1 = 32767, bx2 = -1, by2 = -1;
+        for (int k = 0; k <= tn; k++) {
+            int x, y;
+            if (k < tn) {
+                x = cx + (int)lroundf(a->trail[t0 + k].east * scale);
+                y = cy - (int)lroundf(a->trail[t0 + k].north * scale);
+            } else {
+                x = cur_x;
+                y = cur_y;
+            }
+            if (x < bx1) bx1 = x;
+            if (x > bx2) bx2 = x;
+            if (y < by1) by1 = y;
+            if (y > by2) by2 = y;
+            if (k > 0) trail_line(cbuf, px, py, x, y, col, trail_opacity(k - 1, tn), trail_opacity(k, tn), thick);
+            px = x;
+            py = y;
+        }
+        const int pad = TRAIL_RECT_PAD;
+        add_dyn(cur, cur_n, bx1 - pad, by1 - pad, bx2 + pad, by2 + pad);
     }
 }
 
@@ -1051,6 +1120,7 @@ void flights_render_radar(void)
     update_label_set();
 
     draw_canvas_clock(cur, &cur_n);
+    if (shows(RADAR_I_AIRCRAFT) && shows(RADAR_I_TRAILS)) draw_trails((uint16_t *)s_cbuf, &lk, cx, cy, scale, radius, lod, cur, &cur_n);  // under the icons
 
     // --- aircraft icons: cached sprite masks blended straight into the canvas (far ones first, near ones on top)
     static int16_t s_ax[FLIGHTS_MAX], s_ay[FLIGHTS_MAX];
@@ -1136,42 +1206,6 @@ void flights_render_radar(void)
     lv_draw_arc_dsc_t arc;
     lv_draw_arc_dsc_init(&arc);
     arc.start_angle = 0; arc.end_angle = 360;
-
-    // --- trails
-    if (show_ac && shows(RADAR_I_TRAILS)) {
-        for (int i = 0; i < s_f.count; i++) {
-            const aircraft_t *a = &s_f.list[i];
-            if (!a->trail_n) continue;
-            if (lod && i >= 70 && !s_lab[i]) continue;  // no trails for the plain dots (beyond the 70 nearest)
-            lv_draw_line_dsc_t tl;
-            lv_draw_line_dsc_init(&tl);
-            tl.width = radius >= TRAIL_THICK_FROM_NM ? 2 : 1;
-            tl.color = lv_color_hex(aircraft_color(a));
-            int px = 0, py = 0, cur_x, cur_y;
-            int bx1 = 32767, by1 = 32767, bx2 = -1, by2 = -1;
-            to_screen(a, cx, cy, scale, s_cfg.smooth, &cur_x, &cur_y);
-            // the feed keeps the longer of the two lengths; this look draws only its own number of the newest points
-            const int tn = a->trail_n < *lk.trails ? a->trail_n : *lk.trails;
-            const int t0 = a->trail_n - tn;
-            for (int k = 0; k <= tn; k++) {
-                int x, y;
-                if (k < tn) {
-                    x = cx + (int)lroundf(a->trail[t0 + k].east * scale);
-                    y = cy - (int)lroundf(a->trail[t0 + k].north * scale);
-                } else {
-                    x = cur_x; y = cur_y;
-                }
-                if (x < bx1) bx1 = x;
-                if (x > bx2) bx2 = x;
-                if (y < by1) by1 = y;
-                if (y > by2) by2 = y;
-                if (k > 0) draw_trail_segment(layer, &tl, px, py, x, y, k - 1, tn, lod ? 1 : TRAIL_FADE_STEPS);
-                px = x; py = y;
-            }
-            const int pad = tl.width + 1;  // line half width plus the anti-aliased edge
-            add_dyn(cur, &cur_n, bx1 - pad, by1 - pad, bx2 + pad, by2 + pad);
-        }
-    }
 
     // --- selection / alert rings and labels (few objects, drawn with LVGL)
     for (int i = s_f.count - 1; i >= 0; i--) {
