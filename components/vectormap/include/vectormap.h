@@ -13,6 +13,7 @@ extern "C" {
 #define VM_F_LINES    2u  // (dim mode) coastline + country borders
 #define VM_F_AIRPORTS 4u  // (dim mode) airport markers + ICAO codes
 #define VM_F_CITIES   8u  // (dim mode) city dots + names
+#define VM_F_NOFILL   16u // skip lake / built-up area fills (outlines stay): the lines sit on a photo without tinting it
 
 typedef struct {
     int16_t x, y;

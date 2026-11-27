@@ -35,7 +35,34 @@ int wx_color_preset_find(const flight_cfg_t *f)
     return -1;
 }
 
-const uint16_t NM_LIMIT_PRESETS[] = {0, 100, 150, 250, 400, 500, 750, 1000, 1500, 2000};
+static const struct { uint8_t kind; const char *name; } MAP_KINDS[] = {  // cycle order of the Map type rows
+    {MAPK_VECTOR, "Vector"}, {MAPK_TILES, "Satellite"}, {MAPK_BOTH, "Satellite + lines"},
+};
+#define MAP_KIND_N ((int)(sizeof(MAP_KINDS) / sizeof(MAP_KINDS[0])))
+static const char *const MAP_PRESET_NAMES[MAP_PRESET_COUNT] = {  // indexed by MAP_PRESET_*
+    [MAP_PRESET_VDARK] = "Very dark", [MAP_PRESET_DARK] = "Dark", [MAP_PRESET_NORMAL] = "Normal",
+    [MAP_PRESET_LIGHT] = "Light", [MAP_PRESET_VLIGHT] = "Very light", [MAP_PRESET_CUSTOM] = "Custom",
+};
+
+const char *set_map_kind_name(uint8_t kind)
+{
+    for (int i = 0; i < MAP_KIND_N; i++) if (MAP_KINDS[i].kind == kind) return MAP_KINDS[i].name;
+    return MAP_KINDS[0].name;  // a removed or unknown value is shown (and treated by the core) as Vector
+}
+
+uint8_t set_map_kind_next(uint8_t kind)
+{
+    int cur = 0;
+    for (int i = 0; i < MAP_KIND_N; i++) if (MAP_KINDS[i].kind == kind) cur = i;
+    return MAP_KINDS[(cur + 1) % MAP_KIND_N].kind;
+}
+
+const char *set_map_preset_name(uint8_t preset)
+{
+    return MAP_PRESET_NAMES[preset < MAP_PRESET_COUNT ? preset : MAP_PRESET_NORMAL];
+}
+
+const uint16_t NM_LIMIT_PRESETS[] ={0, 100, 150, 250, 400, 500, 750, 1000, 1500, 2000};
 const int NM_LIMIT_PRESET_N = (int)(sizeof(NM_LIMIT_PRESETS) / sizeof(NM_LIMIT_PRESETS[0]));
 
 int nm_limit_preset_index(uint16_t nm)
@@ -128,8 +155,8 @@ void set_page_radar_map(void)
     flight_cfg_t f = set_cf();
     row_back();
     row_text("Map background", MAP_NAME[f.map_mode > 2 ? 0 : f.map_mode], A_MAPMODE);
-    row_text("Map type", f.map_kind == MAPK_TILES ? "Satellite" : "Vector", A_MAPKIND);
-    if (f.map_kind != MAPK_VECTOR) row_text("Download map now", ">", A_MAPDL);  // brightness: Radar look, per mode
+    row_text("Map type", set_map_kind_name(f.map_kind), A_MAPKIND);  // the awake radar; the screensaver one is on its Radar look page
+    if (f.map_kind != MAPK_VECTOR || f.saver_map_kind != MAPK_VECTOR) row_text("Download map now", ">", A_MAPDL);  // brightness: Radar look, per mode
     row_text("Map lines and layers", ">", NAV(P_MAPLOOK, LOOK_AWAKE));
 }
 
@@ -165,7 +192,10 @@ void set_page_radar_look(void)
     row_text("Radar theme", vm_theme_get(*lk.theme)->name, A_THEME);
     row_slider(saver_look ? "Rings, map and clock" : "Rings and compass", SL_DETAIL, SAVER_DETAIL_MIN, SAVER_DETAIL_MAX,
                saver_look ? u.saver_detail : f.radar_detail);
-    if (f.map_kind != MAPK_VECTOR) row_slider("Map brightness", SL_MAPBRIGHT, 40, 250, *lk.map_bright < 40 ? 150 : *lk.map_bright);
+    if (saver_look) row_text("Map type", set_map_kind_name(*lk.map_kind), A_SAVER_MAPKIND);
+    row_text("Map brightness", set_map_preset_name(*lk.map_preset), A_MAPPRESET);
+    if (*lk.map_preset == MAP_PRESET_CUSTOM && *lk.map_kind != MAPK_VECTOR)
+        row_slider("Photo brightness", SL_MAPBRIGHT, 40, 250, *lk.map_bright < 40 ? 150 : *lk.map_bright);
     row_slider("Weather opacity", SL_WXOP, 20, 100, *lk.wx_opacity < 20 ? 60 : *lk.wx_opacity);
     row_text("Clock on the radar", SET_CLK_SIZE[(saver_look ? u.saver_clock_size : u.awake_clock_size) & 3],
              saver_look ? A_SAVER_CLK : A_AWAKE_CLK);
@@ -196,6 +226,7 @@ void set_page_radar_labels(void)
     row_text("Label rank", LABELRANK_NAME[f.label_rank > 3 ? 0 : f.label_rank], A_LABELRANK);
     row_nm_limit("Hide labels beyond", f.label_max_nm, A_LABEL_MAX_NM);
     row_nm_limit("Hide map names beyond", f.names_max_nm, A_NAMES_MAX_NM);
+    row_text("Open details", f.detail_open == DETAIL_OPEN_TAP ? "Tap" : "Long press", A_DETAIL_OPEN);
     snprintf(b, sizeof(b), "%d", *lk.icon_size);
     row_text("Icon size", b, A_ICON_SIZE);
     if ((saver_look ? u.saver_items : f.radar_items) & RADAR_I_RINGS) {
@@ -227,7 +258,8 @@ void set_page_maplook(void)
     row_back();
     row_info(saver_look ? "Map of the screensaver" : "Map of the awake radar", UI_COL_MUTED);
     const radar_look_t lk = flights_look(&f, saver_look);
-    row_slider("Overall line brightness", SL_LINEBRIGHT, 20, 200, *lk.line_bright < 20 ? 100 : *lk.line_bright);
+    if (*lk.map_preset == MAP_PRESET_CUSTOM && *lk.map_kind != MAPK_TILES)  // the presets set the line brightness themselves
+        row_slider("Overall line brightness", SL_LINEBRIGHT, 20, 200, *lk.line_bright < 20 ? 100 : *lk.line_bright);
     snprintf(b, sizeof(b), "%d", *lk.line_width < 1 || *lk.line_width > 3 ? 2 : *lk.line_width);
     row_text("Line width", b, A_LINEWIDTH);
     if (saver_look) {
@@ -244,7 +276,7 @@ void set_page_maplayers(void)
     const radar_look_t lk = flights_look(&f, g_set.ctx == LOOK_SAVER);
     row_back();
     for (int i = 0; i < VM_L_COUNT; i++) row_switch(vm_layer_name(i), SW_LAYER0 + i, (*lk.map_layers >> i) & 1);
-    row_text("Layer brightness", ">", NAV(P_LAYERB, g_set.ctx));
+    if (*lk.map_preset == MAP_PRESET_CUSTOM && *lk.map_kind != MAPK_TILES) row_text("Layer brightness", ">", NAV(P_LAYERB, g_set.ctx));
 }
 
 _Static_assert(FLIGHT_LAYER_N == VM_L_COUNT, "one brightness per map layer");

@@ -531,7 +531,7 @@ static void draw_runways(const view_t *v, int view_nm, const vm_theme_t *th, int
 }
 
 // all records of one ring kind: soft fill and optional outline; returns the number of rings drawn
-static int draw_rings(const view_t *v, int kind, uint16_t fill, int alpha, int outline_style, const palette_t *pal)
+static int draw_rings(const view_t *v, int kind, uint16_t fill, int alpha, int outline_style, const palette_t *pal, bool do_fill)
 {
     int drawn = 0;
     for (uint32_t i = s_first[kind]; i < s_first[kind + 1]; i++) {
@@ -540,8 +540,10 @@ static int draw_rings(const view_t *v, int kind, uint16_t fill, int alpha, int o
         int ext = (rd16(r + 6) - rd16(r + 2)) * 100;  // 1e-4 degree
         int exty = (rd16(r + 8) - rd16(r + 4)) * 100;
         if (ext < v->thr && exty < v->thr) continue;  // smaller than a pixel
-        int n = ring_collect(v, r);
-        if (n >= 3) fill_ring(v, n, fill, alpha);
+        if (do_fill) {
+            int n = ring_collect(v, r);
+            if (n >= 3) fill_ring(v, n, fill, alpha);
+        }
         if (outline_style >= 0) draw_poly(v, r, outline_style, pal, true);
         drawn++;
     }
@@ -555,6 +557,7 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
     const int64_t t_start_us = esp_timer_get_time();
     int urban_drawn = 0;
     const bool dim = (flags & VM_F_DIM) != 0;
+    const bool fills = (flags & VM_F_NOFILL) == 0;
     if (max_labels > VM_MAX_LABELS) max_labels = VM_MAX_LABELS;
     if (!labels) max_labels = 0;
 
@@ -597,9 +600,9 @@ int vectormap_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double
         // level of detail by view radius; fills first, then lines from faint to bright; each layer can be switched off
         // built-up areas (simplified, size-limited rings from the data builder) belong to the city layer; water is drawn over them
         if ((s_layers & VM_L_CITY) && view_nm <= URBAN_MAX_NM)
-            urban_drawn = draw_rings(&v, K_URBAN, vm_col565(th->urban_fill, ep[VM_LI_CITY]), URBAN_FILL_ALPHA, ST_URBAN_OUT, &pal);
+            urban_drawn = draw_rings(&v, K_URBAN, vm_col565(th->urban_fill, ep[VM_LI_CITY]), URBAN_FILL_ALPHA, ST_URBAN_OUT, &pal, fills);
         if ((s_layers & VM_L_LAKE) && view_nm <= 250)
-            draw_rings(&v, K_LAKE, vm_col565(th->lake_fill, ep[VM_LI_LAKE]), LAKE_FILL_ALPHA, ST_LAKE_OUT, &pal);
+            draw_rings(&v, K_LAKE, vm_col565(th->lake_fill, ep[VM_LI_LAKE]), LAKE_FILL_ALPHA, ST_LAKE_OUT, &pal, fills);
         if ((s_layers & VM_L_RIVER) && view_nm <= 250) draw_kind(&v, K_RIVER, ST_RIVER, &pal);
         if ((s_layers & VM_L_ROAD) && view_nm <= 100) draw_kind(&v, K_ROAD, ST_ROAD, &pal);
         if ((s_layers & VM_L_ADMIN) && view_nm <= 500) draw_kind(&v, K_ADMIN1, ST_ADMIN, &pal);

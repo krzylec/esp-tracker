@@ -222,10 +222,11 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <label>Show the map under the aircraft</label>
     <select id="fc_map_mode"><option value="0">Off</option><option value="1">After I wake the screen (default)</option><option value="2">Always</option></select>
     <label>Map type</label>
-    <select id="fc_map_kind"><option value="2">Vector (default, offline, no download)</option><option value="1">Satellite photo (downloaded once)</option></select>
+    <select id="fc_map_kind"><option value="2">Vector (default, offline, no download)</option><option value="1">Satellite photo (downloaded once)</option><option value="3">Satellite photo + vector lines</option></select>
+    <p class="mut">This is the map of the awake radar. The screensaver has its own map type under Screensaver radar.</p>
     <p class="mut" id="vecnote">The vector map is built into the firmware: coastlines, country borders, big cities and airports. No internet needed. Map data: Natural Earth and OurAirports (public domain).</p>
     <div id="tilesopts">
-    <p class="mut">Photo brightness is set per mode under Awake radar and Screensaver radar. The photo carries no text, so the radar draws its own city and airport names on it. Switching to it downloads the map for your location once (about 70-90 small tiles, 2 MB of the board flash).</p>
+    <p class="mut">Map brightness is set per look under Awake radar and Screensaver radar. The photo carries no text, so the radar draws its own city and airport names on it; with "Satellite photo + vector lines" the lines (borders, roads, coastlines) are drawn over it. Switching to it downloads the map for your location once (about 70-90 small tiles, 2 MB of the board flash).</p>
     <p class="mut">Tiles are downloaded one at a time, only for the visible area, and stored in the board's flash, so a view you have seen before appears instantly and offline. The photo is kept in color and dimmed by the brightness slider for the AMOLED. Imagery: Esri, Maxar, Earthstar Geographics and the GIS User Community.</p>
     </div>
   </details>
@@ -261,6 +262,9 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <label>Hide map names beyond</label>
     <select id="fc_names_max_nm" class="nmlim"></select>
     <p class="mut">City names and airport codes disappear when zoomed out further than this; the dots stay. Off = always show.</p>
+    <label>Open aircraft details</label>
+    <select id="fc_detail_open"><option value="0">Long press</option><option value="1">Tap</option></select>
+    <p class="mut">Long press: hold your finger on an aircraft for about half a second. Tap on empty space always closes the details.</p>
     <label>Smooth motion</label>
     <select id="fc_smooth"><option value="0">Off</option><option value="1">Normal</option><option value="2">High</option><option value="3">Max</option></select>
     <p class="mut">Off: aircraft jump at each update. Normal: they glide. High / Max: also smooth turns, fades and a faster redraw (more CPU).</p>
@@ -606,7 +610,9 @@ function fill(s){cur=s;
 // The look of the radar, one template for both sides (awake: fc_<name>, screensaver: fc_saver_<name>); built before any handler binds to the ids
 function lookHtml(saver){
   const p=saver?'saver_':'',f=k=>'fc_'+p+k,det=saver?'ui_saver_detail':'fc_radar_detail';
-  return `<label>Parts shown on the radar</label><div id="${saver?'ui_saver_items':'fc_radar_items'}"></div>
+  return (saver?`<label>Map type of the screensaver</label><select id="fc_saver_map_kind"><option value="2">Vector lines</option><option value="1">Satellite photo</option><option value="3">Satellite photo + vector lines</option></select>`:'')
+  +`<label>Map brightness</label><select id="${f('map_preset')}"><option value="0">Very dark</option><option value="1">Dark</option><option value="2">Normal</option><option value="3">Light</option><option value="4">Very light</option><option value="5">Custom (sliders in Advanced)</option></select>
+  <label>Parts shown on the radar</label><div id="${saver?'ui_saver_items':'fc_radar_items'}"></div>
   <div class="row"><div><label>Range rings</label><select id="${f('rings')}"><option>1</option><option>2</option><option>3</option><option>4</option></select></div>
   <div><label>Icon size</label><select id="${f('icon_size')}"><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
   <div class="row"><div><label>Labels</label><select id="${f('labels')}"><option value="0">None</option><option value="1">Callsign</option><option value="2">Type</option><option value="3">Altitude</option><option value="4">Callsign + altitude</option></select></div>
@@ -617,7 +623,7 @@ function lookHtml(saver){
   <label>One turn takes <b id="${f('sweep_s')}_v"></b> s</label><input id="${f('sweep_s')}" type="range" min="25" max="60" step="1">
   <label>Color theme (map, rings, labels and sweep)</label><select id="${f('theme')}"></select>
   <label>Rings, compass and labels brightness: <b id="${det}_v"></b>%</label><input id="${det}" type="range" min="20" max="200" step="10">
-  <label>Overall line brightness: <b id="${f('line_bright')}_v"></b>% <span class="mut">(multiplies every layer below)</span></label><input id="${f('line_bright')}" type="range" min="20" max="200" step="10">
+  <div id="${f('lines_row')}"><label>Overall line brightness: <b id="${f('line_bright')}_v"></b>% <span class="mut">(multiplies every layer below)</span></label><input id="${f('line_bright')}" type="range" min="20" max="200" step="10"></div>
   <label>Map line width</label><select id="${f('line_width')}"><option value="1">Thin</option><option value="2">Normal</option><option value="3">Bold</option></select>
   <div id="${f('tiles_row')}"><label>Photo map brightness: <b id="${f('map_bright')}_v"></b>%</label><input id="${f('map_bright')}" type="range" min="40" max="250" step="10"></div>
   <label>Weather overlay opacity: <b id="${f('wx_opacity')}_v"></b>%</label><input id="${f('wx_opacity')}" type="range" min="20" max="100" step="5">
@@ -626,7 +632,7 @@ function lookHtml(saver){
   +(saver?`<div id="saver_vec_box"><label class="chk"><input type="checkbox" id="fc_map_saver"> Map lines (the layers in Advanced apply when on)</label>
   <label class="chk"><input type="checkbox" id="fc_saver_airports"> Airports</label>
   <label class="chk"><input type="checkbox" id="fc_saver_cities"> Cities</label></div>
-  <p class="mut" id="saver_vec_note" style="display:none">These switches need the map background (Map background, not Off) with the vector map type.</p>`:'')}
+  <p class="mut" id="saver_vec_note" style="display:none">These switches need the map background (Map background, not Off) and a screensaver map type with vector lines.</p>`:'')}
 $('look_awake').innerHTML=lookHtml(false);$('look_saver').innerHTML=lookHtml(true);
 // hint for both looks, shown once at the top of the first
 $('look_awake').insertAdjacentHTML('afterbegin','<p class="mut">To draw no rings at all, untick "Range rings" (the cross, the outer edge and the distance labels go with it).</p>');
@@ -634,14 +640,18 @@ $('look_awake').insertAdjacentHTML('afterbegin','<p class="mut">To draw no rings
 const itemOn=(box,name)=>{const i=RADAR_ITEMS.indexOf(name),x=i<0?null:document.querySelector('#'+box+' input[data-bit="'+i+'"]');return x?x.checked:true};
 function dim(id,off){const e=$(id);if(!e)return;e.disabled=off;[e,e.previousElementSibling].forEach(x=>{if(x)x.style.opacity=off?.4:''})}
 function lookDeps(){
-  const mm=$('fc_map_mode').value,vec=$('fc_map_kind').value==='2',wx=$('fc_wx_mode').value;
+  const mm=$('fc_map_mode').value,wx=$('fc_wx_mode').value,saverKind=$('fc_saver_map_kind').value;
   [['','fc_radar_items',wx!=='0'],['saver_','ui_saver_items',wx==='2']].forEach(([p,box,wxOn])=>{
-    $('fc_'+p+'tiles_row').style.display=vec?'none':'block';
+    const kind=p?saverKind:$('fc_map_kind').value,custom=$('fc_'+p+'map_preset').value==='5',layers=$(p?'fc_saver_layers':'fc_layers');
+    // the brightness sliders only apply to the Custom preset; the photo slider needs a photo, the line sliders need lines
+    $('fc_'+p+'tiles_row').style.display=custom&&kind!=='2'?'block':'none';
+    $('fc_'+p+'lines_row').style.display=custom&&kind!=='1'?'block':'none';
+    layers.querySelectorAll('.lbr').forEach(x=>x.style.display=custom&&kind!=='1'?'':'none');
     dim('fc_'+p+'wx_opacity',!wxOn);
     $('fc_'+p+'look_note').textContent=p?(wx==='2'?'':'The weather overlay does not show in the screensaver: set Weather radar overlay to "Awake and screensaver".'):(wx==='0'?'The weather overlay is off (Weather radar overlay).':'');
     dim('fc_'+p+'rings',!itemOn(box,'Range rings'));dim('fc_'+p+'trails',!itemOn(box,'Trails'));
     dim('fc_'+p+'sweep_style',!itemOn(box,'Sweep'));dim('fc_'+p+'sweep_s',!itemOn(box,'Sweep'))});
-  const off=mm==='0'||!vec;$('saver_vec_box').style.opacity=off?.4:'';
+  const off=mm==='0'||saverKind==='1';$('saver_vec_box').style.opacity=off?.4:'';
   ['fc_map_saver','fc_saver_airports','fc_saver_cities'].forEach(id=>$(id).disabled=off);$('saver_vec_note').style.display=off?'block':'none'}
 let RADAR_ITEMS=['Aircraft','Aircraft labels','Trails','Sweep','Range rings','Compass and distances','Own position'];  // replaced by the board's list
 // RADAR_I_* checkboxes (same list for the awake radar and the screensaver): render once, then tick from the mask
@@ -735,7 +745,7 @@ $('snd_test').onclick=async()=>{
 
 
 // ---- flights configuration (radar look, filters, units...) ----
-const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','label_max_nm','names_max_nm','color_mode','icon_size','source','trails','rings','map_mode','map_kind','sweep_style','wx_mode','wx_color_mode','theme','line_width','smooth',
+const FCF={sel:['unit_alt','unit_spd','unit_dist','labels','label_rank','label_max_nm','names_max_nm','detail_open','color_mode','icon_size','source','trails','rings','map_mode','map_kind','map_preset','saver_map_kind','saver_map_preset','sweep_style','wx_mode','wx_color_mode','theme','line_width','smooth',
   'saver_labels','saver_icon_size','saver_trails','saver_rings','saver_sweep_style','saver_theme','saver_line_width'],
  rng:['max_aircraft','demo_count','label_count','sweep_s','alert_nm','wx_opacity','map_bright','line_bright','radar_detail','saver_sweep_s','saver_line_bright','saver_map_bright','saver_wx_opacity','auto_zoom_count'],chk:['auto_zoom','source_strict','hide_ground','hide_vehicles','only_moving','callsign_only','map_saver','saver_airports','saver_cities','wx_anim'],
  txt:['callsigns','custom_url','alt_min_ft','alt_max_ft']};
@@ -747,7 +757,8 @@ NM_LIMIT_KEYS.forEach(k=>{const s=$('fc_'+k);
 function nmLimitLoad(s,v){delete s.dataset.raw;v=Number(v);
   if(!(v>0)){s.value='0';return}
   const p=NM_LIMIT_PRESETS.filter(n=>n<=v).pop()||0;s.value=String(p);if(p!==v)s.dataset.raw=String(Math.round(v))}
-function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2';$('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=t?'none':'block';$('mapdlbox').style.display=t?'block':'none';lookDeps()}
+function mapKindUi(){const k=$('fc_map_kind').value,t=k!=='2'||$('fc_saver_map_kind').value!=='2';  // the photo options and the download concern either look
+  $('tilesopts').style.display=t?'block':'none';$('vecnote').style.display=k!=='1'?'block':'none';$('mapdlbox').style.display=t?'block':'none';lookDeps()}
 // the custom feed URL only matters for the Custom source
 function srcUi(){$('fc_custom_url').style.display=$('fc_source').value==='2'?'block':'none'}
 $('fc_source').addEventListener('change',srcUi);
@@ -780,7 +791,8 @@ LAYER_BOXES.forEach(([id])=>{const box=$(id);
   box.addEventListener('change',e=>{if(e.target.type==='checkbox')lbSync(box)})});
 function fcUpd(){FCF.rng.forEach(k=>{const o=$('fc_'+k+'_v');if(o)o.textContent=k==='alert_nm'?($('fc_'+k).value==='0'?'off':$('fc_'+k).value+' nm'):$('fc_'+k).value})}
 FCF.rng.forEach(k=>$('fc_'+k).oninput=fcUpd);
-$('fc_map_kind').onchange=mapKindUi;
+$('fc_map_kind').onchange=mapKindUi;$('fc_saver_map_kind').onchange=mapKindUi;
+['fc_map_preset','fc_saver_map_preset'].forEach(id=>$(id).addEventListener('change',lookDeps));
 async function loadFcfg(){
   try{const c=await api('/api/flights/config');
     if(c.themes)['fc_theme','fc_saver_theme'].forEach(id=>{$(id).innerHTML=c.themes.map((n,i)=>`<option value="${i}">${esc(n)}</option>`).join('')});

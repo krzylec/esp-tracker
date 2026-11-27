@@ -12,6 +12,7 @@
 #include "flights_icons.h"
 #include "flights_card.h"
 #include "flights_view.h"
+#include "flights_map.h"
 #include "settings.h"
 #include "maptiles.h"
 #include "vectormap.h"
@@ -454,21 +455,13 @@ static void wedge_update(int head, int len)
     s_prev_len = head >= 0 ? len : 0;
 }
 
-// What the static layer shows under the aircraft right now (bit set): the dim raster basemap and/or the crisp vector overlay
-enum { MV_TILES = 1, MV_VECTOR = 2, MV_DIM = 4, MV_SLINES = 8, MV_SAPT = 16, MV_SCITY = 32 };  // the last three: screensaver items
-static int map_view(void)
+static const char *map_kind_name(unsigned kind)
 {
-    if (s_cfg.map_mode == MAP_OFF) return 0;
-    if (!s_in_saver)
-        return s_cfg.map_kind == MAPK_TILES ? MV_TILES : MV_VECTOR;
-    if (s_cfg.map_kind == MAPK_TILES) return s_cfg.map_mode == MAP_ALWAYS ? MV_TILES : 0;
-    // screensaver: dim vector items, each switchable (lines, airports, cities); none selected = no map
-    int sv = 0;
-    if (s_cfg.map_saver || s_cfg.map_mode == MAP_ALWAYS) sv |= MV_SLINES;
-    if (s_cfg.saver_airports) sv |= MV_SAPT;
-    if (s_cfg.saver_cities) sv |= MV_SCITY;
-    return sv ? (MV_VECTOR | MV_DIM | sv) : 0;
+    static const char *const NAMES[] = {[MAPK_STREETS] = "Vector", [MAPK_TILES] = "Satellite", [MAPK_VECTOR] = "Vector", [MAPK_BOTH] = "Satellite+lines"};
+    return kind < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[kind] : "Vector";
 }
+
+static int map_view(void) { return flights_map_view(&s_cfg, s_in_saver); }
 
 #define NO_DATA_AFTER_MS 45000u      // the status line says "No data" when the last good reply is older than this (3 refreshes of 15 s)
 #define WX_SAVER_RETRY_MS 60000u     // missing tiles are retried this rarely in the saver (awake: 8 s)
@@ -486,7 +479,7 @@ static bool wx_saver_view(void) { return s_in_saver && wx_wanted(); }
 static void apply_map_brightness(void)
 {
     const radar_look_t lk = look();
-    maptiles_set_brightness(*lk.map_bright);
+    flights_map_apply_brightness(&lk);
 }
 
 static int wx_opacity_now(void)
@@ -511,16 +504,7 @@ static void draw_static_layer(bool reuse_map)
     const radar_look_t lk = look();
     const vm_theme_t *th = vm_theme_get(*lk.theme);
     vectormap_set_style(*lk.theme, *lk.map_layers, *lk.line_bright, *lk.line_width, s_sv_detail, lk.layer_bright);
-    if (s_in_saver) {  // rare: only when one of the saver map inputs changes
-        static uint64_t s_logged;
-        const uint64_t sig = (uint64_t)mv | ((uint64_t)*lk.line_bright << 8) | ((uint64_t)*lk.line_width << 16) | ((uint64_t)*lk.map_bright << 20) |
-                             ((uint64_t)*lk.map_layers << 32);
-        if (sig != s_logged) {
-            s_logged = sig;
-            ESP_LOGI("radar", "saver map: view 0x%x, line brightness %d%%, width %d, layers 0x%x, tile brightness %d%%", mv, *lk.line_bright,
-                     *lk.line_width, (unsigned)*lk.map_layers, *lk.map_bright);
-        }
-    }
+    flights_map_log(mv, &lk, s_in_saver);
     const bool have_pos = s_f.center_lat != 0 || s_f.center_lon != 0;
     const bool wx = wx_wanted();
     const int r = view_nm();
@@ -533,20 +517,9 @@ static void draw_static_layer(bool reuse_map)
         lv_canvas_fill_bg(s_radar, lv_color_black(), LV_OPA_COVER);
         nvl = 0;
         s_map_complete = true;
-        if (mv && have_pos) {  // map first: weather, rings and labels are drawn on top of it
-            if (mv & MV_TILES) {
-                maptiles_render((uint16_t *)s_cbuf, CANVAS_SIZE, CANVAS_SIZE / 2, CANVAS_SIZE / 2, R_PX, s_f.center_lat,
-                                s_f.center_lon, ppn, &s_map_complete);
-                s_map_try_ms = lv_tick_get();
-            }
-            if (mv & MV_VECTOR)
-                nvl = vectormap_render((uint16_t *)s_cbuf, CANVAS_SIZE, CANVAS_SIZE / 2, CANVAS_SIZE / 2, R_PX, s_f.center_lat,
-                                       s_f.center_lon, ppn, r,
-                                       (mv & MV_DIM) ? (VM_F_DIM | ((mv & MV_SLINES) ? VM_F_LINES : 0) | ((mv & MV_SAPT) ? VM_F_AIRPORTS : 0) |
-                                                        ((mv & MV_SCITY) ? VM_F_CITIES : 0))
-                                                     : 0u,
-                                       s_vl, names_hidden_by_radius() ? 0 : VM_MAX_LABELS);  // 0: dots and markers stay, no names
-        }
+        if (mv && have_pos)  // map first: weather, rings and labels are drawn on top of it
+            nvl = flights_map_paint(mv, (uint16_t *)s_cbuf, CANVAS_SIZE, R_PX, s_f.center_lat, s_f.center_lon, ppn, r,
+                                    names_hidden_by_radius() ? 0 : VM_MAX_LABELS, s_vl, &s_map_complete, &s_map_try_ms);  // 0: dots and markers stay, no names
         s_nvl = nvl;
         s_bgmap_valid = false;
         if (wx && s_cfg.wx_anim && !s_in_saver) {  // keep the map layer for the loop (only while it runs; allocated on demand)
@@ -1037,11 +1010,7 @@ void flights_render_radar(void)
     key = key * 1000003u + layer_bright_hash(lk.layer_bright);  // per-layer brightness
     key = key * 1000003u + items_now() + (s_in_saver ? 0x100u : 0) + ((uint64_t)face_pct() << 9);  // radar parts + brightness of the face
     int mv = map_view();
-    if (mv) {  // the map depends on its kind and the view center (the raster basemap also on which tiles have arrived, see below)
-        key = key * 1000003u + 1 + mv + ((uint64_t)*lk.map_bright << 16);  // brightness change (either mode) rebuilds the layer
-        key = key * 1000003u + (uint32_t)(int32_t)(s_f.center_lat * 2000.0);
-        key = key * 1000003u + (uint32_t)(int32_t)(s_f.center_lon * 2000.0);
-    }
+    key = flights_map_key(key, mv, &lk, s_f.center_lat, s_f.center_lon);
     const uint32_t gen = (mv & MV_TILES) ? maptiles_generation() : 0;
     // weather overlay: frame to show (the loop steps every 700 ms, 1.8 s on the newest frame), and the state the layer depends on
     const bool wx = wx_wanted();
@@ -1426,7 +1395,8 @@ static void stats_update(void)
         if (w.sta_connected) snprintf(ws, sizeof(ws), "%d dBm", w.rssi);
         snprintf(k, sizeof(k), "Map\nMap tiles\nRender\nFrame rate\nInternal RAM\nPSRAM\nWi-Fi\nUptime");
         snprintf(v, sizeof(v), "%s%s\n%s\n%.1f ms\n%d fps\n%u KB free\n%.1f MB free\n%s\n%uh %02um",
-                 s_cfg.map_kind == MAPK_TILES ? "Satellite" : "Vector", s_cfg.map_mode ? "" : " (off)",
+                 map_kind_name(s_in_saver ? s_cfg.saver_map_kind : s_cfg.map_kind),
+                 s_cfg.map_mode ? "" : " (off)",
                  s_map_complete ? "complete" : "loading", s_render_ema_us / 1000.0f, fps,
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                  heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, ws, (unsigned)(up / 3600), (unsigned)((up / 60) % 60));
@@ -1485,24 +1455,68 @@ static void stats_open(void)
 
 // The statistics open only on a deliberate hold: the finger must stay within ~20 px for a full second (LVGL's own long-press time is
 // 400 ms, far too short: slow taps and the start of a swipe fired it). Fired from LV_EVENT_LONG_PRESSED_REPEAT, which repeats while held.
+// Hold rule (detail_open == DETAIL_OPEN_LONG): after CARD_HOLD_MS a hold that started on an aircraft (within PICK_RADIUS_PX) selects it
+// and opens its card; a hold on empty space keeps waiting and opens the statistics at STATS_HOLD_MS. So the two holds never collide:
+// the card fires first and swallows the rest of that press. In DETAIL_OPEN_TAP mode every hold is a statistics hold.
+#define CARD_HOLD_MS 380  // just under LVGL's 400 ms first long-press event, so the card opens on that event instead of the next repeat
+#define STATS_HOLD_MS 1000
+#define HOLD_SLOP_SQ 400      // 20 px: more movement is a swipe, not a hold
+#define PICK_RADIUS_PX 36
 static uint32_t s_press_t0;
 static lv_point_t s_press_p;
+static bool s_press_dropped;  // the press started while the screen was dimmed: it only woke the screen and must not act on the radar
+
+// index of the aircraft nearest to screen point p within PICK_RADIUS_PX, or -1
+static int pick_aircraft(lv_point_t p)
+{
+    lv_area_t ar;
+    lv_obj_get_coords(s_radar, &ar);
+    int cx = (ar.x1 + ar.x2) / 2, cy = (ar.y1 + ar.y2) / 2;
+    const float scale = (float)R_PX / view_nm();
+    int best = -1, bestd = PICK_RADIUS_PX * PICK_RADIUS_PX;
+    for (int i = 0; i < s_f.count; i++) {
+        int x, y;
+        to_screen(&s_f.list[i], cx, cy, scale, s_cfg.smooth, &x, &y);
+        int d = (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y);
+        if (d < bestd) { bestd = d; best = i; }
+    }
+    return best;
+}
 
 static void radar_press(lv_event_t *e)
 {
     s_press_t0 = lv_tick_get();
     lv_indev_get_point(lv_indev_active(), &s_press_p);
     s_long_fired = false;
+    // the launcher polls the idle state every 250 ms, so the saver is still marked active when the waking finger lands
+    s_press_dropped = s_in_saver || launcher_saver_active();
+    if (s_press_dropped) {
+        flights_note_wake_touch_dropped();
+        ESP_LOGI("radar", "touch that woke the screen ignored (%u so far)", (unsigned)flights_wake_touches_dropped());  // rare: once per wake
+    }
 }
 
 static void radar_long(lv_event_t *e)
 {
-    if (s_show_list || s_in_saver || s_long_fired) return;
-    if (lv_tick_elaps(s_press_t0) < 1000) return;
+    if (s_show_list || s_press_dropped || s_in_saver || s_long_fired) return;
+    const uint32_t held = lv_tick_elaps(s_press_t0);
+    if (held < CARD_HOLD_MS) return;
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
     int dx = p.x - s_press_p.x, dy = p.y - s_press_p.y;
-    if (dx * dx + dy * dy > 400) return;  // the finger is moving: a swipe, not a hold
+    if (dx * dx + dy * dy > HOLD_SLOP_SQ) return;  // the finger is moving: a swipe, not a hold
+    if (s_cfg.detail_open == DETAIL_OPEN_LONG) {
+        const int best = pick_aircraft(s_press_p);
+        if (best >= 0) {
+            s_long_fired = true;
+            strlcpy(s_sel, s_f.list[best].hex, sizeof(s_sel));
+            ESP_LOGI("radar", "details opened via long press: %s", s_sel);
+            update_card();
+            flights_render_radar();
+            return;
+        }
+    }
+    if (held < STATS_HOLD_MS) return;
     s_long_fired = true;
     stats_open();
 }
@@ -1568,23 +1582,20 @@ static void set_view(bool list)
 // ---------- events ----------
 static void radar_click(lv_event_t *e)
 {
-    if (s_long_fired) { s_long_fired = false; return; }  // the release of the long press that opened the statistics
+    if (s_long_fired) { s_long_fired = false; return; }  // the release of the long press that opened the statistics or a card
+    if (s_press_dropped) return;  // the touch that woke the screen: no select, no deselect
     lv_point_t p;
     lv_indev_get_point(lv_indev_active(), &p);
-    lv_area_t ar;
-    lv_obj_get_coords(s_radar, &ar);
-    int cx = (ar.x1 + ar.x2) / 2, cy = (ar.y1 + ar.y2) / 2;
-    int radius = view_nm();
-    float scale = (float)R_PX / radius;
-    int best = -1, bestd = 36 * 36;
-    for (int i = 0; i < s_f.count; i++) {
-        int x, y;
-        to_screen(&s_f.list[i], cx, cy, scale, s_cfg.smooth, &x, &y);
-        int d = (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y);
-        if (d < bestd) { bestd = d; best = i; }
+    const int best = pick_aircraft(p);
+    if (s_cfg.detail_open == DETAIL_OPEN_LONG) {
+        if (best >= 0) return;  // a tap on an aircraft does nothing in long-press mode
+        s_sel[0] = 0;           // a tap on empty space still closes the card
+    } else if (best >= 0 && strcmp(s_sel, s_f.list[best].hex)) {
+        strlcpy(s_sel, s_f.list[best].hex, sizeof(s_sel));
+        ESP_LOGI("radar", "details opened via tap: %s", s_sel);
+    } else {
+        s_sel[0] = 0;  // tap on empty space or on the selected aircraft clears the selection
     }
-    if (best >= 0 && strcmp(s_sel, s_f.list[best].hex)) strlcpy(s_sel, s_f.list[best].hex, sizeof(s_sel));
-    else s_sel[0] = 0;  // tap on empty space or on the selected aircraft clears the selection
     update_card();
     flights_render_radar();
 }

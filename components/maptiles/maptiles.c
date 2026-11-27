@@ -419,7 +419,8 @@ esp_err_t maptiles_follow_location(void)
     if (!g_mt_ready) return ESP_ERR_INVALID_STATE;
     flight_cfg_t c;
     flights_cfg_get(&c);
-    if (c.map_kind == MAPK_VECTOR || c.map_mode == MAP_OFF) return ESP_OK;
+    // the photo is needed by TILES and BOTH, in either look (the saver only shows it with MAP_ALWAYS, but the cache serves both)
+    if ((c.map_kind == MAPK_VECTOR && c.saver_map_kind == MAPK_VECTOR) || c.map_mode == MAP_OFF) return ESP_OK;
     if (mt_prefetch_active()) return ESP_OK;
     double lat, lon;
     const char *src;

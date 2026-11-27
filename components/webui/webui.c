@@ -549,6 +549,10 @@ static esp_err_t flights_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "route_error", rs.error);
         cJSON_AddNumberToObject(o, "route_last_status", rs.last_status);
         cJSON_AddNumberToObject(o, "route_last_ms", rs.last_ms);
+        uint32_t dh, dm;
+        flights_detail_stats(&dh, &dm);
+        cJSON_AddNumberToObject(o, "detail_hits", dh);
+        cJSON_AddNumberToObject(o, "detail_misses", dm);
     }
     {   // statistics for the Dashboard (also shown on the radar's long-press overlay)
         flight_cfg_t fc;
@@ -633,6 +637,9 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     cJSON_AddNumberToObject(o, "map_mode", c->map_mode);
     cJSON_AddNumberToObject(o, "sweep_style", c->sweep_style);
     cJSON_AddNumberToObject(o, "map_kind", c->map_kind);
+    cJSON_AddNumberToObject(o, "map_preset", c->map_preset);
+    cJSON_AddNumberToObject(o, "saver_map_kind", c->saver_map_kind);
+    cJSON_AddNumberToObject(o, "saver_map_preset", c->saver_map_preset);
     cJSON_AddNumberToObject(o, "map_saver", c->map_saver);
     cJSON_AddNumberToObject(o, "map_bright", c->map_bright);
     cJSON_AddNumberToObject(o, "saver_map_bright", c->saver_map_bright);
@@ -667,6 +674,7 @@ static cJSON *fcfg_to_json(const flight_cfg_t *c)
     fcfg_add_layer_array(o, "saver_layer_bright", c->saver_layer_bright);
     cJSON_AddNumberToObject(o, "label_max_nm", c->label_max_nm);
     cJSON_AddNumberToObject(o, "names_max_nm", c->names_max_nm);
+    cJSON_AddNumberToObject(o, "detail_open", c->detail_open);
     cJSON_AddBoolToObject(o, "auto_zoom", c->auto_zoom != 0);
     cJSON_AddNumberToObject(o, "auto_zoom_count", c->auto_zoom_count);
     cJSON *zoom = cJSON_AddArrayToObject(o, "zoom");
@@ -809,7 +817,14 @@ static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     if (!fstr_strict(j, "custom_url", c.custom_url, sizeof(c.custom_url)) || !url_scheme_ok(c.custom_url)) return "custom_url: http:// or https:// only, at most 95 characters";
     FNUM(j, "map_mode", c.map_mode);
     FNUM(j, "sweep_style", c.sweep_style);
+    if (!num_in_range(j, "map_kind", 0, MAPK_BOTH)) return "map_kind: 0 to 2";
     FNUM(j, "map_kind", c.map_kind);
+    if (!num_in_range(j, "map_preset", 0, MAP_PRESET_COUNT - 1)) return "map_preset: 0 to 5";
+    FNUM(j, "map_preset", c.map_preset);
+    if (!num_in_range(j, "saver_map_kind", 0, MAPK_BOTH)) return "saver_map_kind: 0 to 2";
+    FNUM(j, "saver_map_kind", c.saver_map_kind);
+    if (!num_in_range(j, "saver_map_preset", 0, MAP_PRESET_COUNT - 1)) return "saver_map_preset: 0 to 5";
+    FNUM(j, "saver_map_preset", c.saver_map_preset);
     FNUM(j, "map_saver", c.map_saver);
     FNUM(j, "map_bright", c.map_bright);
     if (!num_in_range(j, "saver_map_bright", 40, 250)) return "saver_map_bright: 40 to 250";
@@ -849,6 +864,8 @@ static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
     FNUM(j, "label_max_nm", c.label_max_nm);
     if (!num_in_range(j, "names_max_nm", 0, FLIGHT_ZOOM_NM_MAX)) return "names_max_nm: 0 to 2500";
     FNUM(j, "names_max_nm", c.names_max_nm);
+    if (!num_in_range(j, "detail_open", DETAIL_OPEN_LONG, DETAIL_OPEN_TAP)) return "detail_open: 0 (long press) or 1 (tap)";
+    FNUM(j, "detail_open", c.detail_open);
     FNUM(j, "auto_zoom_count", c.auto_zoom_count);  // range is enforced by flights_cfg_set
     fcfg_apply_zoom(cJSON_GetObjectItem(j, "zoom"), &c);
     if (c.theme >= vm_theme_count()) c.theme = cp->theme;  // unknown theme: keep the current one
@@ -858,11 +875,14 @@ static const char *fcfg_apply_json(cJSON *j, flight_cfg_t *cp)
 }
 
 // after a flight config change: switching to the satellite map downloads it at once (the follow check would do it within a minute)
-static void tiles_follow_cfg(uint8_t old_kind)
+static void tiles_follow_cfg(const flight_cfg_t *old)
 {
     flight_cfg_t c;
     flights_cfg_get(&c);
-    if (c.map_kind == old_kind || c.map_kind != MAPK_TILES || c.map_mode == MAP_OFF) return;
+    if (c.map_mode == MAP_OFF) return;
+    const bool awake_new = c.map_kind != old->map_kind && c.map_kind != MAPK_VECTOR;
+    const bool saver_new = c.saver_map_kind != old->saver_map_kind && c.saver_map_kind != MAPK_VECTOR;
+    if (!awake_new && !saver_new) return;
     int total = 0;
     map_prefetch_now(&total);
 }
@@ -882,13 +902,13 @@ static esp_err_t fcfg_post_h(httpd_req_t *req)
     if (!j) return ESP_OK;  // read_json has answered
     flight_cfg_t c;
     flights_cfg_get(&c);
-    const uint8_t old_kind = c.map_kind;  // switching to the satellite map starts its download (tiles_follow_cfg)
+    const flight_cfg_t old = c;  // switching to a satellite map starts its download (tiles_follow_cfg)
     const char *bad = fcfg_apply_json(j, &c);
     cJSON_Delete(j);
     if (bad) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, bad);
     const esp_err_t fr = flights_cfg_set(&c);
     if (fr != ESP_OK) return send_save_err(req, fr, "radar settings");
-    tiles_follow_cfg(old_kind);
+    tiles_follow_cfg(&old);
     flights_cfg_get(&c);  // values after validation
     return send_json(req, fcfg_to_json(&c));
 }
@@ -1959,6 +1979,7 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
+    cJSON_AddNumberToObject(o, "radar_wake_touches_dropped", flights_wake_touches_dropped());  // radar touches that only woke the screen
     {   // last vector map render: how heavy the urban layer and labels are at the current view
         vm_stats_t vs;
         vectormap_get_stats(&vs);
@@ -2000,6 +2021,12 @@ static esp_err_t diag_get_h(httpd_req_t *req)
         cJSON *mo = cJSON_AddObjectToObject(o, "map_tiles");
         cJSON_AddNumberToObject(mo, "task_stack_free", maptiles_diag_stack_free());
         cJSON_AddNumberToObject(mo, "queue_drops", maptiles_diag_queue_drops());
+        flight_cfg_t mc;
+        flights_cfg_get(&mc);
+        cJSON_AddNumberToObject(mo, "kind", mc.map_kind);
+        cJSON_AddNumberToObject(mo, "preset", mc.map_preset);
+        cJSON_AddNumberToObject(mo, "saver_kind", mc.saver_map_kind);
+        cJSON_AddNumberToObject(mo, "saver_preset", mc.saver_map_preset);
         uint32_t played, failed;
         sound_get_stats(&played, &failed);
         cJSON *so = cJSON_AddObjectToObject(o, "sound");
@@ -2190,7 +2217,7 @@ static esp_err_t defaults_radar(void)
     flights_cfg_defaults(&fc);
     esp_err_t r = flights_cfg_set(&fc);
     if (r != ESP_OK) return r;
-    tiles_follow_cfg(old.map_kind);
+    tiles_follow_cfg(&old);
     settings_t d, s;
     settings_defaults(&d);
     settings_get(&s);

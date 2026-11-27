@@ -205,6 +205,7 @@ static bool parse_route(const char *js, flight_route_t *r)
     const bool ok = cJSON_IsObject(fr) &&
                     fill_airport(cJSON_GetObjectItem(fr, "origin"), r->from_code, sizeof(r->from_code), r->from_name, sizeof(r->from_name)) &&
                     fill_airport(cJSON_GetObjectItem(fr, "destination"), r->to_code, sizeof(r->to_code), r->to_name, sizeof(r->to_name));
+    if (ok) copy_name(r->airline, sizeof(r->airline), json_str(cJSON_GetObjectItem(fr, "airline"), "name"));  // optional; "" when absent
     cJSON_Delete(root);
     return ok;
 }

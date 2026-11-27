@@ -74,6 +74,8 @@ enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABEL
 #define FLIGHT_AUTO_COUNT_MIN 3   // auto zoom: aircraft the view should hold
 #define FLIGHT_AUTO_COUNT_MAX 30
 #define FLIGHT_AUTO_COUNT_DEF 12
+#define DETAIL_OPEN_LONG 0  // flight_cfg_t.detail_open values: hold on an aircraft opens its card (default; a tap does nothing)
+#define DETAIL_OPEN_TAP 1   // a tap on an aircraft opens its card
 #define WX_OFF 0         // flight_cfg_t.wx_mode values
 #define WX_AWAKE 1
 #define WX_AWAKE_SAVER 2
@@ -84,7 +86,9 @@ enum { LABELRANK_NEAREST = 0, LABELRANK_LOWEST = 1, LABELRANK_FASTEST = 2, LABEL
 #define WX_COLOR_DEF_G 0xA8
 #define WX_COLOR_DEF_B 0xB8
 #define MAPSTYLE_ESRI_IMAGERY 3 // map_style is fixed to this value (the Esri satellite photo, no text); the other former sources (0..2, 4) are gone, the number is kept for stored blobs
-enum { MAPK_STREETS = 0, MAPK_TILES = 1, MAPK_VECTOR = 2 };  // map type: VECTOR = vector map only (default, offline), TILES = Esri satellite photo tiles; STREETS is the removed "vector + street tiles" and is migrated to VECTOR by cfg_sanitize (value kept for stored blobs)
+// map brightness presets (map_preset / saver_map_preset): derived map_bright + line_bright come from a table in flights_map_cfg.c; CUSTOM keeps the sliders
+enum { MAP_PRESET_VDARK = 0, MAP_PRESET_DARK = 1, MAP_PRESET_NORMAL = 2, MAP_PRESET_LIGHT = 3, MAP_PRESET_VLIGHT = 4, MAP_PRESET_CUSTOM = 5, MAP_PRESET_COUNT = 6 };
+enum { MAPK_STREETS = 0, MAPK_TILES = 1, MAPK_VECTOR = 2, MAPK_BOTH = 3 };  // map type: VECTOR = vector map only (default, offline), TILES = Esri satellite photo tiles, BOTH = vector lines over the photo; STREETS is the removed "vector + street tiles" and is migrated to VECTOR by cfg_sanitize (value kept for stored blobs)
 enum { SWEEP_SMOOTH = 0, SWEEP_BEAM = 1, SWEEP_DUAL = 2, SWEEP_LONG = 3 };  // beam: no trail, the cheapest; dual: two opposite beams; long: a slowly fading tail
 
 typedef struct {
@@ -120,7 +124,7 @@ typedef struct {
     uint8_t map_mode;        // MAP_*: off / only after the screen was woken / always
     char map_url[96];        // UNUSED since the custom tile source was removed (kept for the blob layout; sanitize clears it)
     uint8_t sweep_style;     // SWEEP_*: smooth fading trail or a lone beam (lightest on the CPU)
-    uint8_t map_kind;        // MAPK_VECTOR (default) or MAPK_TILES (satellite photo); a stored MAPK_STREETS becomes MAPK_VECTOR
+    uint8_t map_kind;        // awake kind: MAPK_VECTOR (default), MAPK_TILES (satellite photo) or MAPK_BOTH; a stored MAPK_STREETS becomes MAPK_VECTOR
     uint8_t map_saver;       // 1 = show the vector map (dim, no labels) in the screensaver too
     // weather radar overlay (RainViewer), appended later: older blobs get these defaults
     uint8_t wx_mode;         // WX_* : 0 = off (default), 1 = awake only, 2 = awake and in the screensaver (newest frame, dimmed)
@@ -180,7 +184,16 @@ typedef struct {
     // declutter at wide views, shared by both looks (appended later; 0 = no limit)
     uint16_t label_max_nm;   // aircraft labels hidden above this view radius (the selected aircraft keeps its label)
     uint16_t names_max_nm;   // map names (cities, ICAO codes) hidden above this view radius; dots and markers stay
-} flight_cfg_t;  // 334 bytes: the struct is 2-byte aligned and 334 is even, so there is no padding
+    // how the aircraft detail card opens (appended later; blobs of 334 bytes or less keep the pre-filled DETAIL_OPEN_LONG)
+    uint8_t detail_open;     // DETAIL_OPEN_*
+    uint8_t detail_rsv;      // keeps the size even, no implicit padding (always 0)
+    // map mode and brightness preset per look (appended later; blobs of 336 bytes or less: awake and saver preset MAP_PRESET_CUSTOM so the
+    // sliders stay as they were, saver_map_kind derived from the old saver behaviour). map_kind above is the awake kind.
+    uint8_t map_preset;      // MAP_PRESET_*, awake radar
+    uint8_t saver_map_kind;  // MAPK_VECTOR / MAPK_TILES / MAPK_BOTH, screensaver
+    uint8_t saver_map_preset;  // MAP_PRESET_*, screensaver
+    uint8_t map_rsv;         // keeps the size even, no implicit padding (always 0)
+} flight_cfg_t;  // 340 bytes: the struct is 2-byte aligned and 340 is even, so there is no padding
 
 /** The look values of one side (awake radar or screensaver): pointers into a flight_cfg_t, so one table of rows / one drawing
  *  path serves both. */
@@ -189,15 +202,17 @@ typedef struct {
     uint16_t *map_layers;
     uint8_t *map_bright, *wx_opacity;
     uint8_t *layer_bright;  // FLIGHT_LAYER_N entries
+    uint8_t *map_kind, *map_preset;  // MAPK_* / MAP_PRESET_*
 } radar_look_t;
 
 static inline radar_look_t flights_look(flight_cfg_t *c, bool saver)
 {
     return saver ? (radar_look_t){&c->saver_rings, &c->saver_labels, &c->saver_icon_size, &c->saver_trails, &c->saver_sweep_style,
                                   &c->saver_sweep_s, &c->saver_theme, &c->saver_line_bright, &c->saver_line_width, &c->saver_map_layers,
-                                  &c->saver_map_bright, &c->saver_wx_opacity, c->saver_layer_bright}
+                                  &c->saver_map_bright, &c->saver_wx_opacity, c->saver_layer_bright, &c->saver_map_kind, &c->saver_map_preset}
                  : (radar_look_t){&c->rings, &c->labels, &c->icon_size, &c->trails, &c->sweep_style, &c->sweep_s, &c->theme,
-                                  &c->line_bright, &c->line_width, &c->map_layers, &c->map_bright, &c->wx_opacity, c->layer_bright};
+                                  &c->line_bright, &c->line_width, &c->map_layers, &c->map_bright, &c->wx_opacity, c->layer_bright,
+                                  &c->map_kind, &c->map_preset};
 }
 
 // Why the radar shows artificial traffic (flights_snapshot_t.demo_reason).
@@ -272,6 +287,10 @@ void flights_cfg_get(flight_cfg_t *out);
 esp_err_t flights_cfg_set(const flight_cfg_t *in);
 void flights_cfg_defaults(flight_cfg_t *out);
 
+/** Touches on the radar that woke the screen and were therefore ignored (diagnostics, /api/diag "radar_wake_touches_dropped"). */
+void flights_note_wake_touch_dropped(void);
+uint32_t flights_wake_touches_dropped(void);
+
 /** flight_route_t.state */
 enum { FLIGHT_ROUTE_NONE = 0, FLIGHT_ROUTE_LOADING, FLIGHT_ROUTE_OK, FLIGHT_ROUTE_FAILED };
 
@@ -280,6 +299,7 @@ enum { FLIGHT_ROUTE_NONE = 0, FLIGHT_ROUTE_LOADING, FLIGHT_ROUTE_OK, FLIGHT_ROUT
 typedef struct {
     char from_code[5], to_code[5];
     char from_name[24], to_name[24];
+    char airline[28];  // airline name from the same reply ("" when unknown), plain ASCII
     uint8_t state;  // FLIGHT_ROUTE_*; the other fields are valid only when OK
 } flight_route_t;
 
@@ -296,6 +316,21 @@ typedef struct {
 } flights_route_stats_t;
 
 void flights_route_stats(flights_route_stats_t *out);
+
+/** Aircraft database fields of the SELECTED aircraft only (kept out of aircraft_t: ~6 KB less PSRAM). 0 / "" = unknown. */
+typedef struct {
+    char hex[8];
+    char desc[32];           // full type name, e.g. "BOEING 737-800"
+    char operator_name[28];  // owner / operator (ownOp)
+    int year;                // year of manufacture
+} flight_detail_t;
+
+/** Tells the feed parser which aircraft to keep details for ("" = none). Any thread; clears the details when the hex changes. */
+void flights_set_selected_hex(const char *hex);
+/** Copies the details of `hex` when the last feed reply held it (true), false while they are not known yet. Any thread. */
+bool flights_get_selected_detail(const char *hex, flight_detail_t *out);
+/** Diagnostics: feed replies that held / lacked the selected aircraft since boot. */
+void flights_detail_stats(uint32_t *hits, uint32_t *misses);
 
 /** AC_CAT_* from the ADS-B emitter category (e.g. "A3"), the ICAO type code and the aircraft flags (FLIGHT_F_*). */
 uint8_t flights_classify(const char *cat, const char *type, uint8_t flags);

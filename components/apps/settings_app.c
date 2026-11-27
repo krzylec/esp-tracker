@@ -143,11 +143,13 @@ static void slider_commit(int id, int v)
     else if (id == SL_AUTO_COUNT) { flight_cfg_t f = set_cf(); f.auto_zoom_count = (uint8_t)v; put_f(&f); }
     else if (id == SL_DEMOCNT) { flight_cfg_t f = set_cf(); f.demo_count = v; put_f(&f); }
     else if (id == SL_WXOP) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).wx_opacity = (uint8_t)v; put_f(&f); }
-    else if (id == SL_MAPBRIGHT) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).map_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
-    else if (id == SL_LINEBRIGHT) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).line_bright = (uint8_t)(v / 10 * 10); put_f(&f); }
-    else if (id >= SL_LAYERB0 && id <= SL_LAYERB_LAST) {
-        flight_cfg_t f = set_cf();
-        *(flights_look(&f, g_set.ctx == LOOK_SAVER).layer_bright + (id - SL_LAYERB0)) = (uint8_t)v;
+    else if (id == SL_MAPBRIGHT || id == SL_LINEBRIGHT || (id >= SL_LAYERB0 && id <= SL_LAYERB_LAST)) {
+        flight_cfg_t f = set_cf();  // a brightness slider only exists in the Custom preset; it also keeps the look on it
+        const radar_look_t lk = flights_look(&f, g_set.ctx == LOOK_SAVER);
+        if (id == SL_MAPBRIGHT) *lk.map_bright = (uint8_t)(v / 10 * 10);
+        else if (id == SL_LINEBRIGHT) *lk.line_bright = (uint8_t)(v / 10 * 10);
+        else lk.layer_bright[id - SL_LAYERB0] = (uint8_t)v;
+        *lk.map_preset = MAP_PRESET_CUSTOM;
         put_f(&f);
     }
     else if (id == SL_FIT) { ui_cfg_t u = set_cu(); u.fit_inset = v; put_u(&u); }
@@ -305,17 +307,21 @@ static bool act_flights(int id)
     case A_NAMES_MAX_NM:
         f.names_max_nm = NM_LIMIT_PRESETS[(nm_limit_preset_index(f.names_max_nm) + 1) % NM_LIMIT_PRESET_N];
         break;
+    case A_DETAIL_OPEN: f.detail_open = f.detail_open == DETAIL_OPEN_TAP ? DETAIL_OPEN_LONG : DETAIL_OPEN_TAP; break;  // one setting for both looks
     case A_RINGS: *lk.rings = *lk.rings >= 4 ? 1 : *lk.rings + 1; break;
     case A_TRAILS: *lk.trails = next_trail(*lk.trails); break;
     case A_ICON_SIZE: *lk.icon_size = *lk.icon_size >= 3 || *lk.icon_size < 1 ? 1 : *lk.icon_size + 1; break;
-    case A_MAPKIND: {  // vector <-> satellite photo; the photo is downloaded at once
-        f.map_kind = f.map_kind == MAPK_TILES ? MAPK_VECTOR : MAPK_TILES;
-        if (f.map_kind != MAPK_TILES || f.map_mode == MAP_OFF) break;
+    case A_MAPKIND:  // vector -> satellite photo -> photo + lines; a photo is downloaded at once
+    case A_SAVER_MAPKIND: {
+        uint8_t *kind = id == A_MAPKIND ? &f.map_kind : &f.saver_map_kind;
+        *kind = set_map_kind_next(*kind);
+        if (*kind == MAPK_VECTOR || f.map_mode == MAP_OFF) break;
         put_f(&f);
         int total = 0;
         maptiles_prefetch_here(&total);
         return true;
     }
+    case A_MAPPRESET: *lk.map_preset = (uint8_t)((*lk.map_preset + 1) % MAP_PRESET_COUNT); break;
     case A_LAYERB_RESET: for (int i = 0; i < VM_L_COUNT; i++) lk.layer_bright[i] = FLIGHT_LAYER_BRIGHT_DEFAULT; break;
     case A_MAPMODE: f.map_mode = (f.map_mode + 1) % 3; break;
     case A_WXMODE: f.wx_mode = (f.wx_mode + 1) % (WX_AWAKE_SAVER + 1); break;

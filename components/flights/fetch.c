@@ -12,6 +12,8 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "cJSON.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 static const char *TAG = "flights";
 
@@ -83,6 +85,101 @@ static bool parse_aircraft(const cJSON *it, aircraft_t *p)
     return true;
 }
 
+// ---------- details of the selected aircraft ----------
+// The long strings (full type name, operator) are kept for ONE aircraft only: a field in aircraft_t would cost ~60 bytes x
+// FLIGHTS_MAX = 6 KB of PSRAM for data the card shows for a single plane. Filled from the feed reply while the hex matches the
+// selection (set by the card); read by the LVGL thread. A spinlock guards the ~100 byte copies (no blocking, no allocation).
+static portMUX_TYPE s_detail_mux = portMUX_INITIALIZER_UNLOCKED;
+static char s_sel_hex[8];
+static flight_detail_t s_detail;
+static bool s_detail_logged;  // one log line per selection
+static uint32_t s_detail_hits, s_detail_misses;
+
+void flights_set_selected_hex(const char *hex)
+{
+    char h[sizeof(s_sel_hex)] = "";
+    if (hex) strlcpy(h, hex, sizeof(h));
+    portENTER_CRITICAL(&s_detail_mux);
+    if (strcmp(h, s_sel_hex)) {
+        memcpy(s_sel_hex, h, sizeof(s_sel_hex));
+        memset(&s_detail, 0, sizeof(s_detail));
+        s_detail_logged = false;
+    }
+    portEXIT_CRITICAL(&s_detail_mux);
+}
+
+bool flights_get_selected_detail(const char *hex, flight_detail_t *out)
+{
+    bool ok;
+    portENTER_CRITICAL(&s_detail_mux);
+    ok = hex && s_detail.hex[0] && !strcmp(s_detail.hex, hex);
+    if (ok) *out = s_detail;
+    portEXIT_CRITICAL(&s_detail_mux);
+    return ok;
+}
+
+void flights_detail_stats(uint32_t *hits, uint32_t *misses)
+{
+    portENTER_CRITICAL(&s_detail_mux);
+    *hits = s_detail_hits;
+    *misses = s_detail_misses;
+    portEXIT_CRITICAL(&s_detail_mux);
+}
+
+// printable ASCII only (the built-in fonts have no accents), trimmed, cut at the buffer size
+static void copy_ascii(char *dst, size_t n, const cJSON *item)
+{
+    size_t k = 0;
+    if (cJSON_IsString(item) && item->valuestring)
+        for (const char *s = item->valuestring; *s && k + 1 < n; s++)
+            if ((unsigned char)*s >= 0x20 && (unsigned char)*s < 0x7f) dst[k++] = *s;
+    while (k > 0 && dst[k - 1] == ' ') k--;
+    dst[k] = 0;
+}
+
+static int opt_int(const cJSON *it, const char *key, int lo, int hi)  // 0 when absent / not a number
+{
+    const cJSON *v = cJSON_GetObjectItem(it, key);
+    return cJSON_IsNumber(v) ? clamp_int(v->valuedouble, lo, hi) : 0;
+}
+
+static void store_detail(const cJSON *it, const char *hex)
+{
+    flight_detail_t d;
+    memset(&d, 0, sizeof(d));
+    strlcpy(d.hex, hex, sizeof(d.hex));
+    copy_ascii(d.desc, sizeof(d.desc), cJSON_GetObjectItem(it, "desc"));
+    copy_ascii(d.operator_name, sizeof(d.operator_name), cJSON_GetObjectItem(it, "ownOp"));
+    d.year = opt_int(it, "year", 0, 2100);
+    portENTER_CRITICAL(&s_detail_mux);
+    const bool still = !strcmp(s_sel_hex, hex);  // the selection may have moved on while parsing
+    if (still) {
+        s_detail = d;
+        s_detail_hits++;
+    }
+    const bool log = still && !s_detail_logged && !d.desc[0] && !d.operator_name[0];
+    if (log) s_detail_logged = true;
+    portEXIT_CRITICAL(&s_detail_mux);
+    if (log) ESP_LOGI(TAG, "detail %s: the feed reply has neither desc nor ownOp (feed without the aircraft database fields)", hex);
+}
+
+static void note_detail_miss(const char *hex)
+{
+    portENTER_CRITICAL(&s_detail_mux);
+    s_detail_misses++;
+    const bool log = !s_detail_logged && !strcmp(s_sel_hex, hex) && !s_detail.hex[0];
+    if (log) s_detail_logged = true;
+    portEXIT_CRITICAL(&s_detail_mux);
+    if (log) ESP_LOGW(TAG, "detail %s: selected aircraft not in the feed reply (out of range, filtered or demo traffic)", hex);
+}
+
+static void selected_hex_copy(char out[8])
+{
+    portENTER_CRITICAL(&s_detail_mux);
+    memcpy(out, s_sel_hex, 8);
+    portEXIT_CRITICAL(&s_detail_mux);
+}
+
 static int parse_body(const char *body, double clat, double clon, int view_nm, aircraft_t *out, int max)
 {
     cJSON *root = cJSON_Parse(body);
@@ -93,8 +190,12 @@ static int parse_body(const char *body, double clat, double clon, int view_nm, a
     int n = 0, dropped = 0;
     const cJSON *it;
     aircraft_t cand;
+    char sel[8];
+    bool sel_found = false;
+    selected_hex_copy(sel);
     cJSON_ArrayForEach(it, ac) {
         if (!parse_aircraft(it, &cand)) continue;
+        if (sel[0] && !strcmp(cand.hex, sel)) { store_detail(it, cand.hex); sel_found = true; }
         flights_rel_pos(clat, clon, cand.lat, cand.lon, &cand.dist_nm, &cand.brg);
         if (cand.dist_nm > view_nm * 1.5f + 5) continue;  // custom feeds may return everything they know
         if (n < max) { out[n++] = cand; continue; }
@@ -104,6 +205,7 @@ static int parse_body(const char *body, double clat, double clon, int view_nm, a
         if (cand.dist_nm < out[far].dist_nm) out[far] = cand;
         dropped++;
     }
+    if (sel[0] && !sel_found) note_detail_miss(sel);
     if (dropped) {
         static bool warned;  // once: the cap is a configuration matter, not a per-cycle event
         if (!warned) { warned = true; ESP_LOGW(TAG, "feed holds more aircraft than the %d slots: keeping the nearest", max); }
