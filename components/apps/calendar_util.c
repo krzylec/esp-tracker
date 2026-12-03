@@ -13,8 +13,8 @@
 static const char *const k_months[12] = {"January", "February", "March", "April", "May", "June",
                                          "July", "August", "September", "October", "November", "December"};
 static const char *const k_wdays[7] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
-static const uint32_t k_src_color[CAL_SRC_COUNT] = {0x4dd0ff, 0xffa030};
-static const char *const k_src_name[CAL_SRC_COUNT] = {"Google", "Outlook"};
+static const uint32_t k_src_color[CAL_SRC_COUNT] = {0x4dd0ff, 0xffa030, 0xb070ff};
+static const char *const k_src_name[CAL_SRC_COUNT] = {"Google", "Outlook", "Outlook 2"};
 
 // ---------- dates ----------
 cal_date_t cal_date_from_tm(const struct tm *t)

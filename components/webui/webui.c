@@ -1802,6 +1802,9 @@ static cJSON *cal_to_json(bool with_status)
     cJSON_AddNumberToObject(o, "quiet_to", c.quiet_to);
     cJSON_AddNumberToObject(o, "sources", CAL_SRC_COUNT);
     if (with_status) {
+        calfeed_status_t st;
+        calfeed_status(&st);
+        static const char *const k_src_state[] = {"unknown", "ok", "error"};   // indexed by CAL_SRC_*
         cJSON *u = cJSON_AddArrayToObject(o, "urls");
         for (int i = 0; i < CAL_SRC_COUNT; i++) {
             char hint[96];
@@ -1809,10 +1812,9 @@ static cJSON *cal_to_json(bool with_status)
             cJSON *s = cJSON_CreateObject();
             cJSON_AddBoolToObject(s, "url_set", c.url[i][0] != 0);
             cJSON_AddStringToObject(s, "url_hint", hint);
+            cJSON_AddStringToObject(s, "state", k_src_state[st.src_state[i] <= CAL_SRC_ERR ? st.src_state[i] : CAL_SRC_UNKNOWN]);
             cJSON_AddItemToArray(u, s);
         }
-        calfeed_status_t st;
-        calfeed_status(&st);
         cJSON *sj = cJSON_AddObjectToObject(o, "status");
         cJSON_AddBoolToObject(sj, "enabled", st.enabled);
         cJSON_AddNumberToObject(sj, "sources_ok", st.sources_ok);

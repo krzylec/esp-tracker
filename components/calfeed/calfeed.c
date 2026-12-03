@@ -122,7 +122,8 @@ static void load_config(void)
     cal_cfg_t tmp;
     defaults(&tmp);
     size_t len = sizeof(tmp);
-    // an older, shorter blob keeps the defaults for the fields appended later
+    // An older, shorter blob (2 URLs) keeps the zeroed defaults for the fields appended later: the saved links survive the update
+    // and the new source starts empty. A longer blob makes nvs_get_blob fail with INVALID_LENGTH and is ignored.
     if (nvs_get_blob(h, KEY, &tmp, &len) == ESP_OK && len >= offsetof(cal_cfg_t, url) && len <= sizeof(tmp)) {
         sanitize(&tmp);
         s_cfg = tmp;
@@ -151,7 +152,7 @@ esp_err_t calfeed_set(const cal_cfg_t *in)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     for (int i = 0; i < CAL_SRC_COUNT; i++) {
         if (!tmp.enabled || strcmp(tmp.url[i], s_cfg.url[i]) != 0) {
-            s_ev_n[i] = 0; s_cov_to[i] = 0; s_skipped[i] = 0;
+            s_ev_n[i] = 0; s_cov_to[i] = 0; s_skipped[i] = 0; s_st.src_state[i] = CAL_SRC_UNKNOWN;
             memset(s_pins, 0, sizeof(s_pins));   // the pinned meetings may belong to the old feed
         }
     }
@@ -277,12 +278,13 @@ static bool looks_like_ics(const char *buf)
     return strncmp(buf, ICS_MAGIC, strlen(ICS_MAGIC)) == 0;
 }
 
-static void finish_status(uint32_t gen, int ok, int err, const char *msg)
+static void finish_status(uint32_t gen, int ok, int err, const char *msg, const uint8_t st[CAL_SRC_COUNT])
 {
     xSemaphoreTake(s_mx, portMAX_DELAY);
     if (gen == s_gen) {
         s_st.sources_ok = (uint8_t)ok;
         s_st.sources_err = (uint8_t)err;
+        memcpy(s_st.src_state, st, sizeof(s_st.src_state));
         if (ok > 0) s_st.last_sync = time(NULL);
         strlcpy(s_st.last_error, msg, sizeof(s_st.last_error));
     }
@@ -294,24 +296,27 @@ static bool sync_all(const cal_cfg_t *cfg, uint32_t gen)
 {
     int ok = 0, err = 0, used = 0;
     char msg[sizeof(s_st.last_error)] = "";
+    uint8_t st[CAL_SRC_COUNT] = {0};   // CAL_SRC_UNKNOWN until a source has been tried
     for (int i = 0; i < CAL_SRC_COUNT; i++)
         if (cfg->url[i][0]) used++;
-    if (used == 0) { finish_status(gen, 0, 0, "no URL set"); return false; }
-    if (!link_ready()) { finish_status(gen, 0, 0, "no Wi-Fi or time"); return false; }
+    if (used == 0) { finish_status(gen, 0, 0, "no URL set", st); return false; }
+    if (!link_ready()) { finish_status(gen, 0, 0, "no Wi-Fi or time", st); return false; }
     for (int i = 0; i < CAL_SRC_COUNT; i++) {
         if (!cfg->url[i][0]) continue;
         ics_window_t win;
         cal_download_t d;
-        if (!window_now(&win)) { finish_status(gen, ok, err, "no time sync"); return false; }
+        if (!window_now(&win)) { finish_status(gen, ok, err, "no time sync", st); return false; }
         esp_err_t e = cal_fetch(cfg->url[i], &d);
         if (e != ESP_OK) {
             err++;
+            st[i] = CAL_SRC_ERR;
             format_error(msg, sizeof(msg), i, used > 1, &d, e);
-            ESP_LOGW(TAG, "source %d: download failed (%s)", i + 1, esp_err_to_name(e));
+            ESP_LOGW(TAG, "source %d: download failed (%s, HTTP status %d)", i + 1, esp_err_to_name(e), d.status);
             continue;
         }
         if (!looks_like_ics(d.buf)) {
             err++;
+            st[i] = CAL_SRC_ERR;
             if (used > 1) snprintf(msg, sizeof(msg), "src %d: not an iCal file (got HTML)", i + 1);
             else strlcpy(msg, "not an iCal file (got HTML)", sizeof(msg));
             ESP_LOGW(TAG, "source %d: response is not an iCal file", i + 1);
@@ -345,8 +350,9 @@ static bool sync_all(const cal_cfg_t *cfg, uint32_t gen)
             ESP_LOGW(TAG, "source %d: feed cut at %d bytes, %d events kept, coverage ends at %lld", i + 1, CAL_MAX_DOWNLOAD, n, (long long)cov);
         }
         ok++;
+        st[i] = CAL_SRC_OK;
     }
-    finish_status(gen, ok, err, msg);
+    finish_status(gen, ok, err, msg, st);
     return err == 0;
 }
 

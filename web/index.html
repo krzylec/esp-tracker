@@ -488,7 +488,11 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label>Outlook (published ICS link) <span id="cal_ok1" class="ok" style="display:none">(saved)</span></label>
   <input id="cal_url1" type="password" autocapitalize="none" autocomplete="new-password" maxlength="383" placeholder="https://outlook.live.com/...">
   <button class="s" id="cal_clr1" style="display:none">Remove this link</button>
-  <p class="mut">Outlook: Settings, Calendar, Shared calendars, Publish a calendar, copy the ICS link. Leave a field empty to keep the saved link.</p>
+  <p class="mut">Outlook: Settings, Calendar, Shared calendars, Publish a calendar, copy the ICS link.</p>
+  <label>Outlook 2 (published ICS link) <span id="cal_ok2" class="ok" style="display:none">(saved)</span></label>
+  <input id="cal_url2" type="password" autocapitalize="none" autocomplete="new-password" maxlength="383" placeholder="https://outlook.live.com/...">
+  <button class="s" id="cal_clr2" style="display:none">Remove this link</button>
+  <p class="mut">A second Outlook calendar, published the same way. Leave a field empty to keep the saved link.</p>
   <div class="row"><div><label>Notify minutes before</label><input id="cal_lead" type="number" min="1" max="60"></div>
   <div><label>Second reminder (minutes before, 0 = off)</label><input id="cal_lead2" type="number" min="0" max="59"></div></div>
   <label>Refresh every (minutes)</label><input id="cal_refresh" type="number" min="2" max="60">
@@ -855,16 +859,17 @@ fillHours(['cal_quiet_from','cal_quiet_to']);
 // the From/To row exists only while quiet hours are on
 function calQuietUi(){$('cal_quiet_row').style.display=$('cal_quiet_on').checked?'':'none'}
 $('cal_quiet_on').addEventListener('change',calQuietUi);
-const evLine=e=>'<div>'+esc(new Date(e.start*1000).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))+' · '+esc(e.title)+' <span class="mut">('+(e.src===1?'Outlook':'Google')+')</span></div>';
+const CAL_NAMES=['Google Calendar','Outlook','Outlook 2'],CAL_IDX=CAL_NAMES.map((_,i)=>i);
+const evLine=e=>'<div>'+esc(new Date(e.start*1000).toLocaleString('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit'}))+' · '+esc(e.title)+' <span class="mut">('+esc(CAL_NAMES[e.src]||'?')+')</span></div>';
 function calShow(c){
   const s=c.status||{};
   const when=s.last_sync>0?new Date(s.last_sync*1000).toLocaleString():'never';
   $('cal_status').innerHTML='Last sync: <b>'+esc(when)+'</b> · events: <b>'+esc(s.events||0)+'</b> · sources OK: '+esc(s.sources_ok||0)+(s.sources_err?' · <span class="bad">failed: '+esc(s.sources_err)+'</span>':'')+(s.last_error?'<br><span class="bad">'+esc(s.last_error)+'</span>':'');
-  (c.urls||[]).forEach((u,i)=>{$('cal_ok'+i).style.display=u.url_set?'inline':'none';$('cal_clr'+i).style.display=u.url_set?'':'none';$('cal_url'+i).placeholder=u.url_set?u.url_hint:$('cal_url'+i).dataset.ph})}
-[0,1].forEach(i=>{$('cal_clr'+i).onclick=async()=>{if(!confirm('Remove the saved '+(i?'Outlook':'Google Calendar')+' link from the board?'))return;
+  (c.urls||[]).forEach((u,i)=>{if(!$('cal_ok'+i))return;$('cal_ok'+i).style.display=u.url_set?'inline':'none';$('cal_clr'+i).style.display=u.url_set?'':'none';$('cal_url'+i).placeholder=u.url_set?u.url_hint:$('cal_url'+i).dataset.ph})}
+CAL_IDX.forEach(i=>{$('cal_clr'+i).onclick=async()=>{if(!confirm('Remove the saved '+CAL_NAMES[i]+' link from the board?'))return;
   try{calShow(await api('/api/cal',{...J,body:JSON.stringify({['clear_url_'+(i+1)]:true})}));toast('Link removed')}catch(e){toast(errText(e,'Could not remove the link'),true)}}});
 async function loadCal(){try{const c=await api('/api/cal');
-  [0,1].forEach(i=>{if(!$('cal_url'+i).dataset.ph)$('cal_url'+i).dataset.ph=$('cal_url'+i).placeholder});
+  CAL_IDX.forEach(i=>{if(!$('cal_url'+i).dataset.ph)$('cal_url'+i).dataset.ph=$('cal_url'+i).placeholder});
   $('cal_enabled').checked=!!c.enabled;$('cal_wake').checked=!!c.wake_screen;$('cal_quiet_on').checked=!!c.quiet_on;
   $('cal_lead').value=c.lead_min;$('cal_lead2').value=c.lead2_min||0;$('cal_refresh').value=c.refresh_min;$('cal_quiet_from').value=c.quiet_from;$('cal_quiet_to').value=c.quiet_to;calQuietUi();
   calShow(c);calEvents()}catch(e){$('cal_status').textContent='Cannot reach the board'}}
@@ -887,8 +892,8 @@ async function calSave(){
   const qon=$('cal_quiet_on').checked;
   const b={enabled:$('cal_enabled').checked,wake_screen:$('cal_wake').checked,lead_min:lead,lead2_min:lead2,refresh_min:ref,quiet_on:qon};
   if(qon){b.quiet_from=+$('cal_quiet_from').value;b.quiet_to=+$('cal_quiet_to').value}  // hidden while off: the board keeps the stored hours
-  [0,1].forEach(i=>{const v=$('cal_url'+i).value.trim();if(v)b['url_'+(i+1)]=v});
-  const c=await api('/api/cal',{...J,body:JSON.stringify(b)});[0,1].forEach(i=>$('cal_url'+i).value='');calShow(c);return true}
+  CAL_IDX.forEach(i=>{const v=$('cal_url'+i).value.trim();if(v)b['url_'+(i+1)]=v});
+  const c=await api('/api/cal',{...J,body:JSON.stringify(b)});CAL_IDX.forEach(i=>$('cal_url'+i).value='');calShow(c);return true}
 $('cal_save').onclick=async()=>{try{if(await calSave())toast('Saved')}catch(e){toast(errText(e,'Save failed'),true)}};
 $('pclean_now').onclick=async()=>{try{await api('/api/pixelclean',{...J,body:'{}'});toast('Cleaning started')}catch(e){toast(errText(e,'Could not start cleaning'),true)}};
 $('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/cal/sync',{...J,body:'{}'});toast('Sync started');setTimeout(loadCal,4000)}catch(e){toast(errText(e,'Sync failed'),true)}};
@@ -1167,7 +1172,7 @@ async function loadHist(){try{const h=await api('/api/history'),n=Math.min(...CH
 function ago(t){const d=Math.floor(Date.now()/1000)-t;return d<60?'just now':d<3600?Math.floor(d/60)+' min ago':d<86400?Math.floor(d/3600)+' h ago':Math.floor(d/86400)+' d ago'}
 async function loadDashCal(){const box=$('cdc');
   try{const [c,r]=await Promise.all([api('/api/cal'),api('/api/cal/events').catch(()=>({}))]);
-    const s=c.status||{},us=c.urls||[],hh=h=>String(h).padStart(2,'0')+':00',PL=['Google Calendar','Outlook'];
+    const s=c.status||{},us=c.urls||[],hh=h=>String(h).padStart(2,'0')+':00',PL=CAL_NAMES;
     const set=PL.map((n,i)=>us[i]&&us[i].url_set?`<span class="chip ok">${n}${us[i].url_hint?' · '+esc(us[i].url_hint):''}</span>`:'').join('');
     const ev=(r.events||[]).slice().sort((x,y)=>x.start-y.start).slice(0,3);
     box.innerHTML=`<div class="chips" style="margin:0 0 8px"><span class="chip ${c.enabled?'ok':''}">${c.enabled?'Enabled':'Off'}</span>${set}</div>`

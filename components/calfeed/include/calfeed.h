@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define CAL_SRC_COUNT 2
+#define CAL_SRC_COUNT 3          // 0 = Google, 1 = Outlook, 2 = Outlook 2
 #define CAL_URL_MAX 384
 
 typedef struct {
@@ -19,6 +19,7 @@ typedef struct {
     uint8_t quiet_from;     // 0..23, default 22
     uint8_t quiet_to;       // 0..23, default 7
     uint8_t lead2_min;      // second reminder, minutes before start, 0 = off, otherwise < lead_min (old blobs: 0)
+    // Blob history: v1 had 2 URLs (8 + 2 * CAL_URL_MAX bytes), now 3. A shorter blob loads with the missing URLs empty.
     char url[CAL_SRC_COUNT][CAL_URL_MAX]; // empty = source unused
 } cal_cfg_t;
 _Static_assert(sizeof(cal_cfg_t) == 8 + CAL_SRC_COUNT * CAL_URL_MAX, "cal_cfg_t is stored as an NVS blob: append fields at the end only");
@@ -32,7 +33,11 @@ typedef struct {
     char last_error[48];
     uint16_t skipped_rules; // recurring events left out by the last sync because their RRULE is not supported
     uint8_t pins;           // announced meetings currently kept for the radar clock chip
+    uint8_t src_state[CAL_SRC_COUNT];   // result of the last sync per source: CAL_SRC_* below
 } calfeed_status_t;
+#define CAL_SRC_UNKNOWN 0       // not configured, not synced yet or no link
+#define CAL_SRC_OK 1
+#define CAL_SRC_ERR 2
 
 #define CAL_PIN_TITLE_MAX 48
 #define CAL_PIN_AFTER_S 300     // the chip stays this long after the meeting start
@@ -57,7 +62,7 @@ void calfeed_flush(void);
 void calfeed_sync_now(void);
 void calfeed_status(calfeed_status_t *out);
 /** Upper bound of the events the cache holds (all sources together): size the buffer of calfeed_events_range() with it. */
-#define CAL_CACHE_EVENTS 320
+#define CAL_CACHE_EVENTS 480
 
 typedef struct {
     int64_t start;          // unix seconds (UTC); all-day events: local midnight of the first day
