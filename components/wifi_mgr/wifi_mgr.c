@@ -64,14 +64,16 @@ static const char *TAG = "wifi";
 static SemaphoreHandle_t s_mx;        // saved networks and connection bookkeeping (short holds only: the LVGL thread reads the status)
 static SemaphoreHandle_t s_nvs_mx;    // serialises NVS writes, so a slow commit never blocks s_mx
 static SemaphoreHandle_t s_sched_mx;  // makes "set s_next + restart the timer" atomic
-static esp_timer_handle_t s_timer, s_ap_off_timer, s_setup_timer;
+static SemaphoreHandle_t s_ap_mx;     // serialises every AP start / stop (event task, esp_timer task); never taken with s_mx held
+static esp_timer_handle_t s_timer, s_ap_off_timer, s_setup_timer, s_setup_start_timer;
 
 static net_t s_nets[MAX_NETS];
 static int s_n;
 static uint8_t s_fail[MAX_NETS];
 static int s_cur = -1;             // network being connected to / connected
 static char s_target[33];
-static bool s_connected, s_ap, s_user_setup, s_failed;
+static bool s_failed;                                // under s_mx
+static atomic_bool s_connected, s_ap, s_user_setup;  // s_ap / s_user_setup change under s_ap_mx; readable from any task
 static atomic_bool s_my_scan, s_panel_scan;  // background scan in flight / a blocking panel scan in flight (only one of the latter)
 static atomic_bool s_force;
 static atomic_bool s_connecting;             // esp_wifi_connect() accepted and no result event yet
@@ -80,13 +82,13 @@ static _Atomic int s_next;
 static atomic_uint s_attempts;               // esp_wifi_connect calls since boot (diagnostics)
 static atomic_int s_last_reason;             // last STA disconnect reason (diagnostics)
 static uint32_t s_nets_seq, s_nets_written_seq;  // snapshot numbering: s_nets_seq under s_mx, s_nets_written_seq under s_nvs_mx
-static int s_ap_clients;
+static atomic_int s_ap_clients;
 static char s_last_ssid[33];       // network of the last association and its channel (0 = unknown), see apply_sta
 static uint8_t s_last_chan;
 static bool s_had_link;            // an IP was obtained since boot
 static int64_t s_lost_us;          // when the last working link dropped
 static uint32_t s_drops;           // link losses since boot (diagnostics)
-static char s_ip[16];
+static char s_ip[16];              // under s_mx
 static bool s_mdns_up;
 static char s_ap_pw[16];
 static wifi_scan_entry_t s_cache[SCAN_MAX];
@@ -137,13 +139,19 @@ static esp_err_t nets_save(void)  // call WITHOUT s_mx
 static void nets_load(void)
 {
     nvs_handle_t h;
-    bool have_blob = false;
+    bool seed = false;  // only a fresh board (blob / namespace missing) is seeded; any other read problem must not overwrite the flash
     s_n = 0;
-    if (nvs_open("tracker", NVS_READONLY, &h) == ESP_OK) {
+    esp_err_t oerr = nvs_open("tracker", NVS_READONLY, &h);
+    if (oerr == ESP_OK) {
         nets_blob_t b;
         size_t len = sizeof(b);
-        if (nvs_get_blob(h, "wnets", &b, &len) == ESP_OK && len == sizeof(b) && b.version == BLOB_VERSION && b.count <= MAX_NETS) {
-            have_blob = true;
+        esp_err_t gerr = nvs_get_blob(h, "wnets", &b, &len);
+        if (gerr == ESP_ERR_NVS_NOT_FOUND) {
+            seed = true;
+        } else if (gerr != ESP_OK || len != sizeof(b) || b.version != BLOB_VERSION || b.count > MAX_NETS) {
+            ESP_LOGW(TAG, "saved network list not usable (%s, size %u): left in flash untouched, empty list in RAM",
+                     esp_err_to_name(gerr), (unsigned)len);
+        } else {
             s_n = b.count;
             memcpy(s_nets, b.n, sizeof(s_nets));
             for (int i = 0; i < s_n; i++) {
@@ -155,8 +163,12 @@ static void nets_load(void)
         size_t pl = sizeof(pw);
         if (nvs_get_str(h, "appw", pw, &pl) == ESP_OK && strlen(pw) >= 8) strlcpy(s_ap_pw, pw, sizeof(s_ap_pw));
         nvs_close(h);
+    } else if (oerr == ESP_ERR_NVS_NOT_FOUND) {
+        seed = true;  // namespace not created yet
+    } else {
+        ESP_LOGW(TAG, "cannot open NVS to read the network list: %s (stored list not touched)", esp_err_to_name(oerr));
     }
-    if (!have_blob) {  // first run with this firmware: seed from the single network of the old settings (or the build default)
+    if (seed) {  // first run with this firmware: seed from the single network of the old settings (or the build default)
         settings_t s;
         settings_get(&s);
         if (s.wifi_ssid[0]) {
@@ -196,42 +208,64 @@ static int find_net(const char *ssid)  // caller holds the lock
 }
 
 // ---------- access point ----------
-static void start_ap(void)
+static bool start_ap(void)  // true when the AP is up afterwards
 {
-    if (s_ap) return;
-    wifi_config_t ap = {0};
-    strlcpy((char *)ap.ap.ssid, WIFI_MGR_AP_SSID, sizeof(ap.ap.ssid));
-    ap.ap.ssid_len = strlen(WIFI_MGR_AP_SSID);
-    strlcpy((char *)ap.ap.password, s_ap_pw, sizeof(ap.ap.password));
-    ap.ap.channel = 1;
-    ap.ap.max_connection = 4;
-    ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
-    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
-    if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_AP, &ap);
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "setup AP not started: %s", esp_err_to_name(err));
-        return;
+    xSemaphoreTake(s_ap_mx, portMAX_DELAY);
+    bool up = s_ap;
+    if (!up) {
+        wifi_config_t ap = {0};
+        strlcpy((char *)ap.ap.ssid, WIFI_MGR_AP_SSID, sizeof(ap.ap.ssid));
+        ap.ap.ssid_len = strlen(WIFI_MGR_AP_SSID);
+        strlcpy((char *)ap.ap.password, s_ap_pw, sizeof(ap.ap.password));
+        ap.ap.channel = 1;
+        ap.ap.max_connection = 4;
+        ap.ap.authmode = WIFI_AUTH_WPA2_PSK;
+        esp_err_t err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+        if (err == ESP_OK) err = esp_wifi_set_config(WIFI_IF_AP, &ap);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "setup AP not started: %s", esp_err_to_name(err));
+        } else {
+            atomic_store(&s_ap, true);
+            dns_server_start();
+            up = true;
+            ESP_LOGW(TAG, "setup AP \"%s\" enabled - panel at http://192.168.4.1", WIFI_MGR_AP_SSID);
+        }
     }
-    s_ap = true;
-    dns_server_start();
-    ESP_LOGW(TAG, "setup AP \"%s\" enabled - panel at http://192.168.4.1", WIFI_MGR_AP_SSID);
+    xSemaphoreGive(s_ap_mx);
+    return up;
 }
 
 static void stop_ap_now(void)
 {
-    if (!s_ap) return;
-    dns_server_stop();
-    esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
-    if (err != ESP_OK) ESP_LOGW(TAG, "leaving AP mode failed: %s", esp_err_to_name(err));
-    s_ap = false;
-    s_user_setup = false;
-    s_ap_clients = 0;
-    ESP_LOGI(TAG, "setup AP disabled");
+    xSemaphoreTake(s_ap_mx, portMAX_DELAY);
+    if (s_ap) {
+        dns_server_stop();
+        esp_err_t err = esp_wifi_set_mode(WIFI_MODE_STA);
+        if (err != ESP_OK) ESP_LOGW(TAG, "leaving AP mode failed: %s", esp_err_to_name(err));
+        atomic_store(&s_ap, false);
+        atomic_store(&s_user_setup, false);
+        atomic_store(&s_ap_clients, 0);
+        ESP_LOGI(TAG, "setup AP disabled");
+    }
+    xSemaphoreGive(s_ap_mx);
 }
 
 static void ap_off_cb(void *arg)  // 60 s after a successful connection: the phone has had time to read the new address
 {
-    if (s_connected) stop_ap_now();
+    if (s_connected && !s_user_setup) stop_ap_now();  // an on-demand setup is closed by setup_timeout_cb instead
+}
+
+// Runs on the esp_timer task like the callbacks above, so a request from the LVGL thread never blocks on the radio and cannot
+// interleave with a stop. The flag is set only once the AP really exists.
+static void setup_start_cb(void *arg)
+{
+    if (!start_ap()) {
+        ESP_LOGW(TAG, "on-demand setup requested but the AP could not be started");
+        return;
+    }
+    atomic_store(&s_user_setup, true);
+    esp_timer_stop(s_setup_timer);
+    esp_timer_start_once(s_setup_timer, (int64_t)SETUP_AP_TIMEOUT_MS * 1000);
 }
 
 static void setup_timeout_cb(void *arg)  // on-demand setup that nobody used
@@ -426,8 +460,10 @@ static void on_sta_disconnected(const wifi_event_sta_disconnected_t *d)
     } else {
         ESP_LOGW(TAG, "connect attempt failed (reason %d, attempt #%u)", d->reason, (unsigned)atomic_load(&s_attempts));
     }
-    s_connected = false;
+    LOCK();
+    atomic_store(&s_connected, false);
     s_ip[0] = 0;
+    UNLOCK();
     const int64_t ignore_until = atomic_exchange(&s_ignore_disc_until_us, 0);
     if (ignore_until && esp_timer_get_time() < ignore_until) return;  // we disconnected on purpose to switch network
     int cur, fails = 0;
@@ -452,15 +488,15 @@ static void on_sta_disconnected(const wifi_event_sta_disconnected_t *d)
 
 static void on_got_ip(const ip_event_got_ip_t *e)
 {
-    snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
     atomic_store(&s_connecting, false);
-    s_connected = true;
     s_had_link = true;
     LOCK();
+    snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&e->ip_info.ip));
+    atomic_store(&s_connected, true);
     if (s_cur >= 0) s_fail[s_cur] = 0;
     s_failed = false;
     UNLOCK();
-    ESP_LOGI(TAG, "connected, IP %s", s_ip);
+    ESP_LOGI(TAG, "connected, IP " IPSTR, IP2STR(&e->ip_info.ip));
     if (!s_mdns_up) {
         esp_err_t err = mdns_init();
         if (err == ESP_OK) {
@@ -486,9 +522,9 @@ static void on_wifi_event(int32_t id, void *data)
         if (s_n > 0) schedule(NEXT_SCAN, FIRST_SCAN_DELAY_MS);
         break;
     case WIFI_EVENT_SCAN_DONE: on_scan_done(); break;
-    case WIFI_EVENT_AP_STACONNECTED: s_ap_clients++; break;
+    case WIFI_EVENT_AP_STACONNECTED: atomic_fetch_add(&s_ap_clients, 1); break;
     case WIFI_EVENT_AP_STADISCONNECTED:
-        if (s_ap_clients > 0) s_ap_clients--;
+        if (s_ap_clients > 0) atomic_fetch_sub(&s_ap_clients, 1);
         break;
     case WIFI_EVENT_STA_DISCONNECTED: on_sta_disconnected(data); break;
     default: break;
@@ -507,7 +543,8 @@ esp_err_t wifi_mgr_start(void)
     s_mx = xSemaphoreCreateMutex();
     s_nvs_mx = xSemaphoreCreateMutex();
     s_sched_mx = xSemaphoreCreateMutex();
-    if (!s_mx || !s_nvs_mx || !s_sched_mx) {
+    s_ap_mx = xSemaphoreCreateMutex();
+    if (!s_mx || !s_nvs_mx || !s_sched_mx || !s_ap_mx) {
         ESP_LOGE(TAG, "mutex allocation failed");
         return ESP_ERR_NO_MEM;
     }
@@ -526,6 +563,8 @@ esp_err_t wifi_mgr_start(void)
     ESP_ERROR_CHECK(esp_timer_create(&b, &s_ap_off_timer));
     esp_timer_create_args_t c = {.callback = setup_timeout_cb, .name = "setup_to"};
     ESP_ERROR_CHECK(esp_timer_create(&c, &s_setup_timer));
+    esp_timer_create_args_t d = {.callback = setup_start_cb, .name = "setup_start"};
+    ESP_ERROR_CHECK(esp_timer_create(&d, &s_setup_start_timer));
 
     nets_load();
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
@@ -547,18 +586,19 @@ void wifi_mgr_get_status(wifi_status_t *out)
 {
     memset(out, 0, sizeof(*out));
     if (!s_mx) return;  // the launcher polls this before wifi_mgr_start() has run
-    out->sta_connected = s_connected;
-    out->ap_active = s_ap;
-    out->setup_mode = s_ap && (!s_connected || s_user_setup);
+    LOCK();  // one short hold copies everything, so the IP is never read half written
+    const bool connected = s_connected, ap_on = s_ap, user_setup = s_user_setup;
+    out->sta_connected = connected;
+    out->ap_active = ap_on;
+    out->setup_mode = ap_on && (!connected || user_setup);
     out->ap_clients = (uint8_t)s_ap_clients;
     out->failed = s_failed;
     strlcpy(out->ip, s_ip, sizeof(out->ip));
-    LOCK();
     out->saved_count = (uint8_t)s_n;
     strlcpy(out->target, s_target, sizeof(out->target));
     UNLOCK();
     wifi_ap_record_t ap;
-    if (s_connected && esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
+    if (connected &&esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {
         out->rssi = ap.rssi;
         strlcpy(out->ssid, (char *)ap.ssid, sizeof(out->ssid));
     }
@@ -679,21 +719,17 @@ int wifi_mgr_scan(wifi_scan_entry_t *out, int max)
 
 void wifi_mgr_request_setup(void)
 {
-    s_user_setup = true;
-    start_ap();
-    esp_timer_stop(s_setup_timer);
-    esp_timer_start_once(s_setup_timer, (int64_t)SETUP_AP_TIMEOUT_MS * 1000);
+    // Called from the LVGL thread: only trigger the esp_timer task, which owns the AP transitions (setup_start_cb).
+    if (!s_setup_start_timer) return;  // wifi_mgr_start() has not run
+    esp_timer_stop(s_setup_start_timer);
+    esp_err_t err = esp_timer_start_once(s_setup_start_timer, 0);
+    if (err != ESP_OK) ESP_LOGW(TAG, "cannot schedule the setup AP: %s", esp_err_to_name(err));
 }
 
 bool wifi_mgr_ap_password(char out[16])
 {
     strlcpy(out, s_ap_pw, 16);
     return out[0] != 0;
-}
-
-esp_err_t wifi_mgr_set_credentials(const char *ssid, const char *pass)
-{
-    return wifi_mgr_add_network(ssid, pass ? pass : "");
 }
 
 uint32_t wifi_mgr_connect_attempts(void) { return atomic_load(&s_attempts); }

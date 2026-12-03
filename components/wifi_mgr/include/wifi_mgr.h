@@ -62,8 +62,6 @@ uint32_t wifi_mgr_connect_attempts(void);
 uint32_t wifi_mgr_link_drops(void);
 int wifi_mgr_last_disc_reason(void);
 
-/** Compatibility wrapper: add_network(ssid, pass). */
-esp_err_t wifi_mgr_set_credentials(const char *ssid, const char *pass);
 
 #ifdef __cplusplus
 }

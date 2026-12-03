@@ -27,14 +27,3 @@ static inline int ui_chord_w(int y, int margin)
     if (dy >= r) return 0;
     return 2 * (int)sqrtf((float)(r * r - dy * dy));
 }
-
-/** True when a box (x1,y1)-(x2,y2) lies fully inside the circle of radius UI_RADIUS - margin. */
-static inline int ui_box_inside(int x1, int y1, int x2, int y2, int margin)
-{
-    int r = UI_RADIUS - margin;
-    int xs[2] = {x1 - UI_CENTER, x2 - UI_CENTER}, ys[2] = {y1 - UI_CENTER, y2 - UI_CENTER};
-    for (int i = 0; i < 2; i++)
-        for (int j = 0; j < 2; j++)
-            if (xs[i] * xs[i] + ys[j] * ys[j] > r * r) return 0;
-    return 1;
-}

@@ -42,8 +42,6 @@ typedef struct {
 void launcher_icon_radar(lv_layer_t *layer, const lv_area_t *area, uint32_t color);
 void launcher_icon_calc(lv_layer_t *layer, const lv_area_t *area, uint32_t color);
 void launcher_icon_ball(lv_layer_t *layer, const lv_area_t *area, uint32_t color);
-void launcher_icon_pin(lv_layer_t *layer, const lv_area_t *area, uint32_t color);
-void launcher_icon_info(lv_layer_t *layer, const lv_area_t *area, uint32_t color);
 void launcher_icon_bars(lv_layer_t *layer, const lv_area_t *area, uint32_t color);
 
 /** Registers an app (order = tile order). Call before launcher_start(). */

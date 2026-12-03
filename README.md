@@ -144,9 +144,10 @@ They are compiled into your own build only. Without the file, use the setup acce
 - **New version of the code:** `git pull`, then build again.
 
 ### Helper tools
-`tools/` has the optional PC agent for the PC monitor app (`README_pc_agent.md`), the map and sprite data builders, and small
+`tools/` has the optional PC agent for the PC monitor app (`README_pc_agent.md`), the map data builder (`build_mapdata.py`), and small
 serial and screenshot helpers (`serial_monitor.py`, `serial_capture.py`, `screenshot_to_png.py`; set `ESP_PORT` to change the port).
 The helpers need Python 3 with `pyserial`; the PC agent also needs `psutil`.
+`ha-card/` has a Home Assistant package (`esp_radar.yaml`, the aircraft data source) and a Lovelace card (`esp-radar.js`) that draws the same radar in a dashboard.
 
 ## Data sources and credits
 Weather data by RainViewer. Maps: Natural Earth (public domain), OurAirports (public domain), Esri World Imagery (optional).
@@ -155,4 +156,4 @@ Check each service's terms before commercial use; several of them are free for p
 This is an independent hobby project, not affiliated with Waveshare or Espressif.
 
 ## Status
-Version 0.46.x. Works daily on the author's board. Known weak spot: a very weak Wi-Fi signal makes the connection flaky.
+Version 0.54.x. Works daily on the author's board. Known weak spot: a very weak Wi-Fi signal makes the connection flaky.

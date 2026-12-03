@@ -47,8 +47,6 @@ static esp_err_t ensure_dev(void)
     return ESP_OK;
 }
 
-esp_err_t sound_init(void) { return ensure_dev(); }
-
 // Non-blocking: "no init failure is pending", so a caller may try. The real answer is only known after the first sound has played.
 bool sound_available(void) { return s_dev || esp_timer_get_time() >= atomic_load(&s_fail_until_us); }
 

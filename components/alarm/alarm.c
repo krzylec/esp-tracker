@@ -24,6 +24,7 @@ static const char *TAG = "alarm";
 #define MAX_REPLAY_MIN 120       // a forward clock jump up to this long (DST is 60 min) still rings the alarms it skipped
 
 static SemaphoreHandle_t s_mx;   // protects s_cfg
+static SemaphoreHandle_t s_wmx;  // serialises NVS writes
 static alarm_cfg_t s_cfg;
 static esp_timer_handle_t s_wtimer;  // deferred NVS write (runs in the esp_timer task: internal stack, flash writes are fine there)
 static lv_timer_t *s_tick;
@@ -92,15 +93,21 @@ _Static_assert(sizeof(alarm_cfg_t) == ALARM_COUNT * sizeof(alarm_entry_t) + 4, "
 static void write_now(void)
 {
     alarm_cfg_t c;
+    xSemaphoreTake(s_wmx, portMAX_DELAY);   // snapshot taken inside it: concurrent writers cannot land an older copy last
     xSemaphoreTake(s_mx, portMAX_DELAY);
     c = s_cfg;
     xSemaphoreGive(s_mx);
     nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) { ESP_LOGE(TAG, "NVS open for write failed"); return; }
+    if (nvs_open(NS, NVS_READWRITE, &h) != ESP_OK) {
+        ESP_LOGE(TAG, "NVS open for write failed");
+        xSemaphoreGive(s_wmx);
+        return;
+    }
     esp_err_t e = nvs_set_blob(h, KEY, &c, sizeof(c));
     if (e == ESP_OK) e = nvs_commit(h);
     if (e != ESP_OK) ESP_LOGE(TAG, "NVS write failed: %s", esp_err_to_name(e));
     nvs_close(h);
+    xSemaphoreGive(s_wmx);
 }
 
 static void write_cb(void *arg) { write_now(); }
@@ -129,10 +136,9 @@ esp_err_t alarm_set(const alarm_cfg_t *in)
 
 void alarm_flush(void)
 {
-    if (s_wtimer && esp_timer_is_active(s_wtimer)) {
-        esp_timer_stop(s_wtimer);
-        write_now();
-    }
+    if (!s_wtimer) return;
+    esp_timer_stop(s_wtimer);
+    write_now();   // unconditional: a write_cb already running is serialised by s_wmx, the latest snapshot lands last
 }
 
 // ---------- countdown timer ----------
@@ -209,8 +215,6 @@ void alarm_snooze(void)
     alarm_dismiss();
 }
 
-bool alarm_ringing(void) { return s_ring; }
-
 static void ov_click_cb(lv_event_t *e) { alarm_dismiss(); }
 static void ov_long_cb(lv_event_t *e) { alarm_snooze(); }
 
@@ -263,7 +267,6 @@ static void ring_start(const char *title, const char *text)
     s_ring = true;
     s_ring_t0_ms = esp_timer_get_time() / 1000;
     s_ring_ticks = 0;
-    s_snooze_until_ms = 0;
     ESP_LOGI(TAG, "ringing: %s %s", title, text);
 }
 
@@ -315,6 +318,7 @@ static void tick_cb(lv_timer_t *t)
         return;
     }
     if (s_snooze_until_ms && now_ms >= s_snooze_until_ms) {
+        s_snooze_until_ms = 0;
         char txt[24];
         strlcpy(txt, s_snooze_text, sizeof(txt));
         ring_start("Alarm", txt);
@@ -359,17 +363,22 @@ esp_err_t alarm_start(void)
 {
     if (s_mx) return ESP_OK;
     SemaphoreHandle_t mx = xSemaphoreCreateMutex();
+    SemaphoreHandle_t wmx = xSemaphoreCreateMutex();
     const esp_timer_create_args_t wa = {.callback = write_cb, .name = "alarm_save"};
     esp_timer_handle_t wt = NULL;
-    esp_err_t e = mx ? esp_timer_create(&wa, &wt) : ESP_ERR_NO_MEM;
+    esp_err_t e = (mx && wmx) ? esp_timer_create(&wa, &wt) : ESP_ERR_NO_MEM;
     if (e != ESP_OK) {
         ESP_LOGE(TAG, "init failed: %s", esp_err_to_name(e));
         if (mx) vSemaphoreDelete(mx);
+        if (wmx) vSemaphoreDelete(wmx);
         return e;
     }
     for (int i = 0; i < ALARM_COUNT; i++) s_fired_key[i] = -1;
     s_pend = 0;
     s_last_key = -1;
+    s_wmx = wmx;
+    s_mx = mx;   // before the tick timer exists: tick_cb reads the config through it
+    s_wtimer = wt;
     load_config();
     lv_timer_t *tick = NULL;
     if (bsp_display_lock(-1) == ESP_OK) {
@@ -378,13 +387,15 @@ esp_err_t alarm_start(void)
     }
     if (!tick) {
         ESP_LOGE(TAG, "tick timer not created: alarms disabled");
+        s_wtimer = NULL;
+        s_mx = NULL;
+        s_wmx = NULL;
         esp_timer_delete(wt);
         vSemaphoreDelete(mx);
+        vSemaphoreDelete(wmx);
         return ESP_ERR_NO_MEM;
     }
-    s_wtimer = wt;
     s_tick = tick;
-    s_mx = mx;   // set last: it marks a started module
     ESP_LOGI(TAG, "alarms ready");
     return ESP_OK;
 }

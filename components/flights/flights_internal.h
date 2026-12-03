@@ -16,8 +16,9 @@ void flights_rel_pos(double clat, double clon, double lat, double lon, float *di
 void flights_dest_point(double lat, double lon, double brg_deg, double dist_nm, double *out_lat, double *out_lon);
 
 /** Filters, selects (nearest, or spread over the view from 100 nm on) and publishes `n` aircraft (dist/brg relative to the
- *  center) as the new snapshot. Reorders and modifies `all`. `demo_reason`: FLIGHT_DEMO_* (FLIGHT_DEMO_OFF = real data). */
-void flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason);
+ *  center) as the new snapshot. Reorders and modifies `all`. `demo_reason`: FLIGHT_DEMO_* (FLIGHT_DEMO_OFF = real data).
+ *  Returns false (error status already set) when it ran out of memory and published nothing. */
+bool flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason);
 
 #define FLIGHTS_MOVE_MIN_KN 20.0f  // slower aircraft are not moved by dead reckoning (taxiing, hovering)
 

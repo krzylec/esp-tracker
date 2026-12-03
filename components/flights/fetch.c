@@ -20,14 +20,34 @@ static const char *TAG = "flights";
 #define MAX_BODY (768 * 1024)
 #define SEEN_POS_MAX_S 30.0  // an older fix is stale, not worth carrying forward
 #define BODY_CHUNK (64 * 1024)  // first buffer when the server sends no length (chunked)
+#define OOM_SUSPECT_BODY (256 * 1024)       // a parse failure of a body this big is most likely a lack of memory
+#define OOM_SUSPECT_PSRAM (512 * 1024)      // ... or PSRAM this low
 
-static void copy_str(char *dst, size_t n, const cJSON *item)
+// Printable ASCII only (the built-in fonts have no accents), trimmed (callsigns are space padded), cut at the buffer size.
+// '#' becomes '?': the text may end up in an LVGL label with recolor markup.
+static void copy_ascii(char *dst, size_t n, const cJSON *item)
 {
-    dst[0] = 0;
-    if (!cJSON_IsString(item) || !item->valuestring) return;
-    strlcpy(dst, item->valuestring, n);
-    for (int i = (int)strlen(dst) - 1; i >= 0 && dst[i] == ' '; i--) dst[i] = 0;  // callsigns are space padded
+    size_t k = 0;
+    if (cJSON_IsString(item) && item->valuestring)
+        for (const char *s = item->valuestring; *s && k + 1 < n; s++)
+            if ((unsigned char)*s >= 0x20 && (unsigned char)*s < 0x7f) dst[k++] = *s == '#' ? '?' : *s;
+    while (k > 0 && dst[k - 1] == ' ') k--;
+    dst[k] = 0;
 }
+
+// a transponder code: exactly 4 octal digits, anything else is dropped
+static void copy_squawk(char *dst, size_t n, const cJSON *item)
+{
+    copy_ascii(dst, n, item);
+    bool ok = strlen(dst) == 4;
+    for (int i = 0; ok && i < 4; i++) ok = dst[i] >= '0' && dst[i] <= '7';
+    if (!ok) dst[0] = 0;
+}
+
+static uint32_t s_rejected_no_hex;  // aircraft without an address (flights task writes, others read a word)
+static uint32_t s_rejected_cycle;   // same, since the last log line
+
+uint32_t flights_feed_rejected(void) { return s_rejected_no_hex; }
 
 // JSON numbers come from the network: bound them before any cast to int (a cast of an out-of-range double is undefined)
 static int clamp_int(double v, int lo, int hi)
@@ -55,12 +75,13 @@ static bool parse_aircraft(const cJSON *it, aircraft_t *p)
     if (!cJSON_IsNumber(la) || !cJSON_IsNumber(lo)) return false;
     if (!(la->valuedouble >= -90.0 && la->valuedouble <= 90.0 && lo->valuedouble >= -180.0 && lo->valuedouble <= 180.0)) return false;
     memset(p, 0, sizeof(*p));
-    copy_str(p->hex, sizeof(p->hex), cJSON_GetObjectItem(it, "hex"));
-    copy_str(p->callsign, sizeof(p->callsign), cJSON_GetObjectItem(it, "flight"));
-    copy_str(p->type, sizeof(p->type), cJSON_GetObjectItem(it, "t"));
-    copy_str(p->reg, sizeof(p->reg), cJSON_GetObjectItem(it, "r"));
-    copy_str(p->cat, sizeof(p->cat), cJSON_GetObjectItem(it, "category"));
-    copy_str(p->squawk, sizeof(p->squawk), cJSON_GetObjectItem(it, "squawk"));
+    copy_ascii(p->hex, sizeof(p->hex), cJSON_GetObjectItem(it, "hex"));
+    if (!p->hex[0]) { s_rejected_no_hex++; s_rejected_cycle++; return false; }  // "" would collide with a free slot in the trail / pool tables
+    copy_ascii(p->callsign, sizeof(p->callsign), cJSON_GetObjectItem(it, "flight"));
+    copy_ascii(p->type, sizeof(p->type), cJSON_GetObjectItem(it, "t"));
+    copy_ascii(p->reg, sizeof(p->reg), cJSON_GetObjectItem(it, "r"));
+    copy_ascii(p->cat, sizeof(p->cat), cJSON_GetObjectItem(it, "category"));
+    copy_squawk(p->squawk, sizeof(p->squawk), cJSON_GetObjectItem(it, "squawk"));
     p->lat = la->valuedouble;
     p->lon = lo->valuedouble;
     const cJSON *alt = cJSON_GetObjectItem(it, "alt_baro");
@@ -126,17 +147,6 @@ void flights_detail_stats(uint32_t *hits, uint32_t *misses)
     portEXIT_CRITICAL(&s_detail_mux);
 }
 
-// printable ASCII only (the built-in fonts have no accents), trimmed, cut at the buffer size
-static void copy_ascii(char *dst, size_t n, const cJSON *item)
-{
-    size_t k = 0;
-    if (cJSON_IsString(item) && item->valuestring)
-        for (const char *s = item->valuestring; *s && k + 1 < n; s++)
-            if ((unsigned char)*s >= 0x20 && (unsigned char)*s < 0x7f) dst[k++] = *s;
-    while (k > 0 && dst[k - 1] == ' ') k--;
-    dst[k] = 0;
-}
-
 static int opt_int(const cJSON *it, const char *key, int lo, int hi)  // 0 when absent / not a number
 {
     const cJSON *v = cJSON_GetObjectItem(it, key);
@@ -183,7 +193,14 @@ static void selected_hex_copy(char out[8])
 static int parse_body(const char *body, double clat, double clon, int view_nm, aircraft_t *out, int max)
 {
     cJSON *root = cJSON_Parse(body);
-    if (!root) { flights_set_status(false, "Parse error"); return -1; }
+    if (!root) {
+        // cJSON gives no reason: a large body or a low PSRAM points at the allocator (psram_malloc has no internal RAM fallback)
+        const size_t blen = strlen(body), psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+        const bool oom = blen > OOM_SUSPECT_BODY || psram < OOM_SUSPECT_PSRAM;
+        ESP_LOGW(TAG, "JSON parse failed: body %u B, PSRAM free %u B (%s)", (unsigned)blen, (unsigned)psram, oom ? "out of memory suspected" : "malformed");
+        flights_set_status(false, oom ? "Out of memory" : "Parse error");
+        return -1;
+    }
     const cJSON *ac = cJSON_GetObjectItem(root, "ac");
     if (!cJSON_IsArray(ac)) ac = cJSON_GetObjectItem(root, "aircraft");  // tar1090 / dump1090 style
     if (!cJSON_IsArray(ac)) { cJSON_Delete(root); flights_set_status(false, "Unexpected reply"); return -1; }
@@ -204,6 +221,10 @@ static int parse_body(const char *body, double clat, double clon, int view_nm, a
             if (out[i].dist_nm > out[far].dist_nm) far = i;
         if (cand.dist_nm < out[far].dist_nm) out[far] = cand;
         dropped++;
+    }
+    if (s_rejected_cycle) {
+        ESP_LOGW(TAG, "feed: %u aircraft without a hex address ignored (total %u)", (unsigned)s_rejected_cycle, (unsigned)s_rejected_no_hex);
+        s_rejected_cycle = 0;
     }
     if (sel[0] && !sel_found) note_detail_miss(sel);
     if (dropped) {
@@ -328,7 +349,8 @@ static char *read_body(esp_http_client_handle_t cl)
     }
     const bool known = clen > 0;
     int cap = known ? clen + 1 : BODY_CHUNK;
-    if (cap > MAX_BODY) { flights_set_status(false, "Too much data: lower radius"); return NULL; }
+    const char *too_big = s_in_use == SRC_CUSTOM ? "Reply too big" : "Too much data: lower radius";  // the radius does nothing for a custom URL
+    if (cap > MAX_BODY) { flights_set_status(false, "%s", too_big); return NULL; }
     char *buf = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM);
     if (!buf) { flights_set_status(false, "Out of memory"); return NULL; }
     int total = 0;
@@ -339,7 +361,7 @@ static char *read_body(esp_http_client_handle_t cl)
         }
         if (!known && total + 1 >= cap) {  // unknown length (chunked): grow
             int ncap = cap * 2;
-            if (ncap > MAX_BODY) { flights_set_status(false, "Too much data: lower radius"); break; }
+            if (ncap > MAX_BODY) { flights_set_status(false, "%s", too_big); break; }
             char *nb = heap_caps_realloc(buf, ncap, MALLOC_CAP_SPIRAM);
             if (!nb) { flights_set_status(false, "Out of memory"); break; }
             buf = nb;

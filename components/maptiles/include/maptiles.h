@@ -35,7 +35,6 @@ esp_err_t maptiles_follow_location(void);
  * requested from the network again until it completes).
  * Returns ESP_ERR_INVALID_STATE while a previous prefetch is still running.
  */
-esp_err_t maptiles_prefetch(double lat, double lon, int radius_px, int screen_px, const int *radii_nm, int n_radii);
 /** Prefetch ("Download the map") for the location in use at the user's zoom presets. *total gets the tile count to fetch. */
 esp_err_t maptiles_prefetch_here(int *total);
 /** Progress of the prefetch: done == total when idle. */

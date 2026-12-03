@@ -53,8 +53,6 @@ void alarm_timer_reset(void);
 void alarm_timer_add(uint32_t seconds);  // idle/done: starts a timer of that length; running/paused: adds the time
 void alarm_timer_state(alarm_timer_t *out);
 
-/** True while an alarm or the timer is ringing. */
-bool alarm_ringing(void);
 /** Stops the ringing (tap on the overlay). */
 void alarm_dismiss(void);
 /** Stops the ringing and rings again after snooze_min minutes (long press on the overlay). */

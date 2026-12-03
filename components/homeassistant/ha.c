@@ -42,7 +42,7 @@ typedef struct {
     uint32_t seq;  // for C_TEST / C_DISCOVER
 } cmd_t;
 
-typedef enum { S_NOT_SET, S_CONNECTING, S_OK, S_UNREACHABLE, S_BAD_TOKEN, S_HTTP } status_t;
+typedef enum { S_NOT_SET, S_CONNECTING, S_OK, S_UNREACHABLE, S_BAD_TOKEN, S_HTTP, S_REDIRECT } status_t;
 
 typedef struct {
     char id[64];
@@ -201,15 +201,17 @@ esp_err_t ha_cfg_set(const char *url, const char *token, const ha_fav_t *fav, in
         s_cfg.nfav = (uint8_t)k;
     }
     s_status = (s_cfg.token[0] && s_cfg.url[0]) ? S_CONNECTING : S_NOT_SET;
+    const blob_t snap = s_cfg;
+    xSemaphoreGive(s_mx);
+    // The flash write runs outside the mutex (readers on the LVGL thread must not wait for it), in the caller's thread:
+    // the panel (httpd) thread, never the LVGL thread.
     esp_err_t err = ESP_FAIL;
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
-        // runs in the caller's thread: the panel (httpd) thread, never the LVGL thread
-        err = nvs_set_blob(h, KEY, &s_cfg, sizeof(s_cfg));
+        err = nvs_set_blob(h, KEY, &snap, sizeof(snap));
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
     }
-    xSemaphoreGive(s_mx);
     if (err != ESP_OK) ESP_LOGE(TAG, "saving the config failed: %s", esp_err_to_name(err));
     cmd_t c = {.type = C_REFRESH};
     if (s_q) xQueueSend(s_q, &c, 0);
@@ -266,6 +268,7 @@ const char *ha_status(void)
     case S_OK: return "Connected";
     case S_UNREACHABLE: return "Unreachable";
     case S_BAD_TOKEN: return "Bad token";
+    case S_REDIRECT: return "Redirect not followed";
     default: snprintf(msg, sizeof(msg), "HTTP %d", code); return msg;
     }
 }
@@ -314,7 +317,8 @@ static int http_do(esp_http_client_method_t method, const char *path, const char
     s_buf[0] = 0;
     if (!s_cl) {
         esp_http_client_config_t cfg = {.url = url, .timeout_ms = 4000, .event_handler = http_event, .keep_alive_enable = true,
-                                        .transport_type = HTTP_TRANSPORT_OVER_TCP};
+                                        .transport_type = HTTP_TRANSPORT_OVER_TCP,
+                                        .disable_auto_redirect = true};  // the Bearer token must never follow a redirect to another host
         s_cl = esp_http_client_init(&cfg);
         if (!s_cl) { set_status(S_UNREACHABLE, 0); return -1; }
         s_cl_gen = gen;
@@ -339,7 +343,10 @@ static int http_do(esp_http_client_method_t method, const char *path, const char
         set_status(S_UNREACHABLE, 0);
         return -1;
     }
-    if (code == 401) set_status(S_BAD_TOKEN, code);
+    if (code >= 300 && code < 400) {
+        ESP_LOGW(TAG, "request answered with a redirect (HTTP %d): not followed", code);
+        set_status(S_REDIRECT, code);
+    } else if (code == 401) set_status(S_BAD_TOKEN, code);
     else if (code == 200 || code == 201 || code == 404) set_status(S_OK, code);
     else set_status(S_HTTP, code);
     return code;

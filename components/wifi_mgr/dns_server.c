@@ -13,6 +13,8 @@
 #define DNS_TASK_STACK 4096
 #define DNS_TASK_PRIO 3
 #define DNS_RECV_TIMEOUT_MS 500   // lets the task notice a stop request
+#define DNS_RETRY_STEP_MS 500     // pause after a failed open: step * streak, capped at step * max steps
+#define DNS_RETRY_MAX_STEPS 6
 
 static const char *TAG = "dns";
 static TaskHandle_t s_task;
@@ -25,19 +27,19 @@ static int open_socket(void)
     esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     esp_netif_ip_info_t ip;
     if (!ap || esp_netif_get_ip_info(ap, &ip) != ESP_OK || ip.ip.addr == 0) {
-        ESP_LOGE(TAG, "AP interface has no address, DNS is off");
+        ESP_LOGD(TAG, "AP interface has no address yet");
         return -1;
     }
     int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (sock < 0) {
-        ESP_LOGE(TAG, "socket failed (errno %d)", errno);
+        ESP_LOGD(TAG, "socket failed (errno %d)", errno);
         return -1;
     }
     struct timeval tv = {.tv_sec = 0, .tv_usec = DNS_RECV_TIMEOUT_MS * 1000};
     setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_port = htons(DNS_PORT), .sin_addr.s_addr = ip.ip.addr};
     if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-        ESP_LOGE(TAG, "bind failed (errno %d)", errno);
+        ESP_LOGD(TAG, "bind failed (errno %d)", errno);
         close(sock);
         return -1;
     }
@@ -68,15 +70,22 @@ static void serve(int sock)
 
 static void dns_task(void *arg)
 {
+    int fail_streak = 0;
     for (;;) {
         int sock = open_socket();
         if (sock >= 0) {
+            fail_streak = 0;
             serve(sock);
             close(sock);
+        } else if (!s_stop) {
+            // retry with a growing but bounded pause (the AP address may appear a moment after the mode switch); log once per streak
+            if (fail_streak == 0) ESP_LOGW(TAG, "DNS socket not available (errno %d), retrying", errno);
+            if (fail_streak < DNS_RETRY_MAX_STEPS) fail_streak++;
+            vTaskDelay(pdMS_TO_TICKS(DNS_RETRY_STEP_MS * fail_streak));
         }
         xSemaphoreTake(s_mx, portMAX_DELAY);
         // a stop that a quick start() cancelled while we were leaving: serve again instead of exiting
-        if (sock < 0 || s_stop) {
+        if (s_stop) {
             s_task = NULL;
             xSemaphoreGive(s_mx);
             vTaskDelete(NULL);

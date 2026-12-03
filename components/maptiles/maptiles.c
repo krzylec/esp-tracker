@@ -296,11 +296,6 @@ static esp_err_t prefetch_start(double lat, double lon, const int *radii_nm, int
     return ESP_OK;
 }
 
-esp_err_t maptiles_prefetch(double lat, double lon, int radius_px, int screen_px, const int *radii_nm, int n_radii)
-{
-    return prefetch_start(lat, lon, radii_nm, n_radii, radius_px, screen_px, true, NULL);
-}
-
 esp_err_t maptiles_prefetch_here(int *total)
 {
     flight_cfg_t c;

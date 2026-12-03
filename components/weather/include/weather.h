@@ -17,10 +17,6 @@ esp_err_t weather_start(void);
  * them at once) and are then freed. Cheap and idempotent: safe to call every second.
  */
 void weather_set_enabled(bool on);
-bool weather_enabled(void);
-
-/** Asks the task to refresh the frame list now if the last refresh is older than 10 minutes (it also does so by itself). */
-void weather_refresh_if_due(void);
 
 /** Radar frames known (0 = list not loaded yet), oldest first, at most 6 (about the last hour, 10 minutes apart). */
 int weather_frame_count(void);
@@ -47,7 +43,6 @@ void weather_diag_get(weather_diag_t *out);
 /** Overlay colour: RainViewer palette, gray, or `rgb` (r, g, b) scaled by the echo strength. Call from the LVGL thread (as
  *  weather_render); idempotent, logs once when the value changes. rgb may be NULL unless mode is custom. */
 void weather_set_color(int mode, const uint8_t rgb[3]);
-int weather_color_mode(void);
 
 /**
  * Blends the rain overlay of frame `frame_idx` onto the RGB565 canvas `dst` (w pixels wide) inside the disk of radius `radius_px`

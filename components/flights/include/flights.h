@@ -255,6 +255,8 @@ const char *flights_source_name(int src);
 int flights_source_in_use(void);
 /** Number of aircraft feed requests started since boot (to see that nothing is requested during the night simulation). */
 uint32_t flights_request_count(void);
+/** Aircraft ignored since boot because the feed gave no hex address. */
+uint32_t flights_feed_rejected(void);
 /** Feed failure history since boot (times are uptime seconds, 0 = never). */
 typedef struct {
     uint32_t fails;          // failed fetches (also "No Wi-Fi" cycles)

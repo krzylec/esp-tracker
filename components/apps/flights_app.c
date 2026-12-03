@@ -1944,12 +1944,17 @@ static void flights_create(lv_obj_t *scr)
     s_status_col = 0;
 
     s_cbuf = heap_caps_aligned_alloc(64, CANVAS_SIZE * CANVAS_SIZE * 2, MALLOC_CAP_SPIRAM);
+    if (!s_cbuf) ESP_LOGE("radar", "canvas buffer of %d B not allocated (PSRAM free %u B): the radar stays blank", CANVAS_SIZE * CANVAS_SIZE * 2,
+                          (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     bg_image_show(scr, BG_SCENE_RADAR);  // background picture: created first, so it lies under the canvas
     s_radar = lv_canvas_create(scr);
     bg_image_overlay(s_radar);  // the canvas is RGB565 and opaque: over a PNG it blends additively (black = see-through), over a GIF the
                                 // picture composes the radar itself and wants every canvas change reported (bg_image_overlay_changed)
     if (s_cbuf) lv_canvas_set_buffer(s_radar, s_cbuf, CANVAS_SIZE, CANVAS_SIZE, LV_COLOR_FORMAT_RGB565);
-    if (!tables_init()) tables_free();
+    if (!tables_init()) {
+        ESP_LOGE("radar", "tables_init failed (a radar table did not fit in PSRAM, free %u B): radar tables released", (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        tables_free();
+    }
     s_full = true;
     lv_obj_center(s_radar);
     lv_obj_add_flag(s_radar, LV_OBJ_FLAG_CLICKABLE);
@@ -2042,7 +2047,7 @@ static void flights_create(lv_obj_t *scr)
 
 static void flights_destroy(void)
 {
-    flights_set_view_nm(0);  // radar closed: back to the plain fetch radius
+    flights_set_selected_hex("");  // the feed parser and the route lookup stop following the card's aircraft
     if (s_wx_started) weather_set_enabled(false);
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
     if (s_frame) { lv_timer_delete(s_frame); s_frame = NULL; }
@@ -2055,7 +2060,8 @@ static void flights_destroy(void)
     s_stats =s_stats_t = s_stats_k = s_stats_v = NULL;  // the objects die with the screen
     s_stats_page = 0;
     s_scr = NULL;
-    zoom_destroy();
+    zoom_destroy();  // may commit a pending zoom, which sets the view radius: so this comes after it
+    flights_set_view_nm(0);  // radar closed: back to the plain fetch radius
 }
 
 // the canvas outlives destroy() while the screen fades out: free its pixels only when the canvas is deleted

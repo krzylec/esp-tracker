@@ -53,6 +53,9 @@ extern const uint8_t index_html_end[] asm("_binary_index_html_end");
 
 
 // ---------- HTTP Basic auth (only when a panel password is set) ----------
+#define AUTH_FAILS_BEFORE_DELAY 5
+static uint32_t s_auth_fails;  // consecutive failures; httpd is the only writer, a benign race is harmless
+
 static bool auth_ok(httpd_req_t *req)
 {
     char pw[33];
@@ -68,8 +71,13 @@ static bool auth_ok(httpd_req_t *req)
             const char *got = hdr + 6;
             unsigned diff = (unsigned)(strlen(got) ^ ol);  // constant-time-ish compare
             for (size_t i = 0; i < ol; i++) diff |= (unsigned char)got[i] ^ enc[i];
-            if (!diff) return true;
+            if (!diff) { s_auth_fails = 0; return true; }
         }
+    }
+    // brute-force brake: a streak of wrong passwords makes every further 401 take a second
+    if (++s_auth_fails >= AUTH_FAILS_BEFORE_DELAY) {
+        if (s_auth_fails == AUTH_FAILS_BEFORE_DELAY) ESP_LOGW(TAG, "%d failed panel logins in a row: answers are delayed", AUTH_FAILS_BEFORE_DELAY);
+        vTaskDelay(pdMS_TO_TICKS(1000));
     }
     httpd_resp_set_status(req, "401 Unauthorized");
     httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"ESP Tracker\"");
@@ -135,6 +143,29 @@ static esp_err_t send_json(httpd_req_t *req, cJSON *root)
     return r;
 }
 
+// cJSON_Parse recurses per '[' / '{' and the httpd task stack is small, so deep nesting is refused before parsing.
+#define JSON_MAX_DEPTH 8
+static uint32_t s_rej_deep_json, s_rej_screenshot;
+
+static bool json_depth_ok(const char *s)
+{
+    int depth = 0;
+    bool in_str = false;
+    for (; *s; s++) {
+        if (in_str) {
+            if (*s == '\\' && s[1]) s++;
+            else if (*s == '"') in_str = false;
+        } else if (*s == '"') {
+            in_str = true;
+        } else if (*s == '[' || *s == '{') {
+            if (++depth > JSON_MAX_DEPTH) return false;
+        } else if ((*s == ']' || *s == '}') && depth > 0) {
+            depth--;
+        }
+    }
+    return true;
+}
+
 // Reads and parses the JSON request body. On failure the answer (400 / 408 / 413 / 500) has been sent already and NULL is returned:
 // the caller then just returns ESP_OK.
 static cJSON *read_json(httpd_req_t *req)
@@ -164,6 +195,13 @@ static cJSON *read_json(httpd_req_t *req)
         got += (size_t)n;
     }
     buf[got] = 0;
+    if (!json_depth_ok(buf)) {
+        heap_caps_free(buf);
+        s_rej_deep_json++;
+        ESP_LOGW(TAG, "request body refused: JSON nested deeper than %d levels", JSON_MAX_DEPTH);
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
+        return NULL;
+    }
     cJSON *j = cJSON_Parse(buf);
     heap_caps_free(buf);
     if (!j) httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "bad json");
@@ -1082,6 +1120,15 @@ static esp_err_t gap_post_h(httpd_req_t *req)
 static esp_err_t screenshot_h(httpd_req_t *req)
 {
     AUTH();
+    char pw[33];
+    wifi_status_t w;
+    wifi_mgr_get_status(&w);
+    if (w.setup_mode && !panel_password_get(pw)) {  // the screen shows the setup AP password and QR
+        s_rej_screenshot++;
+        ESP_LOGW(TAG, "screenshot refused: Wi-Fi setup is active and no panel password is set");
+        httpd_resp_set_status(req, "403 Forbidden");
+        return httpd_resp_send(req, "Screenshot disabled during Wi-Fi setup", HTTPD_RESP_USE_STRLEN);
+    }
     return snapshot_send(req);
 }
 
@@ -1983,6 +2030,12 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
+    {   // refused requests since boot
+        cJSON *rj = cJSON_AddObjectToObject(o, "http_rejected");
+        cJSON_AddNumberToObject(rj, "deep_json", s_rej_deep_json);
+        cJSON_AddNumberToObject(rj, "screenshot_setup", s_rej_screenshot);
+        cJSON_AddNumberToObject(rj, "auth_fail_streak", s_auth_fails);
+    }
     cJSON_AddNumberToObject(o, "radar_wake_touches_dropped", flights_wake_touches_dropped());  // radar touches that only woke the screen
     {   // last vector map render: how heavy the urban layer and labels are at the current view
         vm_stats_t vs;
@@ -2093,7 +2146,9 @@ static esp_err_t backup_get_h(httpd_req_t *req)
     cJSON_AddItemToObject(o, "ui", uj);
     flight_cfg_t fc;
     flights_cfg_get(&fc);
-    cJSON_AddItemToObject(o, "flights", fcfg_to_json(&fc));
+    cJSON *fj = fcfg_to_json(&fc);
+    cJSON_DeleteItemFromObject(fj, "custom_url");  // may hold an API key; restore keeps the current value
+    cJSON_AddItemToObject(o, "flights", fj);
     cJSON_AddItemToObject(o, "menu", menu_to_json());
     cJSON_AddItemToObject(o, "alarms", alarms_to_json());
     cJSON_AddItemToObject(o, "calendar", cal_to_json(false));  // settings only: the secret iCal addresses are never exported

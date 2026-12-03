@@ -203,9 +203,10 @@ static void fill_pos(const ctx_t *c, char *b, size_t n)
         append_plain(b, n, a->reg);
     }
     if (a->squawk[0]) {
-        const size_t len = strlen(b);
-        snprintf(b + len, n - len, "  %s%s%s%s", (a->flags & FLIGHT_F_EMERGENCY) ? "#" COL_EMERGENCY " " : "", "sq ", a->squawk,
-                 (a->flags & FLIGHT_F_EMERGENCY) ? "#" : "");
+        const bool emg = a->flags & FLIGHT_F_EMERGENCY;
+        strlcat(b, emg ? "  #" COL_EMERGENCY " sq " : "  sq ", n);
+        append_plain(b, n, a->squawk);  // never lets a '#' of the data open or close a recolor span
+        if (emg) strlcat(b, "#", n);
     }
     if (a->flags & FLIGHT_F_MILITARY) append_tag(b, n, COL_MILITARY, "MIL");
     if (a->on_ground) strlcat(b, "  GND", n);

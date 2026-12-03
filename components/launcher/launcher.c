@@ -33,7 +33,6 @@ static int s_setup_app = -1;      // hidden Wi-Fi setup screen
 static bool s_setup_shown;         // already opened for the current "needs setup" episode
 static bool s_saver;
 static int s_clock_app = -1;      // clock screensaver
-static int s_prev_open;
 static int s_applied_bright = -1;  // last brightness sent to the panel
 static bool s_preview_on;
 static uint32_t s_preview_t0;
@@ -246,12 +245,13 @@ static void apply_brightness(void)
 void launcher_refresh_brightness(void)
 {
     const bool locked = bsp_display_lock(BRIGHTNESS_LOCK_MS) == ESP_OK;
-    s_preview_on = false;
-    s_applied_bright = -1;
     if (!locked) {
+        s_applied_bright = -1;  // forces the idle tick to re-apply; the preview state is left to the LVGL thread
         ESP_LOGW(TAG, "brightness refresh: display lock timeout after %d ms, left to the idle tick", BRIGHTNESS_LOCK_MS);
         return;
     }
+    s_preview_on = false;
+    s_applied_bright = -1;
     apply_brightness();
     bsp_display_unlock();
 }
@@ -322,7 +322,6 @@ static int s_cur_x, s_cur_y;
 
 static void enter_saver(void)
 {
-    s_prev_open = s_open;
     ui_cfg_t u;
     uicfg_get(&u);
     bool clock = s_clock_app >= 0 && (u.saver_mode == 1 || (u.saver_mode == 2 && timesync_is_night()));

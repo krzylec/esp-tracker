@@ -75,7 +75,6 @@ bool mt_store_has(const mt_req_t *r);
 bool mt_store_read(const mt_req_t *r, uint8_t *buf, size_t cap, size_t *len);  // the stored JPEG; false = absent or empty
 void mt_store_remove(const mt_req_t *r);               // drops a tile whose file cannot be decoded
 bool mt_store_write(const mt_req_t *r, const uint8_t *jpeg, size_t len);
-bool mt_store_full(void);
 void mt_store_diag(uint32_t *write_failures, int *gc_err, int *gc_wipe_ms);  // fragmentation diagnostics for the stats
 uint32_t mt_store_free_bytes(void);
 uint32_t mt_store_tile_count(void);

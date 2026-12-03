@@ -145,27 +145,6 @@ void launcher_icon_ball(lv_layer_t *layer, const lv_area_t *area, uint32_t color
     ic_dot(&c, 4, 3, 2.2f, LV_OPA_30);  // faint highlight, painted in the icon color at low opacity
 }
 
-// GPS: map pin outline with a center dot.
-void launcher_icon_pin(lv_layer_t *layer, const lv_area_t *area, uint32_t color)
-{
-    ic_t c;
-    ic_init(&c, layer, area, color);
-    ic_ring(&c, 0, -7, 14, 3, LV_OPA_COVER);
-    ic_line(&c, -12.2f, 0.5f, 0, 22, 3, LV_OPA_COVER, false);
-    ic_line(&c, 12.2f, 0.5f, 0, 22, 3, LV_OPA_COVER, false);
-    ic_dot(&c, 0, -7, 4.5f, LV_OPA_COVER);
-}
-
-// Info: letter "i" inside a ring.
-void launcher_icon_info(lv_layer_t *layer, const lv_area_t *area, uint32_t color)
-{
-    ic_t c;
-    ic_init(&c, layer, area, color);
-    ic_ring(&c, 0, 0, 26, 3, LV_OPA_COVER);
-    ic_dot(&c, 0, -11, 3.2f, LV_OPA_COVER);
-    ic_rect(&c, -3, -4, 3, 14, 0, 0, LV_OPA_COVER);
-}
-
 // Settings: three level bars (like sliders).
 void launcher_icon_bars(lv_layer_t *layer, const lv_area_t *area, uint32_t color)
 {

@@ -7,7 +7,7 @@
 # its daily quota (500 requests) is far below one request per 15 s.
 # Edit lat/lon below to your location; dist is in nautical miles (max 250).
 rest:
-  - resource: https://opendata.adsb.fi/api/v2/lat/52.1791/lon/20.8665/dist/150
+  - resource: https://opendata.adsb.fi/api/v2/lat/52.2297/lon/21.0122/dist/150
     scan_interval: 20
     timeout: 8
     sensor:

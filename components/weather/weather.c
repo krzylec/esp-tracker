@@ -432,10 +432,6 @@ void weather_set_enabled(bool on)
     wake();
 }
 
-bool weather_enabled(void) { return s_enabled; }
-
-void weather_refresh_if_due(void) { wake(); }
-
 int weather_frame_count(void) { return s_nfr; }
 
 uint32_t weather_frame_time(int idx)
@@ -524,8 +520,6 @@ void weather_set_color(int mode, const uint8_t rgb[3])
     if (rgb) memcpy(s_color_rgb, rgb, sizeof(s_color_rgb));
     ESP_LOGI(TAG, "overlay colour: mode %u, tint #%02X%02X%02X", (unsigned)m, s_color_rgb[0], s_color_rgb[1], s_color_rgb[2]);
 }
-
-int weather_color_mode(void) { return s_color_mode; }
 
 // Tint modes keep the alpha curve of the palette and replace only the colour: the echo strength (LUT index) scales the brightness,
 // so heavy rain is lighter (gray: towards white) and faint echoes darker.

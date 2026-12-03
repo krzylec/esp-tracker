@@ -42,7 +42,7 @@ static volatile bool s_refresh_req;  // flights_refresh_now was called (told apa
 static void *psram_malloc(size_t n)
 {
     void *p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM);
-    return p ? p : malloc(n);
+    return p;  // no internal RAM fallback: a failed parse of a big reply must not drain the scarce heap
 }
 
 // Failure history: the snapshot status is overwritten by the next good fetch, so "No data" episodes would leave no trace.
@@ -744,7 +744,7 @@ static void prefetch_routes(const aircraft_t *all, const uint16_t *idx, int show
     flights_route_prefetch(cs, m);
 }
 
-static void publish_impl(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason, int sim_age_s)
+static bool publish_impl(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason, int sim_age_s)
 {
     flight_cfg_t c;
     flights_cfg_get(&c);
@@ -763,7 +763,11 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     if ((u.saver_items & RADAR_I_TRAILS) && c.saver_trails > trail_len) trail_len = c.saver_trails;
     if (n > UINT16_MAX) n = UINT16_MAX;
     uint16_t *idx = heap_caps_malloc((size_t)(n > 0 ? n : 1) * sizeof(*idx), MALLOC_CAP_SPIRAM);  // up to the wide-view pool size
-    if (!idx) { flights_set_status(false, "Out of memory"); return; }
+    if (!idx) {
+        ESP_LOGW(TAG, "publish: no PSRAM for the index of %d aircraft", n);
+        flights_set_status(false, "Out of memory");
+        return false;
+    }
     for (int i = 0; i < n; i++) idx[i] = (uint16_t)i;
     s_sort_base = all;
     qsort(idx, n, sizeof(idx[0]), cmp_dist);
@@ -802,16 +806,17 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     xSemaphoreGive(s_mx);
     if (!sim && !demo) prefetch_routes(all, idx, shown);  // cheap and non-blocking: only queues one lookup for the task
     heap_caps_free(idx);
+    return true;
 }
 
-void flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason)
+bool flights_publish(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason)
 {
-    publish_impl(all, n, clat, clon, radius, demo_reason, -1);
+    return publish_impl(all, n, clat, clon, radius, demo_reason, -1);
 }
 
 void flights_publish_sim(aircraft_t *all, int n, double clat, double clon, int radius, int sim_age_s)
 {
-    publish_impl(all, n, clat, clon, radius, FLIGHT_DEMO_OFF, sim_age_s);
+    (void)publish_impl(all, n, clat, clon, radius, FLIGHT_DEMO_OFF, sim_age_s);
 }
 
 // True while the snapshot is still the night picture (simulated, or the artificial traffic after it): no real data since.
@@ -825,8 +830,8 @@ static bool live_update(double lat, double lon, int radius, const flight_cfg_t *
     if (!all) { flights_set_status(false, "Out of memory"); return false; }
     int n = flights_fetch(lat, lon, radius, lat, lon, radius, c, all, FLIGHTS_MAX_PARSED);
     if (n >= 0) {
-        flights_publish(all, n, lat, lon, radius, FLIGHT_DEMO_OFF);
-        flights_set_status(true, "Live: %d aircraft (%s)", n, flights_source_name(flights_source_in_use()));
+        if (flights_publish(all, n, lat, lon, radius, FLIGHT_DEMO_OFF))
+            flights_set_status(true, "Live: %d aircraft (%s)", n, flights_source_name(flights_source_in_use()));
     }
     heap_caps_free(all);
     return n >= 0;

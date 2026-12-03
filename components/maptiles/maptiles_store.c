@@ -76,7 +76,6 @@ void mt_store_remove(const mt_req_t *r)
     if (remove(path) == 0 && s_tiles) s_tiles--;
 }
 
-bool mt_store_full(void) { return s_full; }
 uint32_t mt_store_tile_count(void) { return s_tiles; }
 
 uint32_t mt_store_free_bytes(void)

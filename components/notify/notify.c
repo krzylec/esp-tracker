@@ -182,10 +182,10 @@ esp_err_t notify_start(void)
     if (s_mx) return ESP_OK;
     SemaphoreHandle_t mx = xSemaphoreCreateMutex();
     if (!mx) return ESP_ERR_NO_MEM;
-    if (bsp_display_lock(-1) != ESP_OK) { vSemaphoreDelete(mx); return ESP_FAIL; }
+    s_mx = mx;   // before the timer exists: tick_cb takes it
+    if (bsp_display_lock(-1) != ESP_OK) { s_mx = NULL; vSemaphoreDelete(mx); return ESP_FAIL; }
     lv_timer_t *tm = lv_timer_create(tick_cb, TICK_MS, NULL);
     bsp_display_unlock();
-    if (!tm) { vSemaphoreDelete(mx); return ESP_ERR_NO_MEM; }
-    s_mx = mx;
+    if (!tm) { s_mx = NULL; vSemaphoreDelete(mx); return ESP_ERR_NO_MEM; }
     return ESP_OK;
 }

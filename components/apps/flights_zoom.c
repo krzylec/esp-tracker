@@ -353,7 +353,11 @@ void zoom_create(lv_obj_t *scr, int radius_px)
 void zoom_destroy(void)
 {
     if (s_anim) { lv_timer_delete(s_anim); s_anim = NULL; }
-    if (s_zoom_timer) { lv_timer_delete(s_zoom_timer); s_zoom_timer = NULL; }
+    if (s_zoom_timer) {  // a zoom change in the last moments is saved, not lost (only the deferred settings update runs)
+        lv_timer_t *pending = s_zoom_timer;
+        zoom_commit_cb(pending);  // clears s_zoom_timer
+        lv_timer_delete(pending);
+    }
     if (s_zoom_hide) { lv_timer_delete(s_zoom_hide); s_zoom_hide = NULL; }
     s_label = NULL;  // the objects die with their screen
     s_zoom = NULL;
