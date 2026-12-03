@@ -167,7 +167,7 @@ static void set_defaults(settings_t *s)
     strlcpy(s->wifi_pass, DEFAULT_WIFI_PASS, sizeof(s->wifi_pass));
     s->lat = 52.2297;  // Warsaw, change it in the panel
     s->lon = 21.0122;
-    s->radius_nm = 25;
+    s->radius_nm = 70;  // the second zoom preset
     s->refresh_s = 10;
     s->brightness = 70;
     s->loc_source = LOC_MANUAL;

@@ -99,7 +99,7 @@ static void cfg_zoom_defaults(flight_cfg_t *c);
 // board. Applied last so it wins over the generic defaults above; only look values, never location, feed or hardware settings.
 #define REF_MAP_LAYERS (VM_L_COAST | VM_L_BORDER | VM_L_ADMIN | VM_L_RIVER | VM_L_LAKE)
 #define REF_SAVER_MAP_LAYERS (VM_L_COAST | VM_L_BORDER | VM_L_RIVER)
-#define REF_THEME 1  // Vaporwave, index into the theme table
+#define REF_THEME 0  // Classic, the default theme (index into the theme table)
 #define REF_WX_RGB {0x30, 0xC0, 0xFF}
 
 static void cfg_reference_look(flight_cfg_t *c)
@@ -171,7 +171,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     cfg_reference_look(c);
 }
 
-static const uint16_t ZOOM_DEFAULT_NM[FLIGHT_ZOOM_MAX_N] = {10, 25, 50, 100, 250};
+static const uint16_t ZOOM_DEFAULT_NM[FLIGHT_ZOOM_MAX_N] = {50, 70, 100, 250, 400};  // calm default: a close view first, the wide ones one swipe away
 
 static void cfg_zoom_defaults(flight_cfg_t *c)
 {
