@@ -175,6 +175,12 @@ void launcher_tile_open(int index) { open_now(index); }
 static void async_home(void *arg) { home_now(); }
 static void async_open(void *arg) { open_now((int)(intptr_t)arg); }
 
+void launcher_show_setup(void)
+{
+    s_setup_shown = false;  // idle_tick opens the setup screen on its next run (only the LVGL thread calls this)
+    ESP_LOGI(TAG, "Wi-Fi setup screen requested by the user");
+}
+
 void launcher_home(void)
 {
     bsp_display_lock(-1);

@@ -438,6 +438,7 @@ static void tick(lv_timer_t *t)
         set_live_text(b, sizeof(b));
         if (strcmp(lv_label_get_text(g_set.live), b)) lv_label_set_text(g_set.live, b);
     }
+    if (g_set.page == P_INFO && set_info_changed()) set_rebuild_async();
     set_wifi_tick();
 }
 

@@ -68,6 +68,8 @@ bool launcher_app_listed(int index);
 void launcher_menu_changed(void);
 /** Returns to the home screen (safe from any thread). */
 void launcher_home(void);
+/** Opens the Wi-Fi setup screen again, even if it was already shown (and left) during this no-network episode. */
+void launcher_show_setup(void);
 /** Opens the app with the given index (safe from any thread). */
 void launcher_open(int index);
 /** Opens the configured start app, if any. Call once at the end of app_main, after every service the apps use has started. */

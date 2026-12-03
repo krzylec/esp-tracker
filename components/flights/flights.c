@@ -95,6 +95,44 @@ static void cfg_copy_look_to_saver(flight_cfg_t *c)
 
 static void cfg_zoom_defaults(flight_cfg_t *c);
 
+// A calm, uncluttered first look (few labels and rings, short trails, simple map, cyan rain tint), taken from the owner's reference
+// board. Applied last so it wins over the generic defaults above; only look values, never location, feed or hardware settings.
+#define REF_MAP_LAYERS (VM_L_COAST | VM_L_BORDER | VM_L_ADMIN | VM_L_RIVER | VM_L_LAKE)
+#define REF_SAVER_MAP_LAYERS (VM_L_COAST | VM_L_BORDER | VM_L_RIVER)
+#define REF_THEME 1  // Vaporwave, index into the theme table
+#define REF_WX_RGB {0x30, 0xC0, 0xFF}
+
+static void cfg_reference_look(flight_cfg_t *c)
+{
+    c->hide_ground = 1;
+    c->max_aircraft = 100;
+    c->rings = 1;
+    c->labels = LABEL_NONE;
+    c->label_count = 0;
+    c->trails = 3;
+    c->sweep_s = 35;
+    c->radar_items = RADAR_I_AIRCRAFT | RADAR_I_LABELS | RADAR_I_TRAILS | RADAR_I_SWEEP;
+    c->theme = REF_THEME;
+    c->map_layers = REF_MAP_LAYERS;
+    c->map_saver = 1;
+    c->saver_airports = 0;
+    c->wx_mode = WX_AWAKE_SAVER;
+    c->wx_color_mode = WX_COLOR_CUSTOM;
+    memcpy(c->wx_color_rgb, (const uint8_t[3])REF_WX_RGB, sizeof(c->wx_color_rgb));
+    c->saver_wx_opacity = 50;
+    c->auto_zoom_count = 30;
+    cfg_copy_look_to_saver(c);  // the saver follows the awake look, then gets its own dimmer map below
+    c->saver_map_layers = REF_SAVER_MAP_LAYERS;
+    c->saver_trails = 3;
+    c->map_preset = MAP_PRESET_CUSTOM;  // the reference brightness values sit between the fixed presets
+    c->saver_map_preset = MAP_PRESET_CUSTOM;
+    c->map_bright = 150;
+    c->line_bright = 80;
+    c->saver_map_bright = 150;
+    c->saver_line_bright = 60;
+    c->saver_line_width = 1;
+}
+
 void flights_cfg_defaults(flight_cfg_t *c)
 {
     memset(c, 0, sizeof(*c));
@@ -130,6 +168,7 @@ void flights_cfg_defaults(flight_cfg_t *c)
     flights_cfg_saver_map_defaults(c);
     memset(c->layer_bright, FLIGHT_LAYER_BRIGHT_DEFAULT, sizeof(c->layer_bright));
     memset(c->saver_layer_bright, FLIGHT_LAYER_BRIGHT_DEFAULT, sizeof(c->saver_layer_bright));
+    cfg_reference_look(c);
 }
 
 static const uint16_t ZOOM_DEFAULT_NM[FLIGHT_ZOOM_MAX_N] = {10, 25, 50, 100, 250};
@@ -695,6 +734,16 @@ static int apply_filters(aircraft_t *all, int n, const flight_cfg_t *c)
     return m;
 }
 
+// Hands the callsigns of the nearest published aircraft (idx is in distance order) to the route prefetch, so their card is ready when touched
+static void prefetch_routes(const aircraft_t *all, const uint16_t *idx, int shown)
+{
+    const char *cs[FLIGHTS_ROUTE_PREFETCH_SCAN];
+    int m = 0;
+    for (int i = 0; i < shown && m < FLIGHTS_ROUTE_PREFETCH_SCAN; i++)
+        if (all[idx[i]].callsign[0]) cs[m++] = all[idx[i]].callsign;
+    flights_route_prefetch(cs, m);
+}
+
 static void publish_impl(aircraft_t *all, int n, double clat, double clon, int radius, uint8_t demo_reason, int sim_age_s)
 {
     flight_cfg_t c;
@@ -751,6 +800,7 @@ static void publish_impl(aircraft_t *all, int n, double clat, double clon, int r
     strlcpy(s_snap->alert_hex, alert_hex, sizeof(s_snap->alert_hex));
     s_last_ok_us = esp_timer_get_time();  // for a simulated list too: the radar only dead-reckons the few seconds since this step
     xSemaphoreGive(s_mx);
+    if (!sim && !demo) prefetch_routes(all, idx, shown);  // cheap and non-blocking: only queues one lookup for the task
     heap_caps_free(idx);
 }
 
@@ -872,6 +922,7 @@ static void flights_task(void *arg)
         wifi_status_t w;
         wifi_mgr_get_status(&w);
         const int64_t now_us = esp_timer_get_time();
+        flights_route_idle_check(w.sta_connected);
         if (w.sta_connected) offline_since_us = 0;
         else if (!offline_since_us) offline_since_us = now_us;
         int wait_s;

@@ -294,7 +294,7 @@ uint32_t flights_wake_touches_dropped(void);
 /** flight_route_t.state */
 enum { FLIGHT_ROUTE_NONE = 0, FLIGHT_ROUTE_LOADING, FLIGHT_ROUTE_OK, FLIGHT_ROUTE_FAILED };
 
-/** Origin and destination of a flight (adsb.lol route API; the ADS-B feeds carry none). Codes are IATA, or ICAO when the airport has
+/** Origin and destination of a flight (adsbdb callsign API; the ADS-B feeds carry none). Codes are IATA, or ICAO when the airport has
  *  no IATA code; names are the city (or the airport name), plain ASCII, possibly shortened. */
 typedef struct {
     char from_code[5], to_code[5];
@@ -311,7 +311,9 @@ bool flights_route_get(const char *callsign, flight_route_t *out);
 /** Route lookup counters since boot (skipped lookups, e.g. no Wi-Fi, are not counted). */
 typedef struct {
     uint32_t lookups, ok, unknown, error;
-    int last_status;       // HTTP status of the last lookup, 0 = no reply (connect / TLS error)
+    uint32_t reused, new_conn;                 // lookups sent over an open connection / over a fresh TLS connection
+    uint32_t prefetch_requests, prefetch_hits; // background lookups queued / answers that were ready when the card asked
+    int last_status;      // HTTP status of the last lookup, 0 = no reply (connect / TLS error)
     uint32_t last_ms;      // duration of the last lookup
 } flights_route_stats_t;
 

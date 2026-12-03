@@ -58,6 +58,13 @@ void flights_route_init(void);
 void flights_route_deinit(void);
 /** Serves the pending route lookup, if any (one HTTPS request, at most ROUTE_TIMEOUT_MS). Flights task only. */
 void flights_route_service(void);
+#define FLIGHTS_ROUTE_PREFETCH_N 4      // nearest aircraft whose route is looked up in the background
+#define FLIGHTS_ROUTE_PREFETCH_SCAN 12  // callsigns handed to flights_route_prefetch (some may be unusable)
+/** Queues a background lookup for the first of the nearest FLIGHTS_ROUTE_PREFETCH_N callsigns without a cache entry (rate limited,
+ *  cheap, never blocks). `callsigns` are in distance order. Flights task only; not for demo / simulated lists. */
+void flights_route_prefetch(const char *const *callsigns, int n);
+/** Closes the route connection when it was idle too long or Wi-Fi is down. Flights task only, call once per cycle. */
+void flights_route_idle_check(bool wifi_up);
 /** Wakes the flights task without asking for a refresh (it serves the route lookup and goes back to sleep). */
 void flights_wake_task(void);
 

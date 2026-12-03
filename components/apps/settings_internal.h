@@ -138,6 +138,8 @@ void fit_preview_end(void);
 void set_build(page_t p);
 /** Adds the live label of the current page (its text comes from set_live_text). */
 lv_obj_t *set_add_live(uint32_t col);
+/** True when the Wi-Fi state shown on the Info page (status line, QR code) is out of date and the page must be rebuilt. */
+bool set_info_changed(void);
 void set_live_text(char *b, size_t n);
 
 // ---------- settings_radar.c: radar pages (builders are listed in the page table of settings_pages.c) ----------

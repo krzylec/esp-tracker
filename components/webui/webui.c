@@ -549,6 +549,10 @@ static esp_err_t flights_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(o, "route_error", rs.error);
         cJSON_AddNumberToObject(o, "route_last_status", rs.last_status);
         cJSON_AddNumberToObject(o, "route_last_ms", rs.last_ms);
+        cJSON_AddNumberToObject(o, "route_conn_reused", rs.reused);
+        cJSON_AddNumberToObject(o, "route_conn_new", rs.new_conn);
+        cJSON_AddNumberToObject(o, "route_prefetch_requests", rs.prefetch_requests);
+        cJSON_AddNumberToObject(o, "route_prefetch_hits", rs.prefetch_hits);
         uint32_t dh, dm;
         flights_detail_stats(&dh, &dm);
         cJSON_AddNumberToObject(o, "detail_hits", dh);

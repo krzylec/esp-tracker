@@ -148,6 +148,7 @@ lv_obj_t *set_add_live(uint32_t col)
 // ---------- pages ----------
 static void build_main(void)
 {
+    row_text("Info", ">", NAV(P_INFO, 0));  // first: the QR code and the connection state are what a new owner needs
     row_text("Radar", ">", NAV(P_FLIGHTS, 0));
     row_text("Screen", ">", NAV(P_DISPLAY, 0));
     row_text("Screensaver", ">", NAV(P_SAVER, 0));
@@ -328,27 +329,78 @@ static void build_gps(void)
 static void build_system(void)
 {
     row_back();
-    row_text("Info", ">", NAV(P_INFO, 0));
     row_slider("Speaker volume", SL_VOLUME, 0, 100, set_cu().volume);
     row_text("Sound test", ">", A_SOUND);  // plays the short test sound at the saved volume
     row_text("Restart", ">", NAV(P_CONFIRM, 0));
+}
+
+// The Info page shows the connection state and a QR code that fits it, so a state change rebuilds the page (set_info_changed).
+typedef enum { INFO_ONLINE, INFO_CONNECTING, INFO_AP_PAGE, INFO_JOIN_AP, INFO_OFFLINE } info_state_t;
+
+static info_state_t s_info_state;
+static char s_info_ip[16];
+
+static info_state_t info_state(const wifi_status_t *w)
+{
+    if (w->sta_connected) return INFO_ONLINE;
+    if (w->target[0] && !w->failed) return INFO_CONNECTING;
+    if (!w->ap_active) return INFO_OFFLINE;
+    return w->ap_clients > 0 ? INFO_AP_PAGE : INFO_JOIN_AP;
+}
+
+bool set_info_changed(void)
+{
+    wifi_status_t w;
+    wifi_mgr_get_status(&w);
+    return info_state(&w) != s_info_state || strcmp(w.ip, s_info_ip) != 0;
+}
+
+static void info_qr_row(const char *data, const char *hint)
+{
+    lv_obj_t *r = row_base(QR_ROW_H);
+    lv_obj_t *q = app_make_qr(r, QR_SIZE);
+    lv_obj_center(q);
+    lv_qrcode_update(q, data, strlen(data));
+    row_info(hint, UI_COL_MUTED);
 }
 
 static void build_info(void)
 {
     wifi_status_t w;
     wifi_mgr_get_status(&w);
+    s_info_state = info_state(&w);
+    strlcpy(s_info_ip, w.ip, sizeof(s_info_ip));
+    char status[96], qr[80];
     row_back();
-    set_add_live(UI_COL_TEXT);
-    if (w.sta_connected) {  // QR code that opens the web panel (the former Info app)
-        lv_obj_t *r = row_base(QR_ROW_H);
-        lv_obj_t *q = app_make_qr(r, QR_SIZE);
-        lv_obj_center(q);
-        char url[40];
-        snprintf(url, sizeof(url), "http://%s", w.ip);
-        lv_qrcode_update(q, url, strlen(url));
-        row_info("Scan to open the web panel (or tracker.local)", UI_COL_MUTED);
+    switch (s_info_state) {
+    case INFO_ONLINE:
+        snprintf(status, sizeof(status), "Wi-Fi: connected to %s", w.ssid);
+        row_info(status, UI_COL_PHOSPHOR);
+        snprintf(qr, sizeof(qr), "http://%s", w.ip);
+        info_qr_row(qr, "Scan to open the web panel (or tracker.local)");
+        break;
+    case INFO_CONNECTING:
+        snprintf(status, sizeof(status), "Wi-Fi: connecting to %s...", w.target);
+        row_info(status, UI_COL_AMBER);
+        break;
+    case INFO_AP_PAGE:
+        row_info("Wi-Fi: not connected (phone joined the setup network)", UI_COL_AMBER);
+        info_qr_row("http://192.168.4.1/?setup=1", "Scan to open the setup page and pick your Wi-Fi");
+        break;
+    case INFO_JOIN_AP: {
+        char pw[16] = "";
+        wifi_mgr_ap_password(pw);
+        row_info("Wi-Fi: not connected", UI_COL_AMBER);
+        snprintf(qr, sizeof(qr), "WIFI:T:WPA;S:%s;P:%s;;", WIFI_MGR_AP_SSID, pw);
+        info_qr_row(qr, "Scan to join the setup Wi-Fi " WIFI_MGR_AP_SSID ", then scan the next code");
+        break;
     }
+    case INFO_OFFLINE:
+        row_info("Wi-Fi: not connected", UI_COL_AMBER);
+        row_text("Phone setup (QR code)", ">", A_PHONE);
+        break;
+    }
+    set_add_live(UI_COL_TEXT);
     row_info("Maps: Natural Earth, OurAirports (public domain); tiles: Esri, HERE, Garmin, OpenStreetMap contributors. Weather: RainViewer.", UI_COL_MUTED);
 }
 

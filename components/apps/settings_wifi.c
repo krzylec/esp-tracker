@@ -213,7 +213,10 @@ bool set_wifi_action(int id, int arg)
         start_scan();
         if (g_set.page == P_SCAN) set_rebuild_async(); else set_push(P_SCAN);
         return true;
-    case A_PHONE: wifi_mgr_request_setup(); return true;  // the launcher opens the setup screen by itself
+    case A_PHONE:  // the setup screen is otherwise shown once per no-network episode, so ask for it explicitly
+        wifi_mgr_request_setup();
+        launcher_show_setup();
+        return true;
     case A_PICK: pick_scanned(arg); return true;
     case A_CONNECT_SAVED:
         if (ctx >= 0 && ctx < s_saved_n && !s_job_busy) {
