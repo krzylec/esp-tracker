@@ -40,6 +40,8 @@
 #include "cJSON.h"
 #include "esp_ota_ops.h"
 #include "esp_app_format.h"
+#include "ota_core.h"
+#include "ota_online.h"
 #include "mbedtls/base64.h"
 
 static const char *TAG = "webui";
@@ -1456,123 +1458,170 @@ static esp_err_t password_post_h(httpd_req_t *req)
 
 static void restart_cb(void *arg) { settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); }
 
-// Diagnostics (/api/diag): outcome of the last firmware upload and of the last restore, with uptime in ms
+// Diagnostics (/api/diag): outcome of the last restore, with uptime in ms (the firmware write keeps its own in ota_core.c)
 typedef struct {
     esp_err_t last_result;
     int64_t last_ms;
-    int n_applied;  // restore only
+    int n_applied;
     int n_failed;
 } op_diag_t;
-static op_diag_t s_ota_diag, s_restore_diag;
-static void ota_note(esp_err_t r)
+static op_diag_t s_restore_diag;
+
+void ota_schedule_restart(void)
 {
-    s_ota_diag.last_result = r;
-    s_ota_diag.last_ms = esp_timer_get_time() / 1000;
+    static esp_timer_handle_t t;  // only one OTA can run (see ota_busy_acquire), so one timer is enough
+    esp_timer_create_args_t a = {.callback = restart_cb, .name = "ota_restart"};
+    if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, 1500000);
 }
 
-static esp_err_t ota_fail(httpd_req_t *req, esp_ota_handle_t h, char *buf, httpd_err_code_t code, esp_err_t why, const char *msg)
+static esp_err_t ota_fail(httpd_req_t *req, ota_ctx_t *c, char *buf, httpd_err_code_t code, esp_err_t why, const char *msg)
 {
-    if (h) esp_ota_abort(h);
+    if (c) ota_core_abort(c);
     free(buf);
     ota_note(why);
     ESP_LOGW(TAG, "OTA rejected: %s (%s)", msg, esp_err_to_name(why));
     return httpd_resp_send_err(req, code, msg);
 }
 
-static volatile int s_ota_busy;
-#define OTA_YIELD_BYTES (64 * 1024)
+// Receives the body into the slot. Answers with an error itself and returns false on failure (the slot is then aborted).
+static bool ota_receive(httpd_req_t *req, ota_ctx_t *c, esp_err_t *sent)
+{
+    char *buf = malloc(4096);
+    if (!buf) {
+        *sent = ota_fail(req, c, NULL, HTTPD_500_INTERNAL_SERVER_ERROR, ESP_ERR_NO_MEM, "Out of memory");
+        return false;
+    }
+    int timeouts = 0;
+    while (c->got < req->content_len) {
+        size_t want = req->content_len - c->got < 4096 ? req->content_len - c->got : 4096;
+        int n = httpd_req_recv(req, buf, want);
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeouts > 10) {
+                *sent = ota_fail(req, c, buf, HTTPD_408_REQ_TIMEOUT, ESP_ERR_TIMEOUT, "Upload timed out");
+                return false;
+            }
+            continue;
+        }
+        timeouts = 0;
+        if (n <= 0) {
+            *sent = ota_fail(req, c, buf, HTTPD_500_INTERNAL_SERVER_ERROR, ESP_FAIL, "Upload interrupted");
+            return false;
+        }
+        const esp_err_t fe = ota_core_feed(c, (const uint8_t *)buf, n);
+        if (fe == ESP_ERR_INVALID_ARG) {
+            *sent = ota_fail(req, c, buf, HTTPD_400_BAD_REQUEST, fe, "Not an ESP Tracker firmware image");
+            return false;
+        }
+        if (fe != ESP_OK) {
+            *sent = ota_fail(req, c, buf, HTTPD_500_INTERNAL_SERVER_ERROR, fe, "Flash write failed");
+            return false;
+        }
+    }
+    free(buf);
+    return true;
+}
 
 static esp_err_t ota_post_inner(httpd_req_t *req)
 {
     char pw[33];
     if (OTA_REQUIRE_PASSWORD && !panel_password_get(pw))
         return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "Set a panel password first");
-    const esp_partition_t *part = esp_ota_get_next_update_partition(NULL);
-    if (!part || req->content_len < 100000 || req->content_len > part->size) {
-        ota_note(ESP_ERR_INVALID_SIZE);
+    ota_ctx_t c;
+    const esp_err_t be = ota_core_begin(&c, req->content_len);
+    if (be == ESP_ERR_INVALID_SIZE) {
+        ota_note(be);
         ESP_LOGW(TAG, "OTA rejected: firmware size %u", (unsigned)req->content_len);
         return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Bad firmware size");
     }
-    esp_ota_handle_t h = 0;
-    // erase sector by sector while writing: erasing the whole ~4.7 MB up front kept core 0 busy for seconds (IDLE0 task watchdog)
-    const esp_err_t be = esp_ota_begin(part, OTA_WITH_SEQUENTIAL_WRITES, &h);
     if (be != ESP_OK) {
         ota_note(be);
         ESP_LOGW(TAG, "OTA begin failed: %s", esp_err_to_name(be));
         return httpd_resp_send_500(req);
     }
-    char *buf = malloc(4096);
-    if (!buf) return ota_fail(req, h, NULL, HTTPD_500_INTERNAL_SERVER_ERROR, ESP_ERR_NO_MEM, "Out of memory");
-    uint8_t hdr[sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t)];
-    size_t hlen = 0;
-    bool checked = false;
-    size_t got = 0;
-    int timeouts = 0;
-    while (got < req->content_len) {
-        size_t want = req->content_len - got < 4096 ? req->content_len - got : 4096;
-        int n = httpd_req_recv(req, buf, want);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) {
-            if (++timeouts > 10) return ota_fail(req, h, buf, HTTPD_408_REQ_TIMEOUT, ESP_ERR_TIMEOUT, "Upload timed out");
-            continue;
-        }
-        timeouts = 0;
-        if (n <= 0) return ota_fail(req, h, buf, HTTPD_500_INTERNAL_SERVER_ERROR, ESP_FAIL, "Upload interrupted");
-        if (!checked) {  // verify this is an ESP Tracker image before writing much
-            size_t take = sizeof(hdr) - hlen < (size_t)n ? sizeof(hdr) - hlen : (size_t)n;
-            memcpy(hdr + hlen, buf, take);
-            hlen += take;
-            if (hlen == sizeof(hdr)) {
-                const esp_app_desc_t *d = (const esp_app_desc_t *)(hdr + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t));
-                if (hdr[0] != ESP_IMAGE_HEADER_MAGIC || d->magic_word != ESP_APP_DESC_MAGIC_WORD ||
-                    strncmp(d->project_name, esp_app_get_description()->project_name, sizeof(d->project_name)) != 0)
-                    return ota_fail(req, h, buf, HTTPD_400_BAD_REQUEST, ESP_ERR_INVALID_ARG, "Not an ESP Tracker firmware image");
-                checked = true;
-            }
-        }
-        const esp_err_t we = esp_ota_write(h, buf, n);
-        if (we != ESP_OK) return ota_fail(req, h, buf, HTTPD_500_INTERNAL_SERVER_ERROR, we, "Flash write failed");
-        // a fast upload never blocks in recv: give core 0's idle task a tick now and then (task watchdog)
-        if ((got / OTA_YIELD_BYTES) != ((got + n) / OTA_YIELD_BYTES)) vTaskDelay(1);
-        got += n;
-    }
-    free(buf);
-    if (!checked) return ota_fail(req, h, NULL, HTTPD_400_BAD_REQUEST, ESP_ERR_INVALID_SIZE, "Image too short");
-    esp_err_t er = esp_ota_end(h);
+    esp_err_t sent = ESP_OK;
+    if (!ota_receive(req, &c, &sent)) return sent;
+    const esp_err_t er = ota_core_finish(&c, true);
     if (er != ESP_OK) {
+        if (c.fail == OTA_FAIL_SHORT) return ota_fail(req, NULL, NULL, HTTPD_400_BAD_REQUEST, er, "Image too short");
         ota_note(er);
-        ESP_LOGW(TAG, "OTA image verification failed: %s", esp_err_to_name(er));
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Image verification failed");
-    }
-    er = esp_ota_set_boot_partition(part);
-    if (er != ESP_OK) {
-        ota_note(er);
+        if (c.fail == OTA_FAIL_END) {
+            ESP_LOGW(TAG, "OTA image verification failed: %s", esp_err_to_name(er));
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Image verification failed");
+        }
         ESP_LOGW(TAG, "OTA set boot partition failed: %s", esp_err_to_name(er));
         return httpd_resp_send_500(req);
     }
     ota_note(ESP_OK);
-    ESP_LOGI(TAG, "OTA ok: %u bytes -> %s, restarting", (unsigned)got, part->label);
+    ESP_LOGI(TAG, "OTA ok: %u bytes -> %s, restarting", (unsigned)c.got, c.part->label);
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
-    cJSON_AddNumberToObject(o, "bytes", got);
+    cJSON_AddNumberToObject(o, "bytes", c.got);
     esp_err_t r = send_json(req, o);
-    static esp_timer_handle_t t;  // only one OTA can run (see s_ota_busy), so one timer is enough
-    esp_timer_create_args_t a = {.callback = restart_cb, .name = "ota_restart"};
-    if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, 1500000);
+    ota_schedule_restart();
     return r;
 }
 
 static esp_err_t ota_post_h(httpd_req_t *req)
 {
     AUTH();
-    if (__atomic_exchange_n(&s_ota_busy, 1, __ATOMIC_ACQ_REL)) {
+    if (!ota_busy_acquire()) {
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_send(req, "Update already running", HTTPD_RESP_USE_STRLEN);
     }
     flights_set_paused(true);  // the board reboots after a good upload; after a failed one the radar resumes below
     esp_err_t r = ota_post_inner(req);
     flights_set_paused(false);
-    __atomic_store_n(&s_ota_busy, 0, __ATOMIC_RELEASE);
+    ota_busy_release();
     return r;
+}
+
+// ---------- online update (GitHub Releases): the board talks to GitHub itself, the panel only starts and polls ----------
+static const char *const UPDATE_STATE_NAMES[] = {"idle", "checking", "downloading", "installing", "error"};
+
+static esp_err_t update_get_h(httpd_req_t *req)
+{
+    AUTH();
+    ota_online_info_t i;
+    ota_online_get(&i);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "current", i.current);
+    cJSON_AddStringToObject(o, "latest", i.latest);
+    cJSON_AddBoolToObject(o, "available", i.available);
+    cJSON_AddStringToObject(o, "notes", i.notes);
+    cJSON_AddNumberToObject(o, "size", i.size);
+    cJSON_AddNumberToObject(o, "checked_ago_s", i.checked_ago_s);
+    cJSON_AddStringToObject(o, "state", UPDATE_STATE_NAMES[i.state]);
+    cJSON_AddNumberToObject(o, "progress", i.progress);
+    cJSON_AddStringToObject(o, "error", i.error);
+    return send_json(req, o);
+}
+
+// Answer of the two update POSTs: 202 when the worker started, otherwise the status for the reason.
+static esp_err_t update_start_reply(httpd_req_t *req, esp_err_t r)
+{
+    const char *status = "202 Accepted";
+    const char *msg = NULL;
+    if (r == ESP_ERR_INVALID_STATE) { status = "409 Conflict"; msg = "An update operation is already running"; }
+    else if (r == ESP_ERR_NOT_FINISHED) { status = "429 Too Many Requests"; msg = "Checked a moment ago, try again in a few seconds"; }
+    else if (r == ESP_ERR_NOT_FOUND) { status = "400 Bad Request"; msg = "No newer signed release is known: check for updates first"; }
+    else if (r != ESP_OK) { status = "500 Internal Server Error"; msg = "Could not start the update worker"; }
+    httpd_resp_set_status(req, status);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "ok", r == ESP_OK);
+    if (msg) cJSON_AddStringToObject(o, "error", msg);
+    return send_json(req, o);
+}
+
+static esp_err_t update_check_post_h(httpd_req_t *req)
+{
+    AUTH();
+    return update_start_reply(req, ota_online_check());
+}
+
+static esp_err_t update_install_post_h(httpd_req_t *req)
+{
+    AUTH();
+    return update_start_reply(req, ota_online_install());
 }
 
 // ---------- map prefetch ----------
@@ -2097,9 +2146,21 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     }
     {   // outcome of the last firmware upload / restore (last_ms 0 = none since boot)
         cJSON *oo = cJSON_AddObjectToObject(o, "ota");
-        cJSON_AddNumberToObject(oo, "last_result", s_ota_diag.last_result);
-        cJSON_AddStringToObject(oo, "last_name", esp_err_to_name(s_ota_diag.last_result));
-        cJSON_AddNumberToObject(oo, "last_ms", (double)s_ota_diag.last_ms);
+        esp_err_t ota_result;
+        int64_t ota_ms;
+        ota_diag_get(&ota_result, &ota_ms);
+        cJSON_AddNumberToObject(oo, "last_result", ota_result);
+        cJSON_AddStringToObject(oo, "last_name", esp_err_to_name(ota_result));
+        cJSON_AddNumberToObject(oo, "last_ms", (double)ota_ms);
+        ota_online_diag_t ud;
+        ota_online_diag(&ud);
+        cJSON *uo = cJSON_AddObjectToObject(o, "update");
+        cJSON_AddStringToObject(uo, "last_check_result", esp_err_to_name(ud.last_check));
+        cJSON_AddNumberToObject(uo, "last_http_status", ud.last_http_status);
+        cJSON_AddStringToObject(uo, "last_install_result", esp_err_to_name(ud.last_install));
+        cJSON_AddNumberToObject(uo, "bytes", ud.bytes);
+        cJSON_AddNumberToObject(uo, "ms", ud.ms);
+        cJSON_AddStringToObject(uo, "last_error_reason", ud.reason);
         cJSON *ro = cJSON_AddObjectToObject(o, "restore");
         cJSON_AddNumberToObject(ro, "last_result", s_restore_diag.last_result);
         cJSON_AddStringToObject(ro, "last_name", esp_err_to_name(s_restore_diag.last_result));
@@ -2450,8 +2511,14 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/orient/calibrate", .method = HTTP_POST, .handler = orient_cal_post_h},
     {.uri = "/api/password", .method = HTTP_POST, .handler = password_post_h},
     {.uri = "/api/ota", .method = HTTP_POST, .handler = ota_post_h},
-    {.uri = "/", .method = HTTP_GET, .handler = index_get},
+    {.uri = "/api/update", .method = HTTP_GET, .handler = update_get_h},
+    {.uri = "/api/update/check", .method = HTTP_POST, .handler = update_check_post_h},
+    {.uri = "/api/update/install", .method = HTTP_POST, .handler = update_install_post_h},
+    {.uri = "/",.method = HTTP_GET, .handler = index_get},
 };
+
+#define URI_HANDLERS_MAX 64  // the table has 57 entries; a registration that does not fit is only noticed as a 404
+_Static_assert(sizeof(URIS) / sizeof(URIS[0]) <= URI_HANDLERS_MAX, "raise URI_HANDLERS_MAX");
 
 static void register_all(httpd_handle_t srv)
 {
@@ -2469,7 +2536,7 @@ esp_err_t webui_start(void)
     esp_err_t err = webui_jobs_init();
     if (err != ESP_OK) return err;
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 56;  // 48 were exactly used up by the table
+    cfg.max_uri_handlers = URI_HANDLERS_MAX;
     cfg.max_open_sockets = 4;
     cfg.lru_purge_enable = true;
     cfg.stack_size = 8192;
@@ -2487,7 +2554,7 @@ esp_err_t webui_start(void)
     ssl.servercert_len = server_cert_pem_end - server_cert_pem_start;
     ssl.prvtkey_pem = server_key_pem_start;
     ssl.prvtkey_len = server_key_pem_end - server_key_pem_start;
-    ssl.httpd.max_uri_handlers = 56;
+    ssl.httpd.max_uri_handlers = URI_HANDLERS_MAX;
     ssl.httpd.max_open_sockets = 3;
     ssl.httpd.lru_purge_enable = true;
     ssl.httpd.stack_size = 12288;

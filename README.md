@@ -140,6 +140,14 @@ They are compiled into your own build only. Without the file, use the setup acce
 ### Updating
 - **Over the air:** build, then in the panel go to System -> Update and choose `build/esp-tracker.bin`. The update is validated
   and rolled back if the new firmware does not start.
+- **Online (signed releases):** the panel checks GitHub releases and installs a newer version only if its `esp-tracker.bin.sig`
+  verifies against the public key compiled into the firmware (`components/webui/ota_pubkey.h`). Manual upload remains as the fallback.
+  - One-time key generation (needs `pip install cryptography`); keep the key outside the repo and back it up:
+    `python tools/sign_firmware.py keygen --out <path>\ota_private.pem --header components/webui/ota_pubkey.h`
+  - Publish a release: build, bump `PROJECT_VER`, set `ESP_TRACKER_SIGNING_KEY` to the key path (or pass `-KeyPath`), then run
+    `.\tools\release.ps1 -Notes "What changed"`. It needs the GitHub CLI (`gh auth login`) and creates tag `v<version>` with the binary and signature.
+  - The first firmware that contains the public key must be flashed manually once (USB or the upload below). Losing the key means
+    generating a new one and flashing manually once more.
 - **From the command line:** `curl -H "X-Tracker: 1" -X POST --data-binary @build/esp-tracker.bin http://tracker.local/api/ota`
 - **New version of the code:** `git pull`, then build again.
 

@@ -523,7 +523,13 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <p class="mut" id="rstmsg"></p>
   </details>
   <details><summary>Firmware update</summary>
-  <p class="mut">Choose <code>esp-tracker.bin</code> from the project's <code>build</code> folder. The board writes it to the inactive slot, reboots into it, and rolls back by itself if the new firmware does not start properly.</p>
+  <p class="mut">The board can check for a new version online, download it and install it. It reboots into the new firmware and rolls back by itself if that does not start properly.</p>
+  <button class="s" id="updchk">Check for updates</button>
+  <p class="mut" id="updmsg"></p>
+  <pre class="mut" id="updnotes" style="display:none;white-space:pre-wrap;font:inherit;max-height:200px;overflow:auto"></pre>
+  <button class="p" id="updgo" style="display:none">Download and install</button>
+  <progress id="updprog" value="0" max="100" style="width:100%;margin-top:12px;display:none"></progress>
+  <p class="mut" style="margin-top:18px"><b>Manual update</b><br>Choose <code>esp-tracker.bin</code> from the project's <code>build</code> folder. The board writes it to the inactive slot.</p>
   <input type="file" id="fwfile" accept=".bin">
   <button class="p" id="fwgo">Upload and install</button>
   <progress id="fwprog" value="0" max="100" style="width:100%;margin-top:12px;display:none"></progress>
@@ -710,7 +716,8 @@ async function loadStatus(){
 async function loadFw(){
   try{const s=await api('/api/status');
     $('fwt').innerHTML=tbl([['Firmware version',esc(s.fw)],['Running slot',esc(s.partition)],['Panel password',s.panel_password?'<span class=ok>set</span>':'<span class=mut>not set (optional)</span>']]);
-  }catch(e){$('fwt').innerHTML='<tr><td>Cannot reach the board</td></tr>'}}
+  }catch(e){$('fwt').innerHTML='<tr><td>Cannot reach the board</td></tr>'}
+  if(typeof updPoll==='function')updPoll()}
 $('pwsave').onclick=async()=>{
   if(!$('newpw').value&&!confirm('Remove the panel password? Anyone on your network will be able to change the settings.'))return;
   try{const r=await api('/api/password',{...J,body:JSON.stringify({pw:$('newpw').value})});
@@ -735,7 +742,55 @@ async function waitReboot(){
   const s=await pollBoard(6000,40);
   if(s){$('fwmsg').textContent='Done. Now running version '+s.fw+'.';loadFw()}
   else $('fwmsg').textContent='The board did not come back yet. Check the screen.';
-  $('fwgo').disabled=false}
+  $('fwgo').disabled=false;$('updchk').disabled=false}
+// ---- online update: the board does the work, the panel polls GET /api/update once a second ----
+let updInfo=null,updPolling=false;
+const UPD_BUSY={checking:'Checking for updates…',downloading:'Downloading the update…',installing:'Installing the update…'};
+function updRender(u){
+  updInfo=u;const msg=$('updmsg'),busy=!!UPD_BUSY[u.state],pr=$('updprog');
+  msg.className='mut';$('updnotes').style.display='none';$('updgo').style.display='none';
+  pr.style.display=busy&&u.state!=='checking'?'block':'none';pr.value=Math.max(0,Math.min(100,+u.progress||0));
+  $('updchk').disabled=busy;$('updgo').disabled=busy;$('fwgo').disabled=busy;
+  if(busy){msg.textContent=UPD_BUSY[u.state]+(u.state==='downloading'?' '+Math.round(pr.value)+'%':'');return}
+  if(u.state==='error'){msg.className='bad';msg.textContent='Update failed: '+(u.error||'unknown error');return}
+  if(u.checked_ago_s<0){msg.textContent='Not checked yet (current version '+u.current+').';return}
+  const ago=Math.floor(u.checked_ago_s/60);
+  const when=' Checked '+(ago<1?'less than a minute':ago+' min')+' ago.';
+  if(u.available){
+    msg.textContent='Version '+u.latest+' is available (current '+u.current+').'+when;
+    if(u.notes){$('updnotes').textContent=u.notes;$('updnotes').style.display='block'}
+    $('updgo').style.display='inline-block'}
+  else{msg.className='ok';msg.textContent='You are up to date (version '+u.current+').'+when}}
+async function updPoll(){
+  if(updPolling)return;updPolling=true;
+  try{for(let fails=0;;){
+    let u;
+    try{u=await api('/api/update');fails=0}
+    catch(e){
+      // the board drops the connection when it restarts into the new firmware
+      if(updInfo&&updInfo.state==='installing'&&++fails>=3){$('updmsg').textContent='The board is restarting…';waitReboot();return}
+      if(++fails>=10){$('updmsg').className='bad';$('updmsg').textContent='Cannot reach the board';$('updchk').disabled=false;return}
+      await sleep(1000);continue}
+    updRender(u);
+    if(!UPD_BUSY[u.state])return;
+    await sleep(1000)}}
+  finally{updPolling=false}}
+async function updPost(p,def){
+  try{await api(p,{...J,body:'{}'});return true}
+  catch(e){
+    const m=e.status===429?'Checked too recently, try again in a minute':e.status===409?'The board is busy, try again shortly':
+      e.status===400?errText(e,'Nothing to install'):errText(e,def);
+    toast(m,true);return false}}
+$('updchk').onclick=async()=>{
+  $('updchk').disabled=true;$('updmsg').className='mut';$('updmsg').textContent='Checking for updates…';
+  if(!await updPost('/api/update/check','Could not start the update check')){updPoll();$('updchk').disabled=false;return}
+  updPoll()};
+$('updgo').onclick=async()=>{
+  const u=updInfo;if(!u||!u.available)return;
+  if(!confirm('Install version '+u.latest+'? The board is currently running '+u.current+' and will restart.'))return;
+  $('updgo').disabled=true;$('updchk').disabled=true;
+  if(!await updPost('/api/update/install','Could not start the update')){updPoll();return}
+  updPoll()};
 $('rst').onclick=async()=>{
   if(!confirm('Restart the board now?'))return;
   const m=$('rstmsg'),b=$('rst');b.disabled=true;m.className='mut';m.textContent='Restarting…';

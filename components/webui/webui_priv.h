@@ -22,6 +22,16 @@
 typedef enum { JOB_CAL_TEST, JOB_WIFI_SCAN, JOB_HA_LIST, JOB_KINDS } job_kind_t;
 typedef enum { JOB_IDLE, JOB_RUNNING, JOB_DONE } job_state_t;
 
+// Firmware update state shared by the manual upload (webui.c) and the online update (ota_online.c): one operation at a time.
+/** True when the caller now owns the update slot; false when an update is already running. */
+bool ota_busy_acquire(void);
+void ota_busy_release(void);
+/** Records the outcome of the last firmware write for /api/diag. */
+void ota_note(esp_err_t r);
+void ota_diag_get(esp_err_t *result, int64_t *ms);
+/** Flushes NVS and restarts in 1.5 s (so that the HTTP answer still goes out). Only one update can run, so one timer. */
+void ota_schedule_restart(void);
+
 esp_err_t webui_jobs_init(void);
 /** Starts the job; a job of this kind that is already running is left alone (ESP_OK). ESP_ERR_NO_MEM when no task or buffer. */
 esp_err_t webui_job_start(job_kind_t k);

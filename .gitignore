@@ -19,6 +19,10 @@ capture.log
 secrets.local
 components/webui/certs/server_key.pem
 
+# safety net: OTA signing keys and signatures never go into the repo (keys live outside it)
+*.pem
+*.sig
+
 # AI assistant files and local notes (kept on disk, not published)
 CLAUDE.md
 .claude/
