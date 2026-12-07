@@ -26,7 +26,7 @@ $ver = $Matches[1]
 
 # Gate 1: the leak scanner's own tests must pass, then the unpushed history and working tree must be clean.
 Push-Location (Join-Path $root 'tools')
-& py -I -B -c "import sys,unittest,test_leak_scan; sys.exit(not unittest.TextTestRunner(verbosity=0).run(unittest.defaultTestLoader.loadTestsFromModule(test_leak_scan)).wasSuccessful())"
+& py -I -B -c "import sys,unittest; sys.path.insert(0,'.'); import test_leak_scan; sys.exit(not unittest.TextTestRunner(verbosity=0).run(unittest.defaultTestLoader.loadTestsFromModule(test_leak_scan)).wasSuccessful())"
 $testsOk = $LASTEXITCODE
 Pop-Location
 if ($testsOk -ne 0) { Fail 'Leak scanner tests failed; nothing was built or published.' }
