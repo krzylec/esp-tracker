@@ -48,7 +48,7 @@ $bytes = [System.IO.File]::ReadAllBytes($bin)
 $text = [System.Text.Encoding]::ASCII.GetString($bytes)
 if (-not $text.Contains($ver)) { Fail "Version $ver not found in $bin; rebuild first." }
 
-& py -I -B (Join-Path $PSScriptRoot 'sign_firmware.py') sign --key $KeyPath --in $bin --out $sig
+& py -B (Join-Path $PSScriptRoot 'sign_firmware.py') sign --key $KeyPath --in $bin --out $sig
 if ($LASTEXITCODE -ne 0) { Fail 'Signing failed.' }
 
 # Gate 3: the signature file too, then ask before anything goes public.
