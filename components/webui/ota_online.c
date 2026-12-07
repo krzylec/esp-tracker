@@ -186,12 +186,28 @@ typedef struct {
 
 static bool is_redirect(int status) { return status == 301 || status == 302 || status == 303 || status == 307 || status == 308; }
 
-// Follows redirects by hand so that every target host is checked before a connection to it is made.
-static esp_err_t open_follow(esp_http_client_handle_t c, int max_redirects, int *status, int64_t *clen, char *why)
+// esp_http_client_get_header() only reads REQUEST headers, so the redirect target of a response has to be caught in the event handler.
+typedef struct {
+    char *buf;  // REDIRECT_URL_MAX bytes
+    size_t len;  // length of the header value as sent (may exceed the buffer)
+} loc_cap_t;
+
+static esp_err_t http_event_cb(esp_http_client_event_t *ev)
 {
-    char *next = NULL;
+    if (ev->event_id == HTTP_EVENT_ON_HEADER && ev->user_data && ev->header_key && ev->header_value && !strcasecmp(ev->header_key, "Location")) {
+        loc_cap_t *lc = ev->user_data;
+        lc->len = strlcpy(lc->buf, ev->header_value, REDIRECT_URL_MAX);
+    }
+    return ESP_OK;
+}
+
+// Follows redirects by hand so that every target host is checked before a connection to it is made.
+static esp_err_t open_follow(esp_http_client_handle_t c, loc_cap_t *lc, int max_redirects, int *status, int64_t *clen, char *why)
+{
     esp_err_t e = ESP_OK;
     for (int hop = 0;; hop++) {
+        lc->buf[0] = 0;
+        lc->len = 0;
         e = esp_http_client_open(c, 0);
         if (e != ESP_OK) {
             snprintf(why, WHY_LEN, "Cannot connect to GitHub (%s)", esp_err_to_name(e));
@@ -207,30 +223,21 @@ static esp_err_t open_follow(esp_http_client_handle_t c, int max_redirects, int 
         *status = esp_http_client_get_status_code(c);
         note_http(*status);
         if (!is_redirect(*status)) break;
-        char *loc = NULL;
-        if (hop >= max_redirects || esp_http_client_get_header(c, "Location", &loc) != ESP_OK || !loc || strlen(loc) >= REDIRECT_URL_MAX ||
-            !url_host_allowed(loc)) {
+        if (hop >= max_redirects || !lc->buf[0] || lc->len >= REDIRECT_URL_MAX || !url_host_allowed(lc->buf)) {
             e = ESP_ERR_NOT_ALLOWED;
-            snprintf(why, WHY_LEN, "Redirect refused (HTTP %d)", *status);
+            snprintf(why, WHY_LEN, "Redirect refused (HTTP %d, %s)", *status,
+                     hop >= max_redirects ? "too many hops" : !lc->buf[0] ? "no Location header" : lc->len >= REDIRECT_URL_MAX ? "target too long" : "host not allowed");
+            ESP_LOGW(TAG, "%s", why);
             esp_http_client_close(c);
             break;
         }
-        if (!next) next = heap_caps_malloc(REDIRECT_URL_MAX, MALLOC_CAP_SPIRAM);
-        if (!next) {
-            e = ESP_ERR_NO_MEM;
-            snprintf(why, WHY_LEN, "Out of memory");
-            esp_http_client_close(c);
-            break;
-        }
-        strlcpy(next, loc, REDIRECT_URL_MAX);  // the header buffer is invalid after close
         esp_http_client_close(c);
-        e = esp_http_client_set_url(c, next);
+        e = esp_http_client_set_url(c, lc->buf);  // copies the URL, so the buffer can be reused by the next hop
         if (e != ESP_OK) {
             snprintf(why, WHY_LEN, "Bad redirect URL (%s)", esp_err_to_name(e));
             break;
         }
     }
-    free(next);
     return e;
 }
 
@@ -245,15 +252,25 @@ static esp_err_t http_get_open(const http_req_t *rq, esp_http_client_handle_t *o
         .disable_auto_redirect = true,
         .buffer_size = 2048,
         .buffer_size_tx = 1024,
+        .event_handler = http_event_cb,
     };
+    loc_cap_t lc = {.buf = heap_caps_malloc(REDIRECT_URL_MAX, MALLOC_CAP_SPIRAM)};  // only used while the headers are read, freed below
+    if (!lc.buf) {
+        snprintf(why, WHY_LEN, "Out of memory");
+        return ESP_ERR_NO_MEM;
+    }
+    cfg.user_data = &lc;
     esp_http_client_handle_t c = esp_http_client_init(&cfg);
     if (!c) {
+        free(lc.buf);
         snprintf(why, WHY_LEN, "Out of memory");
         return ESP_ERR_NO_MEM;
     }
     if (rq->accept) esp_http_client_set_header(c, "Accept", rq->accept);
     int status = 0;
-    esp_err_t e = open_follow(c, rq->max_redirects, &status, clen, why);
+    esp_err_t e = open_follow(c, &lc, rq->max_redirects, &status, clen, why);
+    esp_http_client_set_user_data(c, NULL);  // later reads of the body must not touch the freed buffer
+    free(lc.buf);
     if (e == ESP_OK && status != 200) {
         e = ESP_ERR_INVALID_RESPONSE;
         if (status == 404) snprintf(why, WHY_LEN, "No release published yet, or file missing (HTTP 404)");
