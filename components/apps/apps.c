@@ -11,6 +11,6 @@ void apps_register_all(void)
     launcher_register(&APP_PC);     // tile appears once the PC agent has sent data
     launcher_register(&APP_SETTINGS);
     launcher_register(&APP_CALC);
-    launcher_register(&APP_TILT);
+    // APP_TILT (Game) is intentionally not registered: it is out of the menu and cannot be opened. The code stays for a later return.
     launcher_register(&APP_SETUP);  // hidden: the launcher opens it by itself when a network is needed
 }

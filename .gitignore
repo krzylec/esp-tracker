@@ -36,3 +36,6 @@ ha-card/test.html
 tools/testdata/
 ESP_Tracker_overview.pdf
 components/webui/certs/server_cert.pem
+
+# release build (no local secrets), see tools/release.ps1
+build_release/

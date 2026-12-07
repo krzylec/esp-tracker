@@ -106,14 +106,12 @@ ESP-IDF 5.5, LVGL 9.6 (PSRAM allocator), embedded web server, NVS settings with 
 git clone https://github.com/krzylec/esp-tracker.git
 cd esp-tracker
 ```
-The panel is served over HTTPS with a self-signed certificate that is **not** in the repo (every device gets its own key).
-Create the pair once; `openssl` ships with Git for Windows (`C:\Program Files\Git\usr\bin\openssl.exe`; call it by that path if it is not on `PATH`):
-```powershell
-cd components\webui\certs
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout server_key.pem -out server_cert.pem -days 7300 -subj "/O=ESP Tracker/CN=tracker.local"
-cd ..\..\..
-```
-Then build and flash:
+The panel is also served over HTTPS. Nothing needs to be prepared before the build: on first boot each board creates its own
+self-signed certificate and key and keeps them in its flash (the key is in no firmware image and in no backup). Browsers show
+the self-signed warning once per board; a firmware update from an old build creates a new certificate, so the warning appears
+once more after that update.
+
+Build and flash:
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File idf.ps1 build
 powershell -NoProfile -ExecutionPolicy Bypass -File idf.ps1 -p COM4 flash

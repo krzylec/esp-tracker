@@ -1,0 +1,5 @@
+#!/bin/sh
+# Blocks a push when the leak scan finds a secret in unpushed commits, the working tree or untracked files.
+# Enable once (per clone):  git config core.hooksPath tools/githooks
+root="$(git rev-parse --show-toplevel)"
+exec py -I -B "$root/tools/leak_scan.py" --git

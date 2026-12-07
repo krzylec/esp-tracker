@@ -3,6 +3,7 @@
 #include <math.h>
 #include "webui.h"
 #include "history.h"
+#include "tls_identity.h"
 #include "webui_priv.h"
 #include "settings.h"
 #include "wifi_mgr.h"
@@ -2081,6 +2082,7 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
+    tls_identity_diag(o);
     {   // refused requests since boot
         cJSON *rj = cJSON_AddObjectToObject(o, "http_rejected");
         cJSON_AddNumberToObject(rj, "deep_json", s_rej_deep_json);
@@ -2526,11 +2528,6 @@ static void register_all(httpd_handle_t srv)
     httpd_register_err_handler(srv, HTTPD_404_NOT_FOUND, not_found_h);
 }
 
-extern const uint8_t server_cert_pem_start[] asm("_binary_server_cert_pem_start");
-extern const uint8_t server_cert_pem_end[] asm("_binary_server_cert_pem_end");
-extern const uint8_t server_key_pem_start[] asm("_binary_server_key_pem_start");
-extern const uint8_t server_key_pem_end[] asm("_binary_server_key_pem_end");
-
 esp_err_t webui_start(void)
 {
     esp_err_t err = webui_jobs_init();
@@ -2549,11 +2546,18 @@ esp_err_t webui_start(void)
     ESP_LOGI(TAG, "web panel started (http)");
 
     // HTTPS (self-signed) exists because phone browsers only allow geolocation on secure origins
+    // The certificate is per device (NVS); without one HTTPS stays off and the reason is in /api/diag "tls"
+    const uint8_t *cert, *key;
+    size_t cert_len, key_len;
+    if (tls_identity_load_or_create(&cert, &cert_len, &key, &key_len) != ESP_OK) {
+        ESP_LOGW(TAG, "https server not started: no TLS identity; phone location button will not work");
+        return ESP_OK;
+    }
     httpd_ssl_config_t ssl = HTTPD_SSL_CONFIG_DEFAULT();
-    ssl.servercert = server_cert_pem_start;
-    ssl.servercert_len = server_cert_pem_end - server_cert_pem_start;
-    ssl.prvtkey_pem = server_key_pem_start;
-    ssl.prvtkey_len = server_key_pem_end - server_key_pem_start;
+    ssl.servercert = cert;
+    ssl.servercert_len = cert_len;
+    ssl.prvtkey_pem = key;
+    ssl.prvtkey_len = key_len;
     ssl.httpd.max_uri_handlers = URI_HANDLERS_MAX;
     ssl.httpd.max_open_sockets = 3;
     ssl.httpd.lru_purge_enable = true;

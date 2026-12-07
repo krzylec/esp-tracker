@@ -355,12 +355,19 @@ bool set_info_changed(void)
     return info_state(&w) != s_info_state || strcmp(w.ip, s_info_ip) != 0;
 }
 
-static void info_qr_row(const char *data, const char *hint)
+// big_text (optional) sits right under the code in the large font: the address is what people type when scanning is not an option.
+static void info_qr_row(const char *data, const char *hint, const char *big_text)
 {
     lv_obj_t *r = row_base(QR_ROW_H);
     lv_obj_t *q = app_make_qr(r, QR_SIZE);
     lv_obj_center(q);
     lv_qrcode_update(q, data, strlen(data));
+    if (big_text) {
+        lv_obj_t *l = row_info(big_text, UI_COL_PHOSPHOR);
+        lv_obj_set_style_text_font(l, UI_FONT_L, 0);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_width(l, lv_pct(100));
+    }
     row_info(hint, UI_COL_MUTED);
 }
 
@@ -377,7 +384,7 @@ static void build_info(void)
         snprintf(status, sizeof(status), "Wi-Fi: connected to %s", w.ssid);
         row_info(status, UI_COL_PHOSPHOR);
         snprintf(qr, sizeof(qr), "http://%s", w.ip);
-        info_qr_row(qr, "Scan to open the web panel (or tracker.local)");
+        info_qr_row(qr, "Scan to open the web panel (or tracker.local)", w.ip);
         break;
     case INFO_CONNECTING:
         snprintf(status, sizeof(status), "Wi-Fi: connecting to %s...", w.target);
@@ -385,14 +392,14 @@ static void build_info(void)
         break;
     case INFO_AP_PAGE:
         row_info("Wi-Fi: not connected (phone joined the setup network)", UI_COL_AMBER);
-        info_qr_row("http://192.168.4.1/?setup=1", "Scan to open the setup page and pick your Wi-Fi");
+        info_qr_row("http://192.168.4.1/?setup=1", "Scan to open the setup page and pick your Wi-Fi", "192.168.4.1");
         break;
     case INFO_JOIN_AP: {
         char pw[16] = "";
         wifi_mgr_ap_password(pw);
         row_info("Wi-Fi: not connected", UI_COL_AMBER);
         snprintf(qr, sizeof(qr), "WIFI:T:WPA;S:%s;P:%s;;", WIFI_MGR_AP_SSID, pw);
-        info_qr_row(qr, "Scan to join the setup Wi-Fi " WIFI_MGR_AP_SSID ", then scan the next code");
+        info_qr_row(qr, "Scan to join the setup Wi-Fi " WIFI_MGR_AP_SSID ", then scan the next code", NULL);
         break;
     }
     case INFO_OFFLINE:
