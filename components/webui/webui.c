@@ -2128,6 +2128,9 @@ static esp_err_t diag_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(wo, "decode_fail", wd.decode_fail);
         cJSON_AddNumberToObject(wo, "net_errors", wd.net_errors);
         cJSON_AddNumberToObject(wo, "queue_full", wd.queue_full);
+        cJSON_AddNumberToObject(wo, "list_rejected", wd.list_rejected);
+        cJSON_AddNumberToObject(wo, "conn_retries", wd.conn_retries);
+        cJSON_AddNumberToObject(wo, "stale_used", wd.stale_used);
         cJSON *mo = cJSON_AddObjectToObject(o, "map_tiles");
         cJSON_AddNumberToObject(mo, "task_stack_free", maptiles_diag_stack_free());
         cJSON_AddNumberToObject(mo, "queue_drops", maptiles_diag_queue_drops());

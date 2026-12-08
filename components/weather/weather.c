@@ -109,6 +109,20 @@ static const uint8_t *cache_find(uint32_t t, int z, int x, int y)
     return NULL;
 }
 
+// The newest cached tile of the same place from another frame: shown while the exact one downloads, so a new frame does not blank
+// the overlay. s_mx held.
+static const uint8_t *cache_find_other_frame(uint32_t t, int z, int x, int y)
+{
+    const uint8_t *best = NULL;
+    uint32_t best_t = 0;
+    for (int i = 0; i < RAM_TILES; i++)
+        if (s_ent[i].g && s_ent[i].t != t && s_ent[i].z == z && s_ent[i].x == x && s_ent[i].y == y && s_ent[i].t >= best_t) {
+            best = s_ent[i].g;
+            best_t = s_ent[i].t;
+        }
+    return best;
+}
+
 static bool is_pending(const req_t *r)
 {
     for (int i = 0; i < s_npending; i++)
@@ -116,10 +130,12 @@ static bool is_pending(const req_t *r)
     return false;
 }
 
-// NULL when the tile is not in the cache; *hopeless is set when it will not come (negative cache), so the picture is as complete as it gets
-static const uint8_t *tile_get(uint32_t t, int z, int x, int y, bool *hopeless)
+// NULL when the tile is not in the cache; *hopeless is set when it will not come (negative cache), so the picture is as complete as it gets.
+// *stale is set when the returned tile belongs to another frame (the exact one is requested): the caller keeps the picture incomplete.
+static const uint8_t *tile_get(uint32_t t, int z, int x, int y, bool *hopeless, bool *stale)
 {
     const uint8_t *p = cache_find(t, z, x, y);
+    *stale = false;
     if (p || !s_ready || !s_enabled) return p;
     req_t r = {t, z, x, y};
     if (neg_cached(&r)) { *hopeless = true; return NULL; }
@@ -130,7 +146,9 @@ static const uint8_t *tile_get(uint32_t t, int z, int x, int y, bool *hopeless)
             s_diag.queue_full++;
         }
     }
-    return NULL;
+    p = cache_find_other_frame(t, z, x, y);
+    if (p) { *stale = true; s_diag.stale_used++; }
+    return p;
 }
 
 static void pending_remove(const req_t *r)
@@ -257,7 +275,9 @@ static body_t s_body;
 static size_t http_get(esp_http_client_handle_t *client, const char *url, uint8_t *buf, size_t cap, bool keep, int *status)
 {
     *status = 0;
+    bool reused = *client != NULL;
     s_body = (body_t){buf, 0, cap, false};
+retry:
     if (!*client) {
         esp_http_client_config_t cfg = {.url = url, .timeout_ms = 10000, .crt_bundle_attach = esp_crt_bundle_attach,
                                         .event_handler = http_event, .user_data = &s_body, .user_agent = USER_AGENT,
@@ -268,6 +288,15 @@ static size_t http_get(esp_http_client_handle_t *client, const char *url, uint8_
         esp_http_client_set_url(*client, url);
     }
     esp_err_t err = esp_http_client_perform(*client);
+    if (err != ESP_OK && reused) {  // an idle keep-alive connection the server has closed: one retry on a fresh one before any backoff
+        ESP_LOGI(TAG, "reused connection failed (%s), retrying on a new one", esp_err_to_name(err));
+        diag_count(&s_diag.conn_retries);
+        esp_http_client_cleanup(*client);
+        *client = NULL;
+        reused = false;
+        s_body = (body_t){buf, 0, cap, false};
+        goto retry;
+    }
     int code = esp_http_client_get_status_code(*client);
     *status = err == ESP_OK ? code : 0;
     size_t n = s_body.len;
@@ -290,7 +319,11 @@ static bool refresh_list(uint8_t *buf)
     cJSON *j = cJSON_Parse((const char *)buf);
     cJSON *past = j ? cJSON_GetObjectItem(cJSON_GetObjectItem(j, "radar"), "past") : NULL;
     int cnt = cJSON_IsArray(past) ? cJSON_GetArraySize(past) : 0;
-    if (cnt <= 0) { cJSON_Delete(j); return false; }
+    if (cnt <= 0) {
+        ESP_LOGW(TAG, "frame list has no radar frames: keeping the %d known", s_nfr);
+        cJSON_Delete(j);
+        return false;
+    }
     frame_t fr[WX_FRAMES];
     int k = 0;
     for (int i = cnt > WX_FRAMES ? cnt - WX_FRAMES : 0; i < cnt && k < WX_FRAMES; i++) {  // the newest frames, oldest first
@@ -302,6 +335,12 @@ static bool refresh_list(uint8_t *buf)
         strlcpy(fr[k].path, p->valuestring, sizeof(fr[k].path));
         k++;
     }
+    if (k == 0) {  // nothing usable: an empty list must not replace frames that still work
+        ESP_LOGW(TAG, "frame list: %d entries, none valid: keeping the %d known frames", cnt, s_nfr);
+        diag_count(&s_diag.list_rejected);
+        cJSON_Delete(j);
+        return false;
+    }
     cJSON *h = cJSON_GetObjectItem(j, "host");
     xSemaphoreTake(s_mx, portMAX_DELAY);
     if (cJSON_IsString(h) && strlen(h->valuestring) < sizeof(s_host) && !strncmp(h->valuestring, "https://", 8))
@@ -312,7 +351,7 @@ static bool refresh_list(uint8_t *buf)
     cJSON_Delete(j);
     s_gen++;
     ESP_LOGI(TAG, "%d radar frames, newest %u", k, k ? (unsigned)fr[k - 1].t : 0);
-    return k > 0;
+    return true;
 }
 
 // false = a network / server problem (the caller backs off); true = the tile is handled: *out holds it, or NULL when there is none
@@ -655,9 +694,9 @@ void weather_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double 
                 if (tx != ctx || ty != cty) {
                     ctx = tx;
                     cty = ty;
-                    bool hopeless = false;
-                    curt = tile_get(ft, z, tx % ntiles, ty, &hopeless);
-                    if (!curt && !hopeless) missing = true;
+                    bool hopeless = false, stale = false;
+                    curt = tile_get(ft, z, tx % ntiles, ty, &hopeless, &stale);
+                    if (stale || (!curt && !hopeless)) missing = true;
                 }
                 if (!curt) continue;
                 const uint8_t iv = curt[(((int)Y & (TILE - 1)) >> 1) * GRID + (((int)X & (TILE - 1)) >> 1)];
@@ -694,9 +733,9 @@ void weather_render(uint16_t *dst, int w, int cx, int cy, int radius_px, double 
             if (tx != cur_tx || ty != cur_ty) {
                 cur_tx = tx;
                 cur_ty = ty;
-                bool hopeless = false;
-                cur = tile_get(ft, z, ((tx % ntiles) + ntiles) % ntiles, ty, &hopeless);
-                if (!cur && !hopeless) missing = true;
+                bool hopeless = false, stale = false;
+                cur = tile_get(ft, z, ((tx % ntiles) + ntiles) % ntiles, ty, &hopeless, &stale);
+                if (stale || (!cur && !hopeless)) missing = true;
             }
             if (!cur) continue;
             const int lx = ((int)(Xp - tx_off * (float)TILE) & (TILE - 1)) >> 1;

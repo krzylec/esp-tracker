@@ -33,6 +33,9 @@ typedef struct {
     uint32_t decode_fail;   // PNG did not decode (negative-cached)
     uint32_t net_errors;    // network / server errors (the overlay backs off for a minute)
     uint32_t queue_full;    // a request that could not be queued
+    uint32_t list_rejected; // frame list came back with no valid frame (the known frames were kept)
+    uint32_t conn_retries;  // a reused keep-alive connection failed and the request was retried on a new one
+    uint32_t stale_used;    // tile lookups answered with a tile of another frame while the exact one downloads
 } weather_diag_t;
 void weather_diag_get(weather_diag_t *out);
 
