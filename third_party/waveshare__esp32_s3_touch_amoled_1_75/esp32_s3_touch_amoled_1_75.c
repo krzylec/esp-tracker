@@ -444,6 +444,24 @@ static void bsp_lvgl_rounder_cb(lv_disp_drv_t *disp_drv, lv_area_t *area)
     area->y2 = ((y2 >> 1) << 1) + 1;
 }
 #endif
+// Local addition: the CO5300 keeps its whole 480 x 480 RAM while powered, and LVGL only ever writes the 466 x 466 window of the
+// current rotation. Pixels written earlier through another window (boot at rotation 0, another rotation, /api/gap experiments)
+// stay in RAM and show up as stale fragments at the glass edge. Paint the whole RAM black through a (0, 0) window; the caller sets
+// the final gap afterwards. The zero buffer is reused by every chunk, which is safe because all chunks carry the same data.
+#define BSP_RAM_SIDE 480
+#define BSP_RAM_CHUNK_LINES 8
+static esp_err_t bsp_panel_ram_clear(void)
+{
+    static uint16_t zero[BSP_RAM_SIDE * BSP_RAM_CHUNK_LINES];  // internal RAM (.bss), DMA capable, all zero = black
+    const int64_t t0 = esp_timer_get_time();
+    esp_err_t err = esp_lcd_panel_set_gap(panel_handle, 0, 0);
+    for (int y = 0; err == ESP_OK && y < BSP_RAM_SIDE; y += BSP_RAM_CHUNK_LINES) {
+        err = esp_lcd_panel_draw_bitmap(panel_handle, 0, y, BSP_RAM_SIDE, y + BSP_RAM_CHUNK_LINES, zero);
+    }
+    ESP_LOGI(TAG, "panel RAM cleared: %s, %d ms", esp_err_to_name(err), (int)((esp_timer_get_time() - t0) / 1000));
+    return err;
+}
+
 esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_handle_t *ret_panel, esp_lcd_panel_io_handle_t *ret_io)
 {
     esp_err_t ret = ESP_OK;
@@ -478,6 +496,8 @@ esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_hand
     esp_lcd_panel_set_gap(panel_handle, BSP_LCD_COL_GAP, 0);
     esp_lcd_panel_reset(panel_handle);
     esp_lcd_panel_init(panel_handle);
+    bsp_panel_ram_clear();  // before the panel is switched on: no power-on noise from the RAM
+    esp_lcd_panel_set_gap(panel_handle, BSP_LCD_COL_GAP, 0);
     esp_lcd_panel_disp_on_off(panel_handle, true);
 
     if (ret_panel)
@@ -674,6 +694,8 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
     lcd_cmd |= 0x02 << 24;
 
     ESP_LOGI(TAG, "Set display rotation: %d (MADCTL=0x%02X)", rotation, madctl);
+
+    bsp_panel_ram_clear();  // callers hold bsp_display_lock, so LVGL does not flush in between
 
     bsp_display_gap_set(ROT[rotation].gap_x, ROT[rotation].gap_y);
 
