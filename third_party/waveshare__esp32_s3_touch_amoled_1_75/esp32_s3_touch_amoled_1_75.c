@@ -649,17 +649,18 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
     // panel columns and x along the rows, so the offsets swap axes. A mirrored axis counts from the far end of the RAM, so its
     // offset is 480 - 466 - offset: columns 6 -> 8, rows 0 -> 14. MX mirrors the column axis without MV and the row axis with MV;
     // MY the opposite. A wrong offset shifts the picture and leaves a strip of never-written (stale) pixels at one edge
-    // (at 180 degrees the bottom one). 0 and 270 were checked on the board: the mirrored column offset measured 10 at 270, not the 8 the
-    // rule predicts, so the rule is off by 2 and the 90 / 180 values are unverified (POST /api/gap tries values live).
-    enum { COL_OFF = 6, COL_OFF_MIRRORED = 10 /* measured */, ROW_OFF = 0, ROW_OFF_MIRRORED = 480 - 466 - ROW_OFF };
+    // (at 180 degrees the top one). All four rotations were measured on the board with POST /api/gap: 0 is stock (6, 0), 270 is
+    // (0, 10), 90 is (4, 6) and 180 is (12, 14). The mirror rule (480 - 466 - offset) predicts 14 / 8, but the measured values differ
+    // by up to 10 px, so the table holds the measured values instead of a formula.
+    enum { COL_OFF = 6, ROW_OFF = 0 };
     static const struct {
         uint8_t madctl;
         int8_t gap_x, gap_y;
     } ROT[] = {
         [BSP_DISPLAY_ROTATE_0] = {0x00, COL_OFF, ROW_OFF},
-        [BSP_DISPLAY_ROTATE_90] = {0x60, ROW_OFF_MIRRORED, COL_OFF},                 // MV | MX: rows mirrored
-        [BSP_DISPLAY_ROTATE_180] = {0xC0, COL_OFF_MIRRORED, ROW_OFF_MIRRORED},       // MY | MX: both mirrored
-        [BSP_DISPLAY_ROTATE_270] = {0xA0, ROW_OFF, COL_OFF_MIRRORED},                // MV | MY: columns mirrored
+        [BSP_DISPLAY_ROTATE_90] = {0x60, 4, COL_OFF},                              // MV | MX (measured)
+        [BSP_DISPLAY_ROTATE_180] = {0xC0, 12, 14},                              // MY | MX (measured)
+        [BSP_DISPLAY_ROTATE_270] = {0xA0, ROW_OFF, 10},                           // MV | MY (measured)
     };
     if ((unsigned)rotation >= sizeof(ROT) / sizeof(ROT[0])) {
         ESP_LOGE(TAG, "Invalid rotation value: %d", rotation);
