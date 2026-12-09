@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include "esp_timer.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_io_additions.h"
@@ -449,7 +450,9 @@ static void bsp_lvgl_rounder_cb(lv_disp_drv_t *disp_drv, lv_area_t *area)
 // stay in RAM and show up as stale fragments at the glass edge. Paint the whole RAM black through a (0, 0) window; the caller sets
 // the final gap afterwards. The zero buffer is reused by every chunk, which is safe because all chunks carry the same data.
 #define BSP_RAM_SIDE 480
-#define BSP_RAM_CHUNK_LINES 8
+#define BSP_RAM_CHUNK_LINES 2  // 1.9 KB of internal RAM: internal RAM is the scarce resource
+static int s_ram_clears, s_ram_clear_ms, s_ram_clear_err;  // diagnostics, read by bsp_display_ram_clear_stats
+
 static esp_err_t bsp_panel_ram_clear(void)
 {
     static uint16_t zero[BSP_RAM_SIDE * BSP_RAM_CHUNK_LINES];  // internal RAM (.bss), DMA capable, all zero = black
@@ -458,8 +461,19 @@ static esp_err_t bsp_panel_ram_clear(void)
     for (int y = 0; err == ESP_OK && y < BSP_RAM_SIDE; y += BSP_RAM_CHUNK_LINES) {
         err = esp_lcd_panel_draw_bitmap(panel_handle, 0, y, BSP_RAM_SIDE, y + BSP_RAM_CHUNK_LINES, zero);
     }
-    ESP_LOGI(TAG, "panel RAM cleared: %s, %d ms", esp_err_to_name(err), (int)((esp_timer_get_time() - t0) / 1000));
+    const int ms = (int)((esp_timer_get_time() - t0) / 1000);
+    s_ram_clears++;
+    s_ram_clear_ms = ms;
+    if (err != ESP_OK) s_ram_clear_err++;
+    ESP_LOGI(TAG, "panel RAM cleared: %s, %d ms", esp_err_to_name(err), ms);
     return err;
+}
+
+void bsp_display_ram_clear_stats(int *count, int *last_ms, int *errors)
+{
+    if (count) *count = s_ram_clears;
+    if (last_ms) *last_ms = s_ram_clear_ms;
+    if (errors) *errors = s_ram_clear_err;
 }
 
 esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_handle_t *ret_panel, esp_lcd_panel_io_handle_t *ret_io)
@@ -664,23 +678,21 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
         return ESP_ERR_INVALID_STATE;
     }
 
-    // local patch: per rotation, the MADCTL value and the window offset that puts LVGL's 466 x 466 picture on the visible panel.
-    // The visible area is RAM columns 6..471 and rows 0..465 of the 480 x 480 RAM. With MV (90 / 270) LVGL's y runs along the
-    // panel columns and x along the rows, so the offsets swap axes. A mirrored axis counts from the far end of the RAM, so its
-    // offset is 480 - 466 - offset: columns 6 -> 8, rows 0 -> 14. MX mirrors the column axis without MV and the row axis with MV;
-    // MY the opposite. A wrong offset shifts the picture and leaves a strip of never-written (stale) pixels at one edge
-    // (at 180 degrees the top one). All four rotations were measured on the board with POST /api/gap: 0 is stock (6, 0), 270 is
-    // (0, 10), 90 is (4, 6) and 180 is (12, 14). The mirror rule (480 - 466 - offset) predicts 14 / 8, but the measured values differ
-    // by up to 10 px, so the table holds the measured values instead of a formula.
+    // local patch: per rotation, the MADCTL value and the offset of LVGL's 466 x 466 picture inside the 480 x 480 panel RAM. The
+    // values are MEASURED on the board (POST /api/gap, judged by eye at the glass edge), not derived: rotation 0 is stock (6, 0),
+    // 270 is (0, 10), 90 is (4, 6) and 180 is (12, 14). With MV (90 / 270) the two offsets swap axes. The mirror rule
+    // "480 - 466 - offset" predicted 14 / 8 for the mirrored axes and was off by up to 10 px, so no formula is used any more. A wrong
+    // offset shifts the picture and clips one edge. Fragments written earlier through another window cannot linger either: the
+    // whole RAM is cleared to black before the window is set (bsp_panel_ram_clear).
     enum { COL_OFF = 6, ROW_OFF = 0 };
     static const struct {
         uint8_t madctl;
         int8_t gap_x, gap_y;
     } ROT[] = {
-        [BSP_DISPLAY_ROTATE_0] = {0x00, COL_OFF, ROW_OFF},
-        [BSP_DISPLAY_ROTATE_90] = {0x60, 4, COL_OFF},                              // MV | MX (measured)
-        [BSP_DISPLAY_ROTATE_180] = {0xC0, 12, 14},                              // MY | MX (measured)
-        [BSP_DISPLAY_ROTATE_270] = {0xA0, ROW_OFF, 10},                           // MV | MY (measured)
+        [BSP_DISPLAY_ROTATE_0] = {0x00, COL_OFF, ROW_OFF},  // stock
+        [BSP_DISPLAY_ROTATE_90] = {0x60, 4, COL_OFF},       // MV | MX
+        [BSP_DISPLAY_ROTATE_180] = {0xC0, 12, 14},          // MY | MX
+        [BSP_DISPLAY_ROTATE_270] = {0xA0, ROW_OFF, 10},     // MV | MY
     };
     if ((unsigned)rotation >= sizeof(ROT) / sizeof(ROT[0])) {
         ESP_LOGE(TAG, "Invalid rotation value: %d", rotation);
@@ -695,7 +707,9 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
 
     ESP_LOGI(TAG, "Set display rotation: %d (MADCTL=0x%02X)", rotation, madctl);
 
-    bsp_panel_ram_clear();  // callers hold bsp_display_lock, so LVGL does not flush in between
+    // callers hold bsp_display_lock, so LVGL does not flush in between
+    esp_err_t clr = bsp_panel_ram_clear();
+    if (clr != ESP_OK) ESP_LOGW(TAG, "panel RAM clear failed (%s): stale pixels may remain at the edge", esp_err_to_name(clr));
 
     bsp_display_gap_set(ROT[rotation].gap_x, ROT[rotation].gap_y);
 

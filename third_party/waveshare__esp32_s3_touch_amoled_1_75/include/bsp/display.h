@@ -79,6 +79,8 @@ esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation);
 /** Local addition: offset of LVGL's window in the panel RAM (0..14 px per axis). Set by bsp_display_rotation_set; calling it
  *  directly is a calibration aid (the next rotation change resets it). Redraw the whole screen afterwards. */
 esp_err_t bsp_display_gap_set(int x, int y);
+/** Local addition: diagnostics of the full panel RAM clear (runs at init and on every rotation change). */
+void bsp_display_ram_clear_stats(int *count, int *last_ms, int *errors);
 
 /**
  * @brief Set display's brightness
