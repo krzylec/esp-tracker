@@ -200,6 +200,13 @@ void set_switch_cb(lv_event_t *e)
     if (id == SW_MAPSAVER) { flight_cfg_t f = set_cf(); f.map_saver = on; put_f(&f); return; }
     if (id == SW_SAVAPT) { flight_cfg_t f = set_cf(); f.saver_airports = on; put_f(&f); return; }
     if (id == SW_SAVCITY) { flight_cfg_t f = set_cf(); f.saver_cities = on; put_f(&f); return; }
+    if (id >= SW_AH0 && id <= SW_AH_LAST) {  // analog dial part: the switch shows the part, the setting stores it hidden
+        ui_cfg_t u = set_cu();
+        const uint8_t bit = (uint8_t)(1u << (id - SW_AH0));
+        u.analog_hide = on ? (u.analog_hide & ~bit) : (u.analog_hide | bit);
+        put_u(&u);
+        return;
+    }
     if (id >= SW_BG0 && id <= SW_BG_LAST) {  // background picture of one slot
         ui_cfg_t u = set_cu();
         const uint8_t bit = (uint8_t)(1u << (id - SW_BG0));

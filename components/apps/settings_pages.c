@@ -277,6 +277,8 @@ static void build_clock(void)
     row_switch("24-hour clock", SW_24H, u.clock_24h);
     row_text("Clock style", u.clock_style ? "Analog" : "Digital", A_STYLE);
     row_text("Analog style", aface_style_name(u.analog_style), A_ANALOG_STYLE);
+    static const char *const PARTS[ANALOG_HIDE_COUNT] = {"Minute marks", "Hour indices", "Numerals, 12 marker", "Second hand"};
+    for (int i = 0; i < ANALOG_HIDE_COUNT; i++) row_switch(PARTS[i], SW_AH0 + i, !((u.analog_hide >> i) & 1));
     row_switch("Show seconds", SW_SECONDS, u.show_seconds);
     row_text("Where the clock shows", ">", NAV(P_CLOCK_POS, 0));
 }

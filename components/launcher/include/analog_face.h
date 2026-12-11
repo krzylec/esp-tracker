@@ -15,6 +15,11 @@ typedef enum {
 
 #define AFACE_MAX_BOXES 4  // hour, minute, second hand, hub
 
+// Dial parts a user can leave out (aface_t.hide). Stored in NVS (ui_cfg_t.analog_hide, ANALOG_HIDE_*): keep the values.
+#define AFACE_HIDE_MARKS 0x01    // minute marks
+#define AFACE_HIDE_INDICES 0x02  // hour indices, 12/3/6/9 included
+#define AFACE_HIDE_TOP 0x04      // style extras: the Pilot triangle at 12, the Cockpit numerals
+
 typedef struct {
     int cx, cy;           // dial center in layer coordinates
     int r;                // outer radius of the indices [px]
@@ -22,6 +27,7 @@ typedef struct {
     uint8_t pct;          // brightness of every colour, % (1..200, 100 = as designed)
     bool seconds;         // draw the second hand
     bool skip_cardinals;  // leave out the 12/3/6/9 indices (the radar's N/E/S/W letters stand there)
+    uint8_t hide;         // AFACE_HIDE_* parts left out
 } aface_t;
 
 /** Indices / numerals: the static part, drawn once into a cached layer. */

@@ -7,11 +7,16 @@
 #define INDEX_INSET 6  // keeps the indices inside the radar's edge ring (a 3 px burn-in drift is already part of the ring radius)
 #define PCT_MAX 200
 
+// settings.h cannot include the launcher's header: the stored bits and the renderer's bits must stay the same numbers
+_Static_assert(ANALOG_HIDE_MARKS == AFACE_HIDE_MARKS && ANALOG_HIDE_INDICES == AFACE_HIDE_INDICES && ANALOG_HIDE_TOP == AFACE_HIDE_TOP,
+               "ANALOG_HIDE_* must match AFACE_HIDE_*");
+
 typedef struct {
     bool on;
     int h, m, s;
     uint8_t style;
     uint8_t pct;
+    uint8_t hide;  // AFACE_HIDE_* dial parts
     bool seconds;
 } state_t;
 static state_t s_a;
@@ -36,11 +41,12 @@ bool flights_analog_update(const struct tm *tm, const ui_cfg_t *u, int size, boo
         memset(&s_a, 0, sizeof(s_a));
         return was_on;
     }
-    const state_t n = {.on = true, .h = tm->tm_hour, .m = tm->tm_min, .s = u->show_seconds ? tm->tm_sec : 0,
-                           .style = u->analog_style, .pct = (uint8_t)(pct < 1 ? 1 : pct > PCT_MAX ? PCT_MAX : pct),
-                           .seconds = u->show_seconds};
+    const bool sec = u->show_seconds && !(u->analog_hide & ANALOG_HIDE_SECOND_HAND);  // no second hand: one repaint a minute
+    const state_t n = {.on = true, .h = tm->tm_hour, .m = tm->tm_min, .s = sec ? tm->tm_sec : 0,
+                       .style = u->analog_style, .pct = (uint8_t)(pct < 1 ? 1 : pct > PCT_MAX ? PCT_MAX : pct),
+                       .hide = (uint8_t)(u->analog_hide & ANALOG_HIDE_MASK), .seconds = sec};
     const bool changed = !s_a.on || n.h != s_a.h || n.m != s_a.m || n.s != s_a.s || n.style != s_a.style || n.pct != s_a.pct ||
-                         n.seconds != s_a.seconds;
+                         n.hide != s_a.hide || n.seconds != s_a.seconds;
     s_a = n;
     return changed;
 }
@@ -48,12 +54,15 @@ bool flights_analog_update(const struct tm *tm, const ui_cfg_t *u, int size, boo
 bool flights_analog_on(void) { return s_a.on; }
 
 // brightness is part of the key: the dial is baked with s_a.pct, which the tick may update after face_pct() already changed
-uint32_t flights_analog_key(void) { return s_a.on ? 1u + s_a.style + ((uint32_t)s_a.pct << 8) : 0; }
+uint32_t flights_analog_key(void)
+{
+    return s_a.on ? 1u + s_a.style + ((uint32_t)s_a.hide << 4) + ((uint32_t)s_a.pct << 8) : 0;
+}
 
 static aface_t face(int cx, int cy, int rpx, bool skip_cardinals)
 {
     return (aface_t){.cx = cx, .cy = cy, .r = rpx - INDEX_INSET, .style = s_a.style, .pct = s_a.pct, .seconds = s_a.seconds,
-                     .skip_cardinals = skip_cardinals};
+                     .skip_cardinals = skip_cardinals, .hide = s_a.hide};
 }
 
 void flights_analog_dial(lv_layer_t *layer, int cx, int cy, int rpx, bool compass_shown)

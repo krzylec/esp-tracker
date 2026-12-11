@@ -205,15 +205,16 @@ void aface_draw_dial(lv_layer_t *layer, const aface_t *f) {
     for (int i = 0; i < 60; i++) {
         bool hour = i % 5 == 0, card = i % 15 == 0;
         dir_t dr = dir_of((float)i * 6.0f);
-        if (hour && !(card && f->skip_cardinals)) {
-            if (i == 0 && st->top_marker) continue;
+        if (hour) {
+            if ((card && f->skip_cardinals) || (f->hide & AFACE_HIDE_INDICES)) continue;
+            if (i == 0 && st->top_marker && !(f->hide & AFACE_HIDE_TOP)) continue;
             if (card) radial_mark(layer, f, dr, st->card_len, st->card_w, st->idx_col);
             else radial_mark(layer, f, dr, st->idx_len, st->idx_w, st->idx_col);
-        } else if (st->minute_marks) {
+        } else if (st->minute_marks && !(f->hide & AFACE_HIDE_MARKS)) {
             radial_mark(layer, f, dr, st->mark_len, st->mark_w, st->mark_col);
         }
     }
-    if (st->extra) st->extra(layer, f);
+    if (st->extra && !(f->hide & AFACE_HIDE_TOP)) st->extra(layer, f);
 }
 
 // ---------------------------------------------------------------- hands

@@ -51,8 +51,8 @@ static int s_last_sec = -1;
 static lv_obj_t *s_time, *s_sec, *s_date, *s_zone, *s_wait;
 static lv_obj_t *s_face;
 // what the dial draw callback shows; clock_update changes it and invalidates s_face only when it differs
-static struct { int h, m, s; uint8_t style; bool seconds; } s_shown = {-1, -1, -1, 0, false};
-static void face_show(int h, int m, int s, uint8_t style, bool seconds);
+static struct { int h, m, s; uint8_t style, hide; bool seconds; } s_shown = {-1, -1, -1, 0, 0, false};
+static void face_show(int h, int m, int s, uint8_t style, uint8_t hide, bool seconds);
 
 // world clocks
 static lv_obj_t *s_w_name[3], *s_w_time[3], *s_w_day[3];
@@ -320,7 +320,8 @@ static void clock_update(const struct tm *tm, bool ok)
 
     char b[32];
     if (analog) {
-        face_show(tm->tm_hour, tm->tm_min, u.show_seconds ? tm->tm_sec : 0, u.analog_style, u.show_seconds);
+        const bool sec = u.show_seconds && !(u.analog_hide & ANALOG_HIDE_SECOND_HAND);
+        face_show(tm->tm_hour, tm->tm_min, sec ? tm->tm_sec : 0, u.analog_style, (uint8_t)(u.analog_hide & ANALOG_HIDE_MASK), sec);
         lv_obj_align(s_date, LV_ALIGN_CENTER, 0, DATE_DY_ANALOG);  // the dial fills the screen: the position setting does not apply
         lv_obj_align(s_zone, LV_ALIGN_CENTER, 0, ZONE_DY);
     } else {
@@ -366,7 +367,7 @@ static aface_t face_of(lv_obj_t *o)
     lv_area_t a;
     lv_obj_get_coords(o, &a);
     return (aface_t){.cx = (a.x1 + a.x2) / 2, .cy = (a.y1 + a.y2) / 2, .r = R_FACE, .style = s_shown.style, .pct = 100,
-                     .seconds = s_shown.seconds, .skip_cardinals = false};
+                     .seconds = s_shown.seconds, .skip_cardinals = false, .hide = s_shown.hide};
 }
 
 static void face_draw_cb(lv_event_t *e)
@@ -387,14 +388,15 @@ static void face_invalidate_hands(void)
     for (int i = 0; i < n; i++) lv_obj_invalidate_area(s_face, &boxes[i]);
 }
 
-// A new time only repaints the old and the new hand areas; a new look (style, second hand) or the first draw repaints the dial.
-static void face_show(int h, int m, int s, uint8_t style, bool seconds)
+// A new time only repaints the old and the new hand areas; a new look (style, dial parts, second hand) or the first draw
+// repaints the dial.
+static void face_show(int h, int m, int s, uint8_t style, uint8_t hide, bool seconds)
 {
-    if (s_shown.h == h && s_shown.m == m && s_shown.s == s && s_shown.style == style && s_shown.seconds == seconds) return;
-    const bool full = s_shown.h < 0 || s_shown.style != style || s_shown.seconds != seconds;
+    const bool full = s_shown.h < 0 || s_shown.style != style || s_shown.hide != hide || s_shown.seconds != seconds;
+    if (!full && s_shown.h == h && s_shown.m == m && s_shown.s == s) return;
     if (!full) face_invalidate_hands();
     s_shown.h = h; s_shown.m = m; s_shown.s = s;
-    s_shown.style = style; s_shown.seconds = seconds;
+    s_shown.style = style; s_shown.hide = hide; s_shown.seconds = seconds;
     if (full) lv_obj_invalidate(s_face);
     else face_invalidate_hands();
 }

@@ -51,6 +51,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit
     SW_BG0, SW_BG_LAST = SW_BG0 + BG_SLOTS - 1,                // background picture on / off, one per BG_SLOT_*
+    SW_AH0, SW_AH_LAST = SW_AH0 + ANALOG_HIDE_COUNT - 1,       // analog dial part shown, one per ANALOG_HIDE_* bit (inverted)
     SL_BG0, SL_BG_LAST = SL_BG0 + BG_SLOTS - 1,                // background picture dim
     SL_LAYERB0, SL_LAYERB_LAST = SL_LAYERB0 + VM_L_COUNT - 1,  // brightness of one map layer in the look being edited
     A_LAYERB_RESET,                                            // all layer brightnesses back to the default (must stay below 256)

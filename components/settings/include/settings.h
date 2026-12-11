@@ -77,6 +77,8 @@ typedef struct {
     // analog clock look and radar clock kind (appended later: older blobs get the pilot dial, digital clock on the radar)
     uint8_t analog_style;   // analog clock look (analog_face.h aface_style_t): 0 = simple, 1 = pilot, 2 = cockpit
     uint8_t radar_clock_kind; // clock on the radar: RADAR_CLOCK_DIGITAL, RADAR_CLOCK_ANALOG or RADAR_CLOCK_BOTH
+    // analog dial parts (appended later: older blobs show every part of the style)
+    uint8_t analog_hide;    // ANALOG_HIDE_* bits: parts of the analog dial left out (0 = the style as designed)
 } ui_cfg_t;
 
 // Numbers match aface_style_t in analog_face.h (settings must not depend on the launcher component).
@@ -86,6 +88,13 @@ typedef struct {
 #define RADAR_CLOCK_ANALOG 1
 #define RADAR_CLOCK_BOTH 2
 #define RADAR_CLOCK_KIND_COUNT 3
+// Bits match AFACE_HIDE_* in analog_face.h; the second hand bit is applied by the callers through aface_t.seconds.
+#define ANALOG_HIDE_MARKS 0x01        // minute marks
+#define ANALOG_HIDE_INDICES 0x02      // hour indices
+#define ANALOG_HIDE_TOP 0x04          // numerals and the marker at 12
+#define ANALOG_HIDE_SECOND_HAND 0x08  // second hand of the analog dial (the digital seconds keep show_seconds)
+#define ANALOG_HIDE_MASK 0x0F
+#define ANALOG_HIDE_COUNT 4
 
 #define UICFG_BOUNCE_SPEED_MIN 10
 #define UICFG_BOUNCE_SPEED_MAX 150

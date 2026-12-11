@@ -430,6 +430,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <div class="row"><div><label>Format</label><select id="ui_clock_24h"><option value="1">24 hour</option><option value="0">12 hour (AM/PM)</option></select></div>
   <div><label>Style</label><select id="ui_clock_style"><option value="0">Digital</option><option value="1">Analog</option></select></div></div>
   <label>Analog hands</label><select id="ui_analog_style"><option value="0">Simple</option><option value="1">Pilot</option><option value="2">Cockpit</option></select>
+  <div class="row" id="ui_ah"><label class="chk"><input type="checkbox" id="ui_ah0"> Minute marks</label><label class="chk"><input type="checkbox" id="ui_ah1"> Hour indices</label><label class="chk"><input type="checkbox" id="ui_ah2"> Numerals and 12 marker</label><label class="chk"><input type="checkbox" id="ui_ah3"> Analog second hand</label></div>
   <label class="chk"><input type="checkbox" id="ui_show_seconds"> Show seconds</label>
   <label class="chk"><input type="checkbox" id="ui_home_clock"> Show the time on the home screen</label>
   <details class="adv"><summary>Advanced</summary>
@@ -706,10 +707,12 @@ let uiLoaded=false;  // the UI form was filled from the board: saving an unloade
 async function loadUi(){try{const u=await api('/api/ui');
   if(!$('ui_tz').options.length)u.tz_names.forEach((n,i)=>{const o=document.createElement('option');o.value=i;o.textContent=n;$('ui_tz').appendChild(o)});
   UIF.sel.concat(UIF.rng).forEach(k=>{if(u[k]!=null)$('ui_'+k).value=u[k]});UIF.chk.forEach(k=>{if(u[k]!=null||!UIF.opt.includes(k))$('ui_'+k).checked=!!u[k]});
+  for(let i=0;i<4;i++)$('ui_ah'+i).checked=!((u.analog_hide>>i)&1);  // the board stores the parts left out
   itemsFill($('ui_saver_items'),u.saver_items);uiUpd();saverDeps();lookDeps();uiLoaded=true;
   const s=await api('/api/status');$('clocknow').textContent=s.time?'Board time now: '+s.time:'The board has no time yet (it is set over the internet after Wi-Fi connects).'}catch(e){unreach()}}
 async function saveUi(){if(!uiLoaded)throw new Error('The settings are not loaded yet: reload the page');
   const b={};UIF.sel.concat(UIF.rng).forEach(k=>{const v=$('ui_'+k).value;if(v!=='')b[k]=+v});UIF.chk.forEach(k=>b[k]=$('ui_'+k).checked?1:0);
+  b.analog_hide=0;for(let i=0;i<4;i++)if(!$('ui_ah'+i).checked)b.analog_hide|=1<<i;
   const sm=itemsMask($('ui_saver_items'));if(sm!==null)b.saver_items=sm;  // not rendered: leave the device mask alone
   if(window.bgUi)Object.assign(b,bgUi());  // background picture switches and dim (second script)
   await api('/api/ui',{...J,body:JSON.stringify(b)})}
