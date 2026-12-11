@@ -10,7 +10,11 @@
 /** Decide whether the analog clock is shown (and log/report why not), and remember the time to draw.
  *  tm == NULL means no valid time. canvas = the radar canvas, its static layer and the dirty list all exist.
  *  Returns true when what is drawn changed (state, style, brightness, minute, or second with the second hand), so the radar must render. */
-bool flights_analog_update(const struct tm *tm, const ui_cfg_t *u, int size, bool night_off, bool canvas, int pct);
+bool flights_analog_update(const struct tm *tm, const ui_cfg_t *u, int size, bool night_off, bool canvas, int pct, bool radar_sweep);
+
+/** The radar's own sweep stands in for the second hand (analog_sec_radar, seconds shown, sweep on): deg = its angle, one turn per
+ *  minute, in step with the wall clock (0 = north). False = the radar keeps its own sweep timing. */
+bool flights_analog_sweep_deg(float *deg);
 
 bool flights_analog_on(void);
 

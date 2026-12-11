@@ -17,15 +17,15 @@
 
 #define TAG "radar"
 
-#define W_W 226            // object width: both groups stay inside the glass at the corner rows
-#define W_H 28
-#define W_DY 128           // object center above / below the screen center
-#define ICON_SIZE 20
-#define GAP 4              // px between the icon / arrow and its text
-#define DEG_R 3            // radius of the degree ring
-#define DEG_RAISE 7        // degree ring center above the text center (it sits at the top of the digits)
-#define ARROW_R 8          // widget wind arrow: tip distance from its center
-#define ARROW_BACK_R 6     // distance of the two base corners
+#define W_W 262            // object width: both groups stay inside the glass at the corner rows
+#define W_H 40
+#define W_DY 124           // object center above / below the screen center
+#define ICON_SIZE 30
+#define GAP 6              // px between the icon / arrow and its text
+#define DEG_R 4            // radius of the degree ring
+#define DEG_RAISE 10       // degree ring center above the text center (it sits at the top of the digits)
+#define ARROW_R 12         // widget wind arrow: tip distance from its center
+#define ARROW_BACK_R 9    // distance of the two base corners
 #define ARROW_BACK_DEG 140 // angle of the base corners from the tip direction
 #define ARROW_W (2 * ARROW_R)
 #define RGB_TEXT 0xe8eaed
@@ -39,8 +39,8 @@
 #define RING_STEP_DEG 10   // the wind direction is shown (and keyed) in 10 degree steps
 #define RING_STEPS (360 / RING_STEP_DEG)
 
-#define FONT_TEMP (UI_FONT_M)
-#define FONT_WIND (UI_FONT_S)
+#define FONT_TEMP (UI_FONT_L)
+#define FONT_WIND (UI_FONT_M)
 
 typedef struct {
     bool show, stale;

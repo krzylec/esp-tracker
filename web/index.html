@@ -432,6 +432,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <div><label data-i18n="clk.style">Style</label><select id="ui_clock_style"><option data-i18n="c.digital" value="0">Digital</option><option data-i18n="c.analog" value="1">Analog</option></select></div></div>
   <label data-i18n="clk.analog_hands">Analog hands</label><select id="ui_analog_style"><option data-i18n="clk.simple" value="0">Simple</option><option data-i18n="clk.pilot" value="1">Pilot</option><option data-i18n="clk.cockpit" value="2">Cockpit</option><option data-i18n="clk.diver" value="3">Diver</option></select>
   <div class="row" id="ui_ah"><label class="chk"><input type="checkbox" id="ui_ah0"> <span data-i18n="clk.minute_marks">Minute marks</span></label><label class="chk"><input type="checkbox" id="ui_ah1"> <span data-i18n="clk.hour_indices">Hour indices</span></label><label class="chk"><input type="checkbox" id="ui_ah2"> <span data-i18n="clk.numerals">Numerals</span></label><label class="chk"><input type="checkbox" id="ui_ah3"> <span data-i18n="clk.analog_second_hand">Analog second hand</span></label></div>
+  <label class="chk"><input type="checkbox" id="ui_analog_sec_radar"> <span data-i18n="clk.sec_radar">Second hand as a radar sweep (one turn per 60 s)</span></label>
   <label class="chk"><input type="checkbox" id="ui_show_seconds"> <span data-i18n="clk.show_seconds">Show seconds</span></label>
   <label class="chk"><input type="checkbox" id="ui_home_clock"> <span data-i18n="clk.show_the_time_on">Show the time on the home screen</span></label>
   <details class="adv"><summary data-i18n="c.advanced">Advanced</summary>
@@ -698,6 +699,7 @@ const I18N={pl:{
 'clk.alarms_ring_on_the':'Budziki dzwonią z głośnika urządzenia, nawet gdy działa inna aplikacja lub wygaszacz. Brak zaznaczonego dnia oznacza każdy dzień.',
 'clk.analog_hands':'Wskazówki zegara analogowego',
 'clk.analog_second_hand':'Wskazówka sekund zegara analogowego',
+'clk.sec_radar':'Wskazówka sekund jako radar (jeden obrót na 60 s)',
 'clk.center':'Środek',
 'clk.clock_position':'Położenie zegara',
 'clk.cockpit':'Kokpit',
@@ -1381,7 +1383,7 @@ function itemsFill(box,mask){if(typeof mask!=='number')return;
   if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(tn(n))}</label>`).join('');
   box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
 function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
-const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos','analog_style','radar_clock_kind','lang'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap','aircraft_over_clock','cal_chip'],opt:['aircraft_over_clock','cal_chip']};
+const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos','analog_style','radar_clock_kind','lang'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap','aircraft_over_clock','cal_chip','analog_sec_radar'],opt:['aircraft_over_clock','cal_chip','analog_sec_radar']};
 fillHours(['ui_night_start_h','ui_night_end_h','ui_pclean_h']);
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
 UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);

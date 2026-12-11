@@ -27,6 +27,8 @@ typedef struct {
     uint8_t style;        // aface_style_t; out of range draws AFACE_SIMPLE
     uint8_t pct;          // brightness of every colour, % (1..200, 100 = as designed)
     bool seconds;         // draw the second hand
+    bool sec_radar;       // the second hand is a radar sweep (one turn per 60 s) instead of a hand
+    float sec_frac;       // fraction of the current second (0..1): the sweep moves smoothly, the hand ticks
     bool skip_cardinals;  // leave out the 12/3/6/9 indices (the radar's N/E/S/W letters stand there)
     uint8_t hide;         // AFACE_HIDE_* parts left out
 } aface_t;

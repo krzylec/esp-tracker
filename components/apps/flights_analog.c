@@ -1,5 +1,6 @@
 // Analog clock on the radar. The tick (once a second) owns the state; the render only draws it.
 #include <string.h>
+#include <sys/time.h>
 #include "esp_timer.h"
 #include "analog_face.h"
 #include "flights_analog.h"
@@ -18,6 +19,8 @@ typedef struct {
     uint8_t pct;
     uint8_t hide;  // AFACE_HIDE_* dial parts
     bool seconds;
+    bool sec_radar;
+    bool sync;  // the radar's own sweep acts as the second hand
 } state_t;
 static state_t s_a;
 
@@ -32,7 +35,7 @@ static const char *off_reason(const struct tm *tm, const ui_cfg_t *u, int size, 
     return NULL;
 }
 
-bool flights_analog_update(const struct tm *tm, const ui_cfg_t *u, int size, bool night_off, bool canvas, int pct)
+bool flights_analog_update(const struct tm *tm, const ui_cfg_t *u, int size, bool night_off, bool canvas, int pct, bool radar_sweep)
 {
     const char *why = off_reason(tm, u, size, night_off, canvas);
     aface_stats_radar(why == NULL, why ? why : "shown");
@@ -42,16 +45,26 @@ bool flights_analog_update(const struct tm *tm, const ui_cfg_t *u, int size, boo
         return was_on;
     }
     const bool sec = u->show_seconds && !(u->analog_hide & ANALOG_HIDE_SECOND_HAND);  // no second hand: one repaint a minute
+    const bool sync = sec && u->analog_sec_radar && radar_sweep;  // else the dial draws its own sweep, once a second
     const state_t n = {.on = true, .h = tm->tm_hour, .m = tm->tm_min, .s = sec ? tm->tm_sec : 0,
                        .style = u->analog_style, .pct = (uint8_t)(pct < 1 ? 1 : pct > PCT_MAX ? PCT_MAX : pct),
-                       .hide = (uint8_t)(u->analog_hide & ANALOG_HIDE_MASK), .seconds = sec};
+                       .hide = (uint8_t)(u->analog_hide & ANALOG_HIDE_MASK), .seconds = sec && !sync, .sec_radar = u->analog_sec_radar, .sync = sync};
     const bool changed = !s_a.on || n.h != s_a.h || n.m != s_a.m || n.s != s_a.s || n.style != s_a.style || n.pct != s_a.pct ||
-                         n.hide != s_a.hide || n.seconds != s_a.seconds;
+                         n.hide != s_a.hide || n.seconds != s_a.seconds || n.sec_radar != s_a.sec_radar || n.sync != s_a.sync;
     s_a = n;
     return changed;
 }
 
 bool flights_analog_on(void) { return s_a.on; }
+
+bool flights_analog_sweep_deg(float *deg)
+{
+    if (!s_a.on || !s_a.sync) return false;
+    struct timeval tv;
+    if (gettimeofday(&tv, NULL) != 0) return false;
+    *deg = ((float)(tv.tv_sec % 60) + (float)tv.tv_usec * 1e-6f) * 6.0f;  // whole-minute zone offsets: the second of the minute is zone-free
+    return true;
+}
 
 // brightness is part of the key: the dial is baked with s_a.pct, which the tick may update after face_pct() already changed
 uint32_t flights_analog_key(void)
@@ -62,7 +75,7 @@ uint32_t flights_analog_key(void)
 static aface_t face(int cx, int cy, int rpx, bool skip_cardinals)
 {
     return (aface_t){.cx = cx, .cy = cy, .r = rpx - INDEX_INSET, .style = s_a.style, .pct = s_a.pct, .seconds = s_a.seconds,
-                     .skip_cardinals = skip_cardinals, .hide = s_a.hide};
+                     .sec_radar = s_a.sec_radar, .skip_cardinals = skip_cardinals, .hide = s_a.hide};
 }
 
 void flights_analog_dial(lv_layer_t *layer, int cx, int cy, int rpx, bool compass_shown)

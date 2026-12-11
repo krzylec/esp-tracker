@@ -105,6 +105,7 @@ static void draw_text(lv_layer_t *layer, const char *txt, int x, int y, uint32_t
 //     next frame
 //   * only the changed rectangles are invalidated, so the display flush stays small
 #define WEDGE_N 48  // longest wedge in bearing buckets (256 buckets per turn)
+#define CLOCK_SWEEP_TAIL_PCT 10  // the sweep that acts as the clock's second hand keeps only this share of its tail
 #define TILE 32     // invalidation tile size
 #define TILES_X ((CANVAS_SIZE + TILE - 1) / TILE)
 #define TILE_BYTES ((TILES_X * TILES_X + 7) / 8)
@@ -413,9 +414,21 @@ static void wedge_table(int style)
     s_wstyle = style;
 }
 
+// Alpha of the wedge bucket d places behind the bucket ahead of the head, with the beam frac / 256 of a bucket past the head bucket:
+// the table is shifted by the fraction, so the wedge glides between the 256 bearing buckets instead of hopping 1.4 degrees at a time.
+static uint32_t wedge_alpha(int d, int frac)
+{
+    if (d == 0) return ((uint32_t)s_walpha[0] * (uint32_t)frac + 128) >> 8;
+    const int i = d - 1;
+    const uint32_t a = s_walpha[i], b = i + 1 < WEDGE_N ? s_walpha[i + 1] : 0;
+    return (a * (uint32_t)(256 - frac) + b * (uint32_t)frac + 128) >> 8;
+}
+
 // Restores the buckets that left the wedge and blends the whole new wedge from the background (alpha changes along it).
 // Dual style: a second wedge 180 degrees behind. Fills s_wtiles with the tiles that changed. head < 0 removes the wedge.
-static void wedge_update(int head, int len)
+// frac (0..255) = how far the beam is past the head bucket, in 1/256 of a bucket.
+// tail_pct < 100 shortens the visible tail to that share of the style's length and fades it out towards its end.
+static void wedge_update(int head, int frac, int len, int tail_pct)
 {
     uint16_t *px = (uint16_t *)s_cbuf;
     const uint16_t *bg = (const uint16_t *)s_bg;
@@ -424,7 +437,9 @@ static void wedge_update(int head, int len)
     if (style != s_wstyle) wedge_table(style);
     const bool dual = style == SWEEP_DUAL && head >= 0;
     if (len > s_wlen) len = s_wlen;
+    if (tail_pct < 100 && len > 3) len = len * tail_pct / 100 < 3 ? 3 : len * tail_pct / 100;
     if (head >= 0 && len < 2) len = 2;
+    if (head >= 0) { head = (head + 1) & 255; len++; }  // one bucket ahead of the head carries the beam while it is between two buckets
     const int nh = dual ? 2 : (head >= 0 ? 1 : 0);
     const int heads[2] = {head, (head + 128) & 255};
     if (s_prev_head >= 0) {
@@ -446,8 +461,9 @@ static void wedge_update(int head, int len)
         const uint16_t wedge = vm_col565(th->wedge, 85), beam = vm_col565(th->beam, 100);
         for (int j = 0; j < nh; j++)
             for (int d = 0; d < len; d++) {
-                uint16_t col = d < 1 ? beam : wedge;
-                uint32_t al = s_walpha[d];
+                uint16_t col = d < 2 ? beam : wedge;
+                uint32_t al = wedge_alpha(d, frac);
+                if (tail_pct < 100) al = al * (uint32_t)(len - d) / (uint32_t)len;  // taper: no hard edge where the short tail ends
                 int bk = (heads[j] - d) & 255;
                 for (uint32_t i = s_bstart[bk]; i < s_bstart[bk + 1]; i++) px[s_pix[i]] = blend565(bg[s_pix[i]], col, al);
                 mark_bucket(bk);
@@ -1116,9 +1132,11 @@ void flights_render_radar(void)
     float sweep_deg = 0;
     if (sweep_on()) {
         sweep_deg = fmodf((float)now / (*lk.sweep_s * 1000.0f) * 360.0f, 360.0f);
-        wedge_update((int)(sweep_deg * (256.0f / 360.0f)) & 255, *lk.sweep_style == SWEEP_BEAM ? 3 : WEDGE_N);
+        const bool clock_sweep = flights_analog_sweep_deg(&sweep_deg);  // radar clock: one turn a minute, in step with the seconds
+        const float pos = sweep_deg * (256.0f / 360.0f);
+        wedge_update((int)pos & 255, (int)((pos - floorf(pos)) * 256.0f) & 255, *lk.sweep_style == SWEEP_BEAM ? 3 : WEDGE_N, clock_sweep ? CLOCK_SWEEP_TAIL_PCT : 100);
     } else if (s_prev_head >= 0) {
-        wedge_update(-1, 0);  // sweep was switched off: remove the old wedge
+        wedge_update(-1, 0, 0, 100);  // sweep was switched off: remove the old wedge
     }
 
     int cx = CANVAS_SIZE / 2, cy = CANVAS_SIZE / 2;
@@ -1939,7 +1957,7 @@ static void saver_clock_tick(lv_timer_t *t)
     const int size = s_in_saver ? u.saver_clock_size : u.awake_clock_size;  // each mode has its own size, the position is shared
     const bool have_time = timesync_get(&tm);
     // analog hands: render only when what they show changed (state, style, minute, or the second with the second hand)
-    if (flights_analog_update(have_time ? &tm : NULL, &u, size, night_off, s_cbuf && s_bg && s_dyn, face_pct()) && !s_show_list)
+    if (flights_analog_update(have_time ? &tm : NULL, &u, size, night_off, s_cbuf && s_bg && s_dyn, face_pct(), sweep_on()) && !s_show_list)
         flights_render_radar();
     // analog only: no digital clock, no bounce, and no chip (it is positioned relative to the digital clock)
     const bool digital = size != 0 && !night_off && have_time && u.radar_clock_kind != RADAR_CLOCK_ANALOG;

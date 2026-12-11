@@ -292,6 +292,7 @@ static void build_clock(void)
         I18N_PAIR("Minute marks", "Kreski minut"), I18N_PAIR("Hour indices", "Kreski godzin"),
         I18N_PAIR("Numerals", "Cyfry"), I18N_PAIR("Second hand", "Wskazówka sekund")};
     for (int i = 0; i < ANALOG_HIDE_COUNT; i++) row_switch(i18n_pick(PARTS[i]), SW_AH0 + i, !((u.analog_hide >> i) & 1));
+    row_switch(TR("Second hand as radar (60 s)", "Wskazówka sekund jako radar (60 s)"), SW_SEC_RADAR, u.analog_sec_radar);
     row_switch(TR("Show seconds", "Pokaż sekundy"), SW_SECONDS, u.show_seconds);
     row_text(TR("Where the clock shows", "Gdzie pokazać zegar"), ">", NAV(P_CLOCK_POS, 0));
 }

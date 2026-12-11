@@ -1204,6 +1204,7 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "analog_style", u.analog_style);
     cJSON_AddNumberToObject(o, "radar_clock_kind", u.radar_clock_kind);
     cJSON_AddNumberToObject(o, "analog_hide", u.analog_hide);
+    cJSON_AddNumberToObject(o, "analog_sec_radar", u.analog_sec_radar);
     cJSON_AddNumberToObject(o, "lang", u.lang);
     cJSON_AddNumberToObject(o, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
@@ -1230,6 +1231,7 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
     if (!num_in_range(j, "analog_style", 0, ANALOG_STYLE_COUNT - 1)) return "analog_style: 0 to 3";
     if (!num_in_range(j, "radar_clock_kind", 0, RADAR_CLOCK_KIND_COUNT - 1)) return "radar_clock_kind: 0 to 2";
     if (!num_in_range(j, "analog_hide", 0, ANALOG_HIDE_MASK)) return "analog_hide: 0 to 15";
+    if (!num_in_range(j, "analog_sec_radar", 0, 1)) return "analog_sec_radar: 0 or 1";
     if (!num_in_range(j, "lang", 0, LANG_COUNT - 1)) return "lang: 0 (English) or 1 (Polish)";
     ui_cfg_t u = *up;
     NUMI(j, "tz", u.tz);
@@ -1270,6 +1272,7 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "analog_style", u.analog_style);
     NUMI(j, "radar_clock_kind", u.radar_clock_kind);
     NUMI(j, "analog_hide", u.analog_hide);
+    NUMI(j, "analog_sec_radar", u.analog_sec_radar);
     NUMI(j, "lang", u.lang);
     NUMI(j, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
@@ -2332,6 +2335,7 @@ static esp_err_t diag_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(ro, "kind", u.radar_clock_kind);
         cJSON_AddNumberToObject(ro, "style", u.analog_style);
         cJSON_AddNumberToObject(ro, "hide", u.analog_hide);
+        cJSON_AddNumberToObject(ro, "sec_radar", u.analog_sec_radar);
         cJSON_AddStringToObject(ro, "style_name", aface_style_name(u.analog_style));
         cJSON_AddBoolToObject(ro, "analog_on", st.radar_on);
         cJSON_AddStringToObject(ro, "reason", st.radar_reason ? st.radar_reason : "");

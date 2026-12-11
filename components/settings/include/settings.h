@@ -81,6 +81,8 @@ typedef struct {
     uint8_t analog_hide;    // ANALOG_HIDE_* bits: parts of the analog dial left out (0 = the style as designed)
     // UI language (appended later: older blobs get English)
     uint8_t lang;           // lang_t in i18n.h: 0 = English, 1 = Polish
+    // analog second hand look (appended later: older blobs keep the hand)
+    uint8_t analog_sec_radar;  // 1 = the second hand is a radar sweep that makes one turn a minute
 } ui_cfg_t;
 
 // Numbers match aface_style_t in analog_face.h (settings must not depend on the launcher component).

@@ -50,6 +50,11 @@ static void draw_needle(lv_layer_t *l, const aface_t *f, const hand_t *h, const 
 
 enum { HAND_HOUR, HAND_MIN, HAND_SEC };
 
+#define SWEEP_TRAIL_DEG 4    // length of the fading wedge behind the beam
+#define SWEEP_SLICES 4       // overlapping slices that make the gradient
+#define SWEEP_SLICE_OPA 45   // opacity of one slice (of 255); the beam end of the wedge is about 60 % after blending
+#define SWEEP_INSET 20       // the sweep is this much shorter than the indices (per-mille of r)
+
 // Simple keeps the Clock app's old look: ticks 22/12 px at r=205, hands 0.54r/0.80r/0.85r wide 8/5/2 px.
 static const style_t STYLES[AFACE_STYLE_COUNT] = {
     [AFACE_SIMPLE] = {
@@ -247,6 +252,46 @@ static void draw_needle(lv_layer_t *l, const aface_t *f, const hand_t *h, const 
     box_strip(box, f, d, -tail - (float)w, len, hw + (float)w);
 }
 
+// Radar sweep in place of the second hand: a beam with a fading wedge behind it. The slices overlap (each one spans from the
+// beam back to its own trail length), so the opacities add up to a smooth gradient without seams between slices.
+static void arc_sector(lv_layer_t *l, const aface_t *f, int rad, float from_deg, float to_deg, lv_color_t c, lv_opa_t opa) {
+    if (!l) return;
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.center = (lv_point_t){f->cx, f->cy};
+    d.radius = (uint16_t)rad;
+    d.width = rad;  // width == radius fills the sector
+    d.start_angle = (lv_value_precise_t)lroundf(fmodf(from_deg + 360.0f, 360.0f));
+    d.end_angle = (lv_value_precise_t)lroundf(fmodf(to_deg + 360.0f, 360.0f));
+    d.color = c;
+    d.opa = opa;
+    if (d.start_angle == d.end_angle) return;
+    lv_draw_arc(l, &d);
+}
+
+static void draw_sweep(lv_layer_t *l, const aface_t *f, const hand_t *h, float deg, lv_area_t *box) {
+    const int rad = f->r - scaled(f, SWEEP_INSET);
+    const lv_color_t col = dim(h->color, f->pct);
+    // our angles start at 12 o'clock, LVGL's arc angles at 3 o'clock
+    for (int i = 1; i <= SWEEP_SLICES; i++) {
+        float span = (float)SWEEP_TRAIL_DEG * (float)i / (float)SWEEP_SLICES;
+        arc_sector(l, f, rad, deg - 90.0f - span, deg - 90.0f, col, SWEEP_SLICE_OPA);
+    }
+    const dir_t d = dir_of(deg);
+    line(l, at(f, d, 0, 0), at(f, d, (float)rad, 0), scaled(f, h->w), col, true);
+    // bounding box of the wedge: centre, both ends of the arc and every 12/3/6/9 point the wedge passes
+    box->x1 = box->y1 = INT32_MAX;
+    box->x2 = box->y2 = INT32_MIN;
+    const int pad = BOX_PAD + 1;
+    box_add(box, at(f, d, 0, 0), pad);
+    box_add(box, at(f, d, (float)rad, 0), pad);
+    box_add(box, at(f, dir_of(deg - (float)SWEEP_TRAIL_DEG), (float)rad, 0), pad);
+    for (int k = 0; k < 4; k++) {
+        float back = fmodf(deg - (float)k * 90.0f + 360.0f, 360.0f);  // how far the beam is past this cardinal point
+        if (back <= (float)SWEEP_TRAIL_DEG) box_add(box, at(f, dir_of((float)k * 90.0f), (float)rad, 0), pad);
+    }
+}
+
 static void hub_draw(lv_layer_t *l, const aface_t *f, const style_t *st, lv_area_t *box) {
     int r = scaled(f, st->hub_r);
     disc(l, f->cx, f->cy, r, dim(st->hub_col, f->pct));
@@ -261,8 +306,12 @@ int aface_draw_hands(lv_layer_t *layer, const aface_t *f, int h, int m, int s, l
     float ang[3] = {((float)(h % 12) + (float)m / 60.0f) * 30.0f, ((float)m + (float)s / 60.0f) * 6.0f, (float)s * 6.0f};
     int n = 0;
     lv_area_t box;
+    if (f->seconds && f->sec_radar) {  // drawn first: the hour and minute hands stay on top of the wedge
+        draw_sweep(layer, f, &st->hand[HAND_SEC], ang[HAND_SEC] + f->sec_frac * 6.0f, &box);
+        if (boxes && n < max_boxes) boxes[n++] = box;
+    }
     for (int i = HAND_HOUR; i <= HAND_SEC; i++) {
-        if (i == HAND_SEC && !f->seconds) continue;
+        if (i == HAND_SEC && (!f->seconds || f->sec_radar)) continue;
         (i == HAND_SEC ? st->sec_draw : st->hm_draw)(layer, f, &st->hand[i], st, dir_of(ang[i]), &box);
         if (boxes && n < max_boxes) boxes[n++] = box;
     }
