@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include "launcher_internal.h"
 #include "bg_image.h"
+#include "ui_theme.h"
 #include "settings.h"
 #include "wifi_mgr.h"
 #include "timesync.h"
@@ -134,6 +135,7 @@ static void switch_to(int i, uint32_t anim_ms)
     if (del_old && s_apps[s_open]->destroy) s_apps[s_open]->destroy();
     s_open = i;
     lv_obj_t *scr = lv_obj_create(NULL);
+    ui_theme_root(scr);
     lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(scr, 0, 0);
@@ -463,6 +465,8 @@ void launcher_start(void)
 {
     bsp_display_lock(-1);
     s_home = lv_obj_create(NULL);
+    ui_theme_root(s_home);
+    ui_theme_root(lv_layer_top());
     lv_obj_set_style_bg_color(s_home, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_home, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_home, 0, 0);

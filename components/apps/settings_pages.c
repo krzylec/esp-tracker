@@ -159,6 +159,8 @@ static void build_main(void)
     row_text("Network", ">", NAV(P_NETMENU, 0));
     row_text("Location & GPS", ">", NAV(P_LOCATION, 0));
     row_text("System", ">", NAV(P_SYSTEM, 0));
+    // the English word stays in the Polish label, so someone who does not read Polish still finds the way back
+    row_text(TR("Language", "Język / Language"), i18n_lang_name(i18n_lang()), A_LANG);
 }
 
 static void build_display(void)

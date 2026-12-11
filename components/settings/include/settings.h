@@ -79,6 +79,8 @@ typedef struct {
     uint8_t radar_clock_kind; // clock on the radar: RADAR_CLOCK_DIGITAL, RADAR_CLOCK_ANALOG or RADAR_CLOCK_BOTH
     // analog dial parts (appended later: older blobs show every part of the style)
     uint8_t analog_hide;    // ANALOG_HIDE_* bits: parts of the analog dial left out (0 = the style as designed)
+    // UI language (appended later: older blobs get English)
+    uint8_t lang;           // lang_t in i18n.h: 0 = English, 1 = Polish
 } ui_cfg_t;
 
 // Numbers match aface_style_t in analog_face.h (settings must not depend on the launcher component).

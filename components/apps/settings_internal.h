@@ -47,6 +47,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     A_LABEL_MAX_NM, A_NAMES_MAX_NM, A_DETAIL_OPEN,
     A_SAVER_MAPKIND, A_MAPPRESET,   // screensaver map type; map brightness preset of the look selected by g_set.ctx
     A_METEO_CYCLE, A_METEO_NOW, SW_METEO, SL_METEO_RAIN,  // Weather page: A_METEO_CYCLE and SW_METEO carry the field index in the upper bits
+    A_LANG,  // UI language (cycles through lang_t)
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit

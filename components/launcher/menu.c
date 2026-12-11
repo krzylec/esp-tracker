@@ -6,6 +6,7 @@
 #include <time.h>
 #include "launcher_internal.h"
 #include "ui_theme.h"
+#include "i18n.h"
 #include "ui_geom.h"
 #include "settings.h"
 #include "power.h"
@@ -44,6 +45,7 @@ static lv_obj_t *s_title, *s_time, *s_date;
 static uint32_t s_vis_mask;  // visibility of the auto_hide apps the current tiles were built for
 static int s_inset = -1;     // screen-fit margin the current tiles were built for
 static uint8_t s_clock_tap;  // ui_cfg_t.clock_tap the current tiles were built for (1 = no Clock tile, the time opens it)
+static lang_t s_lang;        // UI language of the current tile names
 
 static int fit_inset(void)
 {
@@ -193,7 +195,8 @@ static uint32_t vis_mask(void)
     return m;
 }
 
-bool menu_layout_stale(void) { return vis_mask() != s_vis_mask || fit_inset() != s_inset || clock_tap_cfg() != s_clock_tap; }
+bool menu_layout_stale(void) { return vis_mask() != s_vis_mask || fit_inset() != s_inset || clock_tap_cfg() != s_clock_tap ||
+                                  i18n_lang() != s_lang; }
 
 // App indexes in display order: the stored layout first (apps found by name hash), then the rest in registration order.
 static int menu_order(int *out, int max, uint32_t vm)
@@ -272,7 +275,7 @@ static void make_tile(int i, int x, int y, const menu_geom_t *g)
     lv_obj_set_style_text_align(nm, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
     lv_obj_set_width(nm, (int)(t * NAME_W));
-    ui_theme_set_upper(nm, a->name);
+    ui_theme_set_upper(nm, a->name_pl ? TR(a->name, a->name_pl) : a->name);
     lv_obj_align(nm, LV_ALIGN_CENTER, 0, (int)(t * NAME_DY));
 }
 
@@ -300,6 +303,7 @@ void menu_rebuild(void)
     const int n = menu_order(order, LAUNCHER_MAX_APPS, vm);
     s_vis_mask = vm;
     s_inset = fit_inset();
+    s_lang = i18n_lang();
     const menu_geom_t g = layout(n, s_inset);
 
     s_root = plain_obj(s_home);

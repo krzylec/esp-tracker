@@ -21,11 +21,17 @@ extern "C" {
 #define UI_COL_AMBER    0xffb000  // --amb   warnings, preview marks
 #define UI_COL_BAD      0xff5a4a  // --bad   errors, low battery
 
-// ---------- fonts (only the built-in Montserrat sizes are enabled in sdkconfig; no monospace font) ----------
-#define UI_FONT_S  (&lv_font_montserrat_14)
-#define UI_FONT_M  (&lv_font_montserrat_20)
-#define UI_FONT_L  (&lv_font_montserrat_28)
-#define UI_FONT_XL (&lv_font_montserrat_48)
+// ---------- fonts ----------
+// Polish letters only (components/launcher/fonts, tools/build_fonts.ps1), each falling back to the built-in Montserrat of the same
+// size for ASCII, the degree sign and the LV_SYMBOL icons. No monospace font.
+LV_FONT_DECLARE(ui_font_pl_14)
+LV_FONT_DECLARE(ui_font_pl_20)
+LV_FONT_DECLARE(ui_font_pl_28)
+LV_FONT_DECLARE(ui_font_pl_48)
+#define UI_FONT_S  (&ui_font_pl_14)
+#define UI_FONT_M  (&ui_font_pl_20)
+#define UI_FONT_L  (&ui_font_pl_28)
+#define UI_FONT_XL (&ui_font_pl_48)
 
 #define UI_HEAD_SPACE 2   // letter spacing of uppercase headings (stands in for the panel's monospace look)
 #define UI_TEXT_MAX 48    // longest heading / label text the uppercase helpers handle
@@ -33,6 +39,9 @@ extern "C" {
 /** Creates the shared styles. LVGL thread, before the first themed widget; later calls do nothing. */
 void ui_theme_init(void);
 
+/** Gives a screen or layer the theme font, so widgets without their own font (LVGL default: built-in Montserrat 14, ASCII only)
+ *  inherit one with the Polish letters. */
+void ui_theme_root(lv_obj_t *o);
 /** Square panel: dark fill, thin border, corner brackets; `pressable` adds the pressed look. */
 void ui_theme_panel(lv_obj_t *o, bool pressable);
 /** Round panel (launcher tiles): dark fill, dim phosphor ring; pressed: brighter ring and fill. */
@@ -41,7 +50,7 @@ void ui_theme_disc(lv_obj_t *o);
 void ui_theme_brackets(lv_obj_t *o);
 /** Sets `label` to the uppercase form of `text` in the heading style (phosphor, letter spacing). */
 void ui_theme_heading(lv_obj_t *label, const char *text, const lv_font_t *font);
-/** Copies `src` to `dst` (size `n`) with ASCII letters in uppercase; UTF-8 symbols stay untouched. */
+/** Copies `src` to `dst` (size `n`) with ASCII and Polish letters in uppercase; other UTF-8 sequences stay untouched. */
 void ui_theme_upper(const char *src, char *dst, size_t n);
 /** Sets `label` to the uppercase form of `text` (no style change). */
 void ui_theme_set_upper(lv_obj_t *label, const char *text);

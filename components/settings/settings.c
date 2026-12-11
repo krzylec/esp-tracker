@@ -4,6 +4,7 @@
 #include <math.h>
 #include <time.h>
 #include "settings.h"
+#include "i18n.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 #include "esp_log.h"
@@ -15,7 +16,7 @@
 
 // v3 added saver_s inside the former tail padding: the blob size must stay the same so v2 settings migrate
 _Static_assert(sizeof(settings_t) == 136, "settings_t size changed: add a real migration");
-_Static_assert(sizeof(ui_cfg_t) == 41, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
+_Static_assert(sizeof(ui_cfg_t) == 42, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
 #define NS "tracker"
 #define KEY "cfg"
 #define UI_KEY "uicfg"
@@ -248,7 +249,8 @@ static void ui_defaults(ui_cfg_t *u)
                     .bg_on = 0, .bg_dim = {BG_DIM_DEF, BG_DIM_DEF, BG_DIM_DEF, BG_DIM_DEF},
                     .awake_clock_size = 2, .bounce_speed = UICFG_BOUNCE_SPEED_MAX,
                     .aircraft_over_clock = 1, .cal_chip = 1,
-                    .analog_style = ANALOG_STYLE_DEF, .radar_clock_kind = RADAR_CLOCK_DIGITAL, .analog_hide = 0};
+                    .analog_style = ANALOG_STYLE_DEF, .radar_clock_kind = RADAR_CLOCK_DIGITAL, .analog_hide = 0,
+                    .lang = LANG_EN};
 }
 
 void uicfg_defaults(ui_cfg_t *out) { ui_defaults(out); }
@@ -310,6 +312,7 @@ static void ui_sanitize(ui_cfg_t *u)
     if (u->analog_style >= ANALOG_STYLE_COUNT) u->analog_style = ANALOG_STYLE_DEF;
     if (u->radar_clock_kind >= RADAR_CLOCK_KIND_COUNT) u->radar_clock_kind = RADAR_CLOCK_DIGITAL;
     u->analog_hide &= ANALOG_HIDE_MASK;
+    if (u->lang >= LANG_COUNT) u->lang = LANG_EN;
 }
 
 // setenv() and tzset() are not thread-safe against localtime() and each other, and uicfg_update runs on the HTTP and LVGL
@@ -342,6 +345,7 @@ esp_err_t uicfg_update(const ui_cfg_t *in)
     esp_err_t err = mark_dirty_locked(DIRTY_UI, pdMS_TO_TICKS(WRITE_DELAY_MS));
     xSemaphoreGive(s_mx);
     ui_apply_tz();
+    i18n_set_lang((lang_t)tmp.lang);
     return err;
 }
 
@@ -525,10 +529,11 @@ esp_err_t settings_init(void)
                      L5 = offsetof(ui_cfg_t, night_sim), L6 = offsetof(ui_cfg_t, clock_tap),
                      L7 = offsetof(ui_cfg_t, clock_pos), L8 = offsetof(ui_cfg_t, bg_on),
                      L9 = offsetof(ui_cfg_t, awake_clock_size), L10 = offsetof(ui_cfg_t, aircraft_over_clock),
-                     L11 = offsetof(ui_cfg_t, analog_style), L12 = offsetof(ui_cfg_t, analog_hide);
+                     L11 = offsetof(ui_cfg_t, analog_style), L12 = offsetof(ui_cfg_t, analog_hide),
+                     L13 = offsetof(ui_cfg_t, lang);
         if (nvs_get_blob(h, UI_KEY, &u, &len) == ESP_OK &&
             (len == sizeof(u) || len == L0 || len == L1 || len == L2 || len == L3 || len == L4 || len == L5 || len == L6 || len == L7 || len == L8 ||
-             len == L9 || len == L10 || len == L11 || len == L12)) {
+             len == L9 || len == L10 || len == L11 || len == L12 || len == L13)) {
             if (len == L0) { u.saver_clock_size = s_ui.saver_clock_size; u.volume = s_ui.volume; }  // fields appended later get defaults
             if (len <= L1) u.fit_inset = s_ui.fit_inset;
             if (len <= L2) { u.fit_dx = 0; u.fit_dy = 0; }
@@ -549,12 +554,14 @@ esp_err_t settings_init(void)
             if (len <= L10) { u.aircraft_over_clock = s_ui.aircraft_over_clock; u.cal_chip = s_ui.cal_chip; }
             if (len <= L11) { u.analog_style = s_ui.analog_style; u.radar_clock_kind = s_ui.radar_clock_kind; }
             if (len <= L12) u.analog_hide = s_ui.analog_hide;
+            if (len <= L13) u.lang = s_ui.lang;
             ui_sanitize(&u);
             s_ui = u;
         }
         nvs_close(h);
     }
     ui_apply_tz();
+    i18n_set_lang((lang_t)s_ui.lang);
     memset(&s_menu, 0, sizeof(s_menu));
     s_menu.version = 1;
     if (nvs_open(NS, NVS_READONLY, &h) == ESP_OK) {

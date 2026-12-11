@@ -145,12 +145,48 @@ void ui_theme_init(void)
 }
 
 // ---------- helpers ----------
+void ui_theme_root(lv_obj_t *o)
+{
+    lv_obj_set_style_text_font(o, UI_FONT_S, 0);
+}
+
+// Polish lowercase letters as UTF-8 byte pairs and their uppercase forms (same length, so the copy stays in place).
+static const struct { uint8_t lo[2], up[2]; } k_pl_case[] = {
+    { {0xC4, 0x85}, {0xC4, 0x84} },  // ą Ą
+    { {0xC4, 0x87}, {0xC4, 0x86} },  // ć Ć
+    { {0xC4, 0x99}, {0xC4, 0x98} },  // ę Ę
+    { {0xC5, 0x82}, {0xC5, 0x81} },  // ł Ł
+    { {0xC5, 0x84}, {0xC5, 0x83} },  // ń Ń
+    { {0xC3, 0xB3}, {0xC3, 0x93} },  // ó Ó
+    { {0xC5, 0x9B}, {0xC5, 0x9A} },  // ś Ś
+    { {0xC5, 0xBA}, {0xC5, 0xB9} },  // ź Ź
+    { {0xC5, 0xBC}, {0xC5, 0xBB} },  // ż Ż
+};
+
+// Uppercase form of the two-byte sequence at `s`, or NULL when it is not a Polish lowercase letter.
+static const uint8_t *pl_upper(const uint8_t *s)
+{
+    for (size_t k = 0; k < sizeof(k_pl_case) / sizeof(k_pl_case[0]); k++)
+        if (s[0] == k_pl_case[k].lo[0] && s[1] == k_pl_case[k].lo[1]) return k_pl_case[k].up;
+    return NULL;
+}
+
 void ui_theme_upper(const char *src, char *dst, size_t n)
 {
     size_t i = 0;
-    for (; src && src[i] && i + 1 < n; i++) {
+    while (src && src[i] && i + 1 < n) {
+        const uint8_t *s = (const uint8_t *)src + i;
+        const uint8_t *up = (s[0] >= 0xC3 && s[0] <= 0xC5 && s[1]) ? pl_upper(s) : NULL;
+        if (up && i + 2 < n) {
+            dst[i] = (char)up[0];
+            dst[i + 1] = (char)up[1];
+            i += 2;
+            continue;
+        }
+        if (up) break;  // no room for the whole letter: do not leave half of it
         const char c = src[i];
-        dst[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;  // ASCII only: UTF-8 symbol bytes stay untouched
+        dst[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;  // other UTF-8 bytes (symbols) stay untouched
+        i++;
     }
     dst[i] = 0;
 }

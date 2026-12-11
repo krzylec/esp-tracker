@@ -344,6 +344,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
 <section id="t-disp">
 <div class="grp" data-gt="Display">
   <details><summary>Screen</summary>
+  <label>Language (board and panel)</label><select id="ui_lang"><option value="0">English</option><option value="1">Polski</option></select>
   <label>Brightness: <b id="bv"></b>%</label>
   <input id="bright" type="range" min="1" max="100">
   <label>Screen rotation</label>
@@ -693,7 +694,7 @@ function itemsFill(box,mask){if(typeof mask!=='number')return;
   if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
   box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
 function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
-const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos','analog_style','radar_clock_kind'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap','aircraft_over_clock','cal_chip'],opt:['aircraft_over_clock','cal_chip']};
+const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos','analog_style','radar_clock_kind','lang'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap','aircraft_over_clock','cal_chip'],opt:['aircraft_over_clock','cal_chip']};
 fillHours(['ui_night_start_h','ui_night_end_h','ui_pclean_h']);
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
 UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);

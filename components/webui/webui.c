@@ -6,6 +6,7 @@
 #include "tls_identity.h"
 #include "webui_priv.h"
 #include "settings.h"
+#include "i18n.h"
 #include "wifi_mgr.h"
 #include "gps.h"
 #include "flights.h"
@@ -1203,6 +1204,7 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "analog_style", u.analog_style);
     cJSON_AddNumberToObject(o, "radar_clock_kind", u.radar_clock_kind);
     cJSON_AddNumberToObject(o, "analog_hide", u.analog_hide);
+    cJSON_AddNumberToObject(o, "lang", u.lang);
     cJSON_AddNumberToObject(o, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];
@@ -1228,6 +1230,7 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
     if (!num_in_range(j, "analog_style", 0, ANALOG_STYLE_COUNT - 1)) return "analog_style: 0 to 2";
     if (!num_in_range(j, "radar_clock_kind", 0, RADAR_CLOCK_KIND_COUNT - 1)) return "radar_clock_kind: 0 to 2";
     if (!num_in_range(j, "analog_hide", 0, ANALOG_HIDE_MASK)) return "analog_hide: 0 to 15";
+    if (!num_in_range(j, "lang", 0, LANG_COUNT - 1)) return "lang: 0 (English) or 1 (Polish)";
     ui_cfg_t u = *up;
     NUMI(j, "tz", u.tz);
     NUMI(j, "clock_24h", u.clock_24h);
@@ -1267,6 +1270,7 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "analog_style", u.analog_style);
     NUMI(j, "radar_clock_kind", u.radar_clock_kind);
     NUMI(j, "analog_hide", u.analog_hide);
+    NUMI(j, "lang", u.lang);
     NUMI(j, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];
@@ -2334,6 +2338,13 @@ static esp_err_t diag_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(ro, "hands_n", st.hands_n);
         cJSON_AddNumberToObject(ro, "hands_us_avg", st.hands_us_avg);
         cJSON_AddNumberToObject(ro, "hands_us_max", st.hands_us_max);
+    }
+    {   // UI language: the one in use and the stored setting (they differ only between a change and its apply)
+        ui_cfg_t u;
+        uicfg_get(&u);
+        cJSON *lo = cJSON_AddObjectToObject(o, "i18n");
+        cJSON_AddStringToObject(lo, "lang", i18n_lang_code(i18n_lang()));
+        cJSON_AddNumberToObject(lo, "stored", u.lang);
     }
     {   // last vector map render: how heavy the urban layer and labels are at the current view
         vm_stats_t vs;

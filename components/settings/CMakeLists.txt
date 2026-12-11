@@ -1,4 +1,4 @@
-idf_component_register(SRCS "settings.c" INCLUDE_DIRS "include" REQUIRES nvs_flash)
+idf_component_register(SRCS "settings.c" INCLUDE_DIRS "include" REQUIRES nvs_flash i18n)
 
 # Default Wi-Fi (local builds only): secrets.local in the project root, outside git.
 # A release build (tools/release.ps1 sets ESP_TRACKER_RELEASE=1) must never contain it: the binary is published.

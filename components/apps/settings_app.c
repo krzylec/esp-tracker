@@ -282,6 +282,8 @@ static bool act_device(int id)
     case A_TZ: u.tz = (u.tz + 1) % settings_tz_count(); put_u(&u); return true;
     case A_STYLE: u.clock_style = !u.clock_style; put_u(&u); return true;
     case A_ANALOG_STYLE: u.analog_style = (u.analog_style + 1) % ANALOG_STYLE_COUNT; put_u(&u); return true;
+    case A_LANG:  // every row of the page changes language: rebuild it (put_u applies the language at once)
+        u.lang = (u.lang + 1) % LANG_COUNT; put_u(&u); set_rebuild_async(); return true;
     case A_RADAR_CLOCK_KIND: u.radar_clock_kind = (u.radar_clock_kind + 1) % RADAR_CLOCK_KIND_COUNT; put_u(&u); return true;
     case A_CLOCK_POS: u.clock_pos = (u.clock_pos + 1) % CLOCK_POS_COUNT; put_u(&u); return true;
     case A_RADAR_CLOCK_POS: u.radar_clock_pos = (u.radar_clock_pos + 1) % CLOCK_POS_COUNT; put_u(&u); return true;

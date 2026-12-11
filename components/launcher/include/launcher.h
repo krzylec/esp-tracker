@@ -8,7 +8,7 @@ extern "C" {
 #define LAUNCHER_MAX_APPS 12
 
 typedef struct {
-    const char *name;        // ASCII only (built-in LVGL fonts)
+    const char *name;        // English, ASCII: also the app's id in the stored menu layout (menu_app_id), the API and the logs
     const char *icon;        // LV_SYMBOL_*
     uint32_t color;          // tile color 0xRRGGBB
     /** Builds the app UI on `scr` (dark screen). Called from the LVGL thread. */
@@ -30,6 +30,8 @@ typedef struct {
     bool hidden;
     /** True for the Wi-Fi setup screen: the launcher opens it by itself when the board needs a network (once per episode). */
     bool setup_screen;
+    /** Optional Polish tile name (UTF-8); NULL shows `name` in every language. */
+    const char *name_pl;
     /** Optional vector icon drawn inside `area` (square, ~52 px) in `color` (0xRRGGBB) from an LVGL draw event.
      *  When NULL the launcher falls back to the `icon` string. */
     void (*draw_icon)(lv_layer_t *layer, const lv_area_t *area, uint32_t color);
