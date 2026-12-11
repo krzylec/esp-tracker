@@ -75,7 +75,7 @@ typedef struct {
     uint8_t aircraft_over_clock;  // 1 = aircraft fly over the radar clock (the clock text is drawn under them)
     uint8_t cal_chip;             // 1 = a reminded meeting stays as a chip under the radar clock until CAL_PIN_AFTER_S after its start
     // analog clock look and radar clock kind (appended later: older blobs get the pilot dial, digital clock on the radar)
-    uint8_t analog_style;   // analog clock look (analog_face.h aface_style_t): 0 = simple, 1 = pilot, 2 = cockpit
+    uint8_t analog_style;   // analog clock look (analog_face.h aface_style_t): 0 = simple, 1 = pilot, 2 = cockpit, 3 = diver
     uint8_t radar_clock_kind; // clock on the radar: RADAR_CLOCK_DIGITAL, RADAR_CLOCK_ANALOG or RADAR_CLOCK_BOTH
     // analog dial parts (appended later: older blobs show every part of the style)
     uint8_t analog_hide;    // ANALOG_HIDE_* bits: parts of the analog dial left out (0 = the style as designed)
@@ -84,7 +84,7 @@ typedef struct {
 } ui_cfg_t;
 
 // Numbers match aface_style_t in analog_face.h (settings must not depend on the launcher component).
-#define ANALOG_STYLE_COUNT 3
+#define ANALOG_STYLE_COUNT 4
 #define ANALOG_STYLE_DEF 1
 #define RADAR_CLOCK_DIGITAL 0
 #define RADAR_CLOCK_ANALOG 1

@@ -10,6 +10,7 @@ typedef enum {
     AFACE_SIMPLE = 0,   // straight batons, plain tick marks
     AFACE_PILOT = 1,    // Flieger: sword hands with lume inlay, bold indices, plain orange second hand
     AFACE_COCKPIT = 2,  // instrument gauge: 60 minute marks, 12/3/6/9 numerals, narrow pointed white hands, orange second hand
+    AFACE_DIVER = 3,    // luminous dive-watch hands and indices, subtle minute marks, orange second hand
     AFACE_STYLE_COUNT
 } aface_style_t;
 
@@ -38,7 +39,7 @@ void aface_draw_dial(lv_layer_t *layer, const aface_t *f);
  *  layer NULL = measure only: nothing is drawn, only the boxes are filled (lets a caller invalidate just the hand areas). */
 int aface_draw_hands(lv_layer_t *layer, const aface_t *f, int h, int m, int s, lv_area_t *boxes, int max_boxes);
 
-/** Display name of a style ("Simple", "Pilot", "Cockpit"); "Simple" when out of range. */
+/** Display name of a style ("Simple", "Pilot", "Cockpit", "Diver"); "Simple" when out of range. */
 const char *aface_style_name(int style);
 /** Style name in the UI language, for the device settings (aface_style_name stays English for /api/diag). */
 const char *aface_style_label(int style);

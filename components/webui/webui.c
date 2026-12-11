@@ -1227,7 +1227,7 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
 {
     if (!num_in_range(j, "awake_clock_size", 0, 3)) return "awake_clock_size: 0 to 3";
     if (!num_in_range(j, "bounce_speed", UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX)) return "bounce_speed: 10 to 150";
-    if (!num_in_range(j, "analog_style", 0, ANALOG_STYLE_COUNT - 1)) return "analog_style: 0 to 2";
+    if (!num_in_range(j, "analog_style", 0, ANALOG_STYLE_COUNT - 1)) return "analog_style: 0 to 3";
     if (!num_in_range(j, "radar_clock_kind", 0, RADAR_CLOCK_KIND_COUNT - 1)) return "radar_clock_kind: 0 to 2";
     if (!num_in_range(j, "analog_hide", 0, ANALOG_HIDE_MASK)) return "analog_hide: 0 to 15";
     if (!num_in_range(j, "lang", 0, LANG_COUNT - 1)) return "lang: 0 (English) or 1 (Polish)";

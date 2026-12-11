@@ -75,9 +75,17 @@ static const style_t STYLES[AFACE_STYLE_COUNT] = {
         .hm_draw = draw_needle, .sec_draw = draw_needle,
         .hub_r = 55, .ring_w = 12, .hub_col = 0x808890, .ring_col = 0xff9f43,
     },
+    [AFACE_DIVER] = {
+        .minute_marks = true, .mark_len = 24, .mark_w = 9,
+        .idx_len = 130, .idx_w = 30, .card_len = 190, .card_w = 56,
+        .idx_col = 0x62ffd5, .mark_col = 0x238a76,
+        .hand = {{520, 78, 62, 0xf2f2f2}, {800, 60, 62, 0xf2f2f2}, {870, 9, 180, 0xff6538}},
+        .hm_draw = draw_sword, .sec_draw = draw_baton, .lume = 0x62ffd5,
+        .hub_r = 46, .hub_col = 0xf2f2f2, .dot_r = 14, .dot_col = 0x0b5548,
+    },
 };
 
-static const char *const STYLE_NAMES[AFACE_STYLE_COUNT] = {"Simple", "Pilot", "Cockpit"};
+static const char *const STYLE_NAMES[AFACE_STYLE_COUNT] = {"Simple", "Pilot", "Cockpit", "Diver"};
 
 static const style_t *style_of(const aface_t *f) { return &STYLES[f->style < AFACE_STYLE_COUNT ? f->style : AFACE_SIMPLE]; }
 
@@ -266,7 +274,8 @@ int aface_draw_hands(lv_layer_t *layer, const aface_t *f, int h, int m, int s, l
 const char *aface_style_name(int style) { return STYLE_NAMES[style >= 0 && style < AFACE_STYLE_COUNT ? style : AFACE_SIMPLE]; }
 
 static const char *const STYLE_LABELS[AFACE_STYLE_COUNT][LANG_COUNT] = {
-    I18N_PAIR("Simple", "Prosty"), I18N_PAIR("Pilot", "Pilot"), I18N_PAIR("Cockpit", "Kokpit")};
+    I18N_PAIR("Simple", "Prosty"), I18N_PAIR("Pilot", "Pilot"), I18N_PAIR("Cockpit", "Kokpit"),
+    I18N_PAIR("Diver", "Nurek")};
 
 const char *aface_style_label(int style) { return i18n_pick(STYLE_LABELS[style >= 0 && style < AFACE_STYLE_COUNT ? style : AFACE_SIMPLE]); }
 
