@@ -48,7 +48,6 @@ static void dial_cockpit_extra(lv_layer_t *l, const aface_t *f);
 static void draw_baton(lv_layer_t *l, const aface_t *f, const hand_t *h, const style_t *st, dir_t d, lv_area_t *box);
 static void draw_sword(lv_layer_t *l, const aface_t *f, const hand_t *h, const style_t *st, dir_t d, lv_area_t *box);
 static void draw_needle(lv_layer_t *l, const aface_t *f, const hand_t *h, const style_t *st, dir_t d, lv_area_t *box);
-static void draw_aircraft(lv_layer_t *l, const aface_t *f, const hand_t *h, const style_t *st, dir_t d, lv_area_t *box);
 
 enum { HAND_HOUR, HAND_MIN, HAND_SEC };
 
@@ -65,8 +64,8 @@ static const style_t STYLES[AFACE_STYLE_COUNT] = {
         .minute_marks = true, .top_marker = true, .mark_len = 45, .mark_w = 10,
         .idx_len = 150, .idx_w = 44, .card_len = 150, .card_w = 44,
         .idx_col = 0xf2f2f2, .mark_col = 0xb8bcc2, .extra = dial_pilot_extra,
-        .hand = {{520, 80, 70, 0xf2f2f2}, {800, 56, 70, 0xf2f2f2}, {860, 10, 300, 0xff6a1f}},
-        .hm_draw = draw_sword, .sec_draw = draw_aircraft, .lume = 0xc8f5a0,
+        .hand = {{520, 80, 70, 0xf2f2f2}, {800, 56, 70, 0xf2f2f2}, {860, 10, 150, 0xff6a1f}},
+        .hm_draw = draw_sword, .sec_draw = draw_baton, .lume = 0xc8f5a0,
         .hub_r = 50, .hub_col = 0xf2f2f2, .dot_r = 20, .dot_col = 0x3a3f48,
     },
     [AFACE_COCKPIT] = {
@@ -253,23 +252,6 @@ static void draw_needle(lv_layer_t *l, const aface_t *f, const hand_t *h, const 
     line(l, at(f, d, -tail, 0), at(f, d, neck, 0), w, c, true);
     tri(l, at(f, d, len, 0), at(f, d, neck, -hw), at(f, d, neck, hw), c);
     box_strip(box, f, d, -tail - (float)w, len, hw + (float)w);
-}
-
-// Second hand whose counterweight is an aircraft silhouette (nose away from the hub): fuselage, swept wings, tail plane.
-static void draw_aircraft(lv_layer_t *l, const aface_t *f, const hand_t *h, const style_t *st, dir_t d, lv_area_t *box) {
-    (void)st;
-    float len = (float)scaled(f, h->len), nose = (float)scaled(f, h->tail), r = (float)f->r;
-    int w = scaled(f, h->w);
-    float wing = r * 0.09f, tailp = r * 0.045f;
-    lv_color_t c = dim(h->color, f->pct);
-    line(l, at(f, d, 0, 0), at(f, d, len, 0), w, c, true);
-    line(l, at(f, d, -r * 0.10f, 0), at(f, d, -nose, 0), w + 2, c, true);
-    for (int side = -1; side <= 1; side += 2) {
-        float s = (float)side;
-        tri(l, at(f, d, -r * 0.24f, 0), at(f, d, -r * 0.17f, 0), at(f, d, -r * 0.12f, s * wing), c);
-        tri(l, at(f, d, -r * 0.15f, 0), at(f, d, -r * 0.10f, 0), at(f, d, -r * 0.10f, s * tailp), c);
-    }
-    box_strip(box, f, d, -nose - (float)w, len + (float)w, wing + (float)w);
 }
 
 static void hub_draw(lv_layer_t *l, const aface_t *f, const style_t *st, lv_area_t *box) {

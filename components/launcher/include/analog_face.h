@@ -8,7 +8,7 @@
 
 typedef enum {
     AFACE_SIMPLE = 0,   // straight batons, plain tick marks
-    AFACE_PILOT = 1,    // Flieger: sword hands with lume inlay, triangle with two dots at 12, aircraft counterweight on the second hand
+    AFACE_PILOT = 1,    // Flieger: sword hands with lume inlay, triangle with two dots at 12, plain orange second hand
     AFACE_COCKPIT = 2,  // instrument gauge: 60 minute marks, 12/3/6/9 numerals, narrow pointed white hands, orange second hand
     AFACE_STYLE_COUNT
 } aface_style_t;
