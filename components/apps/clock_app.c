@@ -159,13 +159,12 @@ static void fmt_hms(char *b, size_t n, uint32_t s)
 
 static void days_text(uint8_t d, char *b, size_t n)
 {
-    static const char *N[7] = {"Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"};
-    if (d == 0 || d == 0x7f) { snprintf(b, n, "Every day"); return; }
-    if (d == 0x1f) { snprintf(b, n, "Mon - Fri"); return; }
-    if (d == 0x60) { snprintf(b, n, "Weekend"); return; }
+    if (d == 0 || d == 0x7f) { snprintf(b, n, "%s", TR("Every day", "Codziennie")); return; }
+    if (d == 0x1f) { snprintf(b, n, "%s", TR("Mon - Fri", "Pn - Pt")); return; }
+    if (d == 0x60) { snprintf(b, n, "%s", TR("Weekend", "Weekend")); return; }
     b[0] = 0;
-    for (int i = 0; i < 7; i++)
-        if (d & (1 << i)) { strlcat(b, N[i], n); strlcat(b, " ", n); }
+    for (int i = 0; i < 7; i++)   // bit 0 = Monday; i18n weekdays count from Sunday
+        if (d & (1 << i)) { strlcat(b, i18n_weekday((i + 1) % 7, true), n); strlcat(b, " ", n); }
 }
 
 static const char *TAG_CLK = "clock";
@@ -316,7 +315,7 @@ static void clock_update(const struct tm *tm, bool ok)
     bounce_set(want_bounce);
     if (want_bounce) bounce_follow_speed(u.bounce_speed);
     if (blank) return;
-    if (!ok) { set_text(s_wait, "Waiting for the time\n(needs Wi-Fi)"); return; }
+    if (!ok) { set_text(s_wait, TR("Waiting for the time\n(needs Wi-Fi)", "Czekam na czas\n(wymaga Wi-Fi)")); return; }
 
     char b[32];
     if (analog) {
@@ -345,7 +344,8 @@ static void clock_update(const struct tm *tm, bool ok)
         lv_obj_align(s_date, LV_ALIGN_CENTER, 0, DATE_DY + grow + dy);
         lv_obj_align(s_sec, LV_ALIGN_CENTER, 0, SEC_DY + grow + dy);
     }
-    strftime(b, sizeof(b), "%A, %d %B", tm);
+    if (i18n_is_pl()) snprintf(b, sizeof(b), "%s, %d %s", i18n_weekday(tm->tm_wday, false), tm->tm_mday, i18n_month_of_day(tm->tm_mon));
+    else snprintf(b, sizeof(b), "%s, %02d %s", i18n_weekday(tm->tm_wday, false), tm->tm_mday, i18n_month(tm->tm_mon, false));
     set_text(s_date, b);
     set_text(s_zone, u.clock_24h ? settings_tz_name(u.tz) : (tm->tm_hour >= 12 ? "PM" : "AM"));
     if (s_bounce) bounce_measure();
@@ -442,7 +442,7 @@ static void world_update(void)
         set_text(s_w_time[i], b);
         int dd = t.tm_yday - loc.tm_yday;
         if (dd > 300) dd = -1; else if (dd < -300) dd = 1;  // year wrap
-        set_text(s_w_day[i], dd == 0 ? "Today" : dd > 0 ? "Tomorrow" : "Yesterday");
+        set_text(s_w_day[i], dd == 0 ? TR("Today", "Dziś") : dd > 0 ? TR("Tomorrow", "Jutro") : TR("Yesterday", "Wczoraj"));
     }
 }
 
@@ -460,7 +460,7 @@ static void world_cb(lv_event_t *e)
 static void build_world(lv_obj_t *p)
 {
     lv_obj_t *title = mk_label(p, UI_FONT_M, 0xffffff, 0, -185);
-    lv_label_set_text(title, "World clocks");
+    lv_label_set_text(title, TR("World clocks", "Zegary świata"));
     for (int i = 0; i < 3; i++) {
         int y = -112 + i * 80;
         lv_obj_t *card = mk_card(p, y, 70, world_cb, A_WORLD + i);
@@ -483,7 +483,7 @@ static void build_world(lv_obj_t *p)
         lv_label_set_text(s_w_time[i], "");
     }
     lv_obj_t *hint = mk_label(p, UI_FONT_S, MUTED, 0, 150);
-    lv_label_set_text(hint, "Tap a row to change its time zone");
+    lv_label_set_text(hint, TR("Tap a row to change its time zone", "Dotknij wiersza, by zmienić strefę czasową"));
 }
 
 // ---------- page 2: stopwatch ----------
@@ -501,10 +501,10 @@ static void stop_update(void)
     char b[24];
     fmt_sw(b, sizeof(b), sw_elapsed());
     set_text(s_sw_time, b);
-    set_text(s_sw_start_lbl, s_sw_run ? "Stop" : "Start");
-    set_text(s_sw_lap_lbl, s_sw_run ? "Lap" : "Reset");
+    set_text(s_sw_start_lbl, s_sw_run ? TR("Stop", "Stop") : TR("Start", "Start"));
+    set_text(s_sw_lap_lbl, s_sw_run ? TR("Lap", "Okrążenie") : TR("Reset", "Zeruj"));
     for (int i = 0; i < 3; i++) {
-        if (i < s_nlaps) { snprintf(b, sizeof(b), "Lap %d   ", s_nlaps - i); char t[24]; fmt_sw(t, sizeof(t), s_laps[i]); strlcat(b, t, sizeof(b)); }
+        if (i < s_nlaps) { snprintf(b, sizeof(b), TR("Lap %d   ", "Okr. %d   "), s_nlaps - i); char t[24]; fmt_sw(t, sizeof(t), s_laps[i]); strlcat(b, t, sizeof(b)); }
         else b[0] = 0;
         set_text(s_sw_laps[i], b);
     }
@@ -530,8 +530,8 @@ static void stop_cb(lv_event_t *e)
 static void build_stop(lv_obj_t *p)
 {
     s_sw_time = mk_label(p, UI_FONT_XL, 0xffffff, 0, -95);
-    lv_obj_t *b1 = mk_btn(p, "Start", 130, 56, -75, -15, stop_cb, A_SW_START, ACCENT);
-    lv_obj_t *b2 = mk_btn(p, "Lap", 130, 56, 75, -15, stop_cb, A_SW_LAP, ORANGE);
+    lv_obj_t *b1 = mk_btn(p, TR("Start", "Start"), 130, 56, -75, -15, stop_cb, A_SW_START, ACCENT);
+    lv_obj_t *b2 = mk_btn(p, TR("Lap", "Okr."), 130, 56, 75, -15, stop_cb, A_SW_LAP, ORANGE);
     s_sw_start_lbl = btn_label(b1);
     s_sw_lap_lbl = btn_label(b2);
     for (int i = 0; i < 3; i++) s_sw_laps[i] = mk_label(p, UI_FONT_M, i == 0 ? 0xe8eaed : MUTED, 0, 60 + i * 30);
@@ -547,7 +547,7 @@ static void timer_update(void)
     fmt_hms(b, sizeof(b), shown);
     set_text(s_tm_time, b);
     lv_obj_set_style_text_color(s_tm_time, lv_color_hex(t.state == ALARM_TIMER_RUNNING ? ACCENT : t.state == ALARM_TIMER_IDLE ? MUTED : 0xffffff), 0);
-    set_text(s_tm_start_lbl, t.state == ALARM_TIMER_RUNNING ? "Pause" : t.state == ALARM_TIMER_PAUSED ? "Resume" : "Start");
+    set_text(s_tm_start_lbl, t.state == ALARM_TIMER_RUNNING ? TR("Pause", "Pauza") : t.state == ALARM_TIMER_PAUSED ? TR("Resume", "Wznów") : TR("Start", "Start"));
 }
 
 static void timer_cb(lv_event_t *e)
@@ -580,8 +580,8 @@ static void build_timer(lv_obj_t *p)
         mk_btn(p, b, 62, 42, -105 + i * 70, -35, timer_cb, A_PRE + i, 0x4dd0ff);
     }
     mk_btn(p, "+1 min", 120, 44, 0, 25, timer_cb, A_TM_ADD, 0x4dd0ff);
-    lv_obj_t *b1 = mk_btn(p, "Start", 130, 56, -75, 95, timer_cb, A_TM_START, ACCENT);
-    mk_btn(p, "Reset", 130, 56, 75, 95, timer_cb, A_TM_RESET, 0xff6b6b);
+    lv_obj_t *b1 = mk_btn(p, TR("Start", "Start"), 130, 56, -75, 95, timer_cb, A_TM_START, ACCENT);
+    mk_btn(p, TR("Reset", "Zeruj"), 130, 56, 75, 95, timer_cb, A_TM_RESET, 0xff6b6b);
     s_tm_start_lbl = btn_label(b1);
 }
 
@@ -615,7 +615,7 @@ static void ed_update(void)
     ui_cfg_t u;
     uicfg_get(&u);
     char b[24];
-    snprintf(b, sizeof(b), "Alarm %d", s_ed_idx + 1);
+    snprintf(b, sizeof(b), TR("Alarm %d", "Budzik %d"), s_ed_idx + 1);
     set_text(s_ed_title, b);
     const alarm_entry_t *a = &c.a[s_ed_idx];
     if (u.clock_24h) snprintf(b, sizeof(b), "%02d:%02d", a->hour, a->min);
@@ -674,7 +674,7 @@ static void ed_cb(lv_event_t *e)
 static void build_alarms(lv_obj_t *p)
 {
     lv_obj_t *t = mk_label(p, UI_FONT_M, 0xffffff, 0, -185);
-    lv_label_set_text(t, "Alarms");
+    lv_label_set_text(t, TR("Alarms", "Budziki"));
     for (int i = 0; i < ALARM_COUNT; i++) {
         lv_obj_t *card = mk_card(p, -112 + i * 80, 70, open_cb, A_OPEN + i);
         s_al_time[i] = lv_label_create(card);
@@ -698,7 +698,7 @@ static void build_alarms(lv_obj_t *p)
         lv_label_set_text(s_al_days[i], "");
     }
     lv_obj_t *h = mk_label(p, UI_FONT_S, MUTED, 0, 150);
-    lv_label_set_text(h, "Tap an alarm to edit it. Hold the ringing\nscreen to snooze.");
+    lv_label_set_text(h, TR("Tap an alarm to edit it. Hold the ringing\nscreen to snooze.", "Dotknij budzika, by go zmienić. Gdy dzwoni,\nprzytrzymaj ekran, by włączyć drzemkę."));
 
     // editor (covers the page while open)
     s_ed = lv_obj_create(p);
@@ -712,20 +712,20 @@ static void build_alarms(lv_obj_t *p)
     lv_obj_remove_flag(s_ed, LV_OBJ_FLAG_SCROLLABLE);
     s_ed_title = mk_label(s_ed, UI_FONT_M, 0xffffff, 0, -150);
     s_ed_time = mk_label(s_ed, UI_FONT_XL, 0xffffff, 0, -85);
-    static const char *HB[4] = {"Hour -", "Hour +", "Min -", "Min +"};
+    const char *const HB[4] = {TR("Hour -", "Godz. -"), TR("Hour +", "Godz. +"), "Min -", "Min +"};
     static const int HID[4] = {A_ED_HM, A_ED_HP, A_ED_MM, A_ED_MP};
     for (int i = 0; i < 4; i++) {
         lv_obj_t *b = mk_btn(s_ed, HB[i], 64, 46, -114 + i * 76, -20, ed_cb, HID[i], 0x4dd0ff);
         lv_obj_add_event_cb(b, ed_cb, LV_EVENT_LONG_PRESSED_REPEAT, (void *)(intptr_t)HID[i]);
     }
-    static const char *DN[7] = {"M", "T", "W", "T", "F", "S", "S"};
+    const char *const DN[7] = {TR("M", "Pn"), TR("T", "Wt"), TR("W", "Śr"), TR("T", "Cz"), TR("F", "Pt"), TR("S", "So"), TR("S", "Nd")};  // Polish needs two letters: P, S repeat
     for (int i = 0; i < 7; i++) {
         lv_obj_t *b = mk_btn(s_ed, DN[i], 38, 38, (i - 3) * 42, 42, ed_cb, A_DAY + i, 0x3a4250);
         s_ed_day[i] = b;
     }
     lv_obj_t *n = mk_label(s_ed, UI_FONT_S, MUTED, 0, 82);
-    lv_label_set_text(n, "No day selected = every day");
-    mk_btn(s_ed, "Done", 140, 46, 0, 135, ed_cb, A_ED_DONE, ACCENT);
+    lv_label_set_text(n, TR("No day selected = every day", "Bez wybranego dnia = codziennie"));
+    mk_btn(s_ed, TR("Done", "Gotowe"), 140, 46, 0, 135, ed_cb, A_ED_DONE, ACCENT);
     set_vis(s_ed, false);
 }
 
@@ -883,5 +883,5 @@ static void icon_clock(lv_layer_t *layer, const lv_area_t *area, uint32_t color)
     lv_draw_line(layer, &l);
 }
 
-const app_t APP_CLOCK = {.name = "Clock", .icon = LV_SYMBOL_BELL, .color = 0xff9f43, .create = clock_create, .destroy = clock_destroy,
+const app_t APP_CLOCK = {.name = "Clock", .name_pl = "Zegar", .icon = LV_SYMBOL_BELL, .color = 0xff9f43, .create = clock_create, .destroy = clock_destroy,
                          .saver_clock = true, .draw_icon = icon_clock, .on_saver = clock_on_saver};

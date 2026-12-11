@@ -91,7 +91,7 @@ static void slider_text(int id, int v, char *b, size_t n)
     case SL_MAXAC: case SL_DEMOCNT: case SL_AUTO_COUNT: snprintf(b, n, "%d", v); break;
     case SL_PCLEAN_MIN: case SL_CAL_LEAD: case SL_CAL_REFRESH: snprintf(b, n, "%d min", v); break;
     case SL_CAL_LEAD2:
-        if (v == 0) snprintf(b, n, "Off"); else snprintf(b, n, "%d min", v);
+        if (v == 0) snprintf(b, n, "%s", TR("Off", "Wył.")); else snprintf(b, n, "%d min", v);
         break;
     case SL_CAL_QFROM: case SL_CAL_QTO: snprintf(b, n, "%02d:00", v); break;
     case SL_METEO_RAIN: snprintf(b, n, "%d.%d mm", v / 10, v % 10); break;
@@ -499,5 +499,5 @@ static void settings_destroy(void)
     memset(&g_set, 0, sizeof(g_set));  // the launcher deletes the screen and its children
 }
 
-const app_t APP_SETTINGS = {.name = "Settings", .icon = LV_SYMBOL_SETTINGS, .color = 0x6b7280, .create = settings_create,
+const app_t APP_SETTINGS = {.name = "Settings", .name_pl = "Ustawienia", .icon = LV_SYMBOL_SETTINGS, .color = 0x6b7280, .create = settings_create,
                             .destroy = settings_destroy, .draw_icon = launcher_icon_bars};

@@ -74,7 +74,7 @@ const char *set_map_preset_name(uint8_t preset);
 
 /** Weather overlay colour presets cycled by the A_WXCOLOR row (touch colour picking is too heavy; the panel has a free picker). */
 typedef struct {
-    const char *name;
+    const char *name[LANG_COUNT];  // I18N_PAIR
     uint8_t mode;     // WX_COLOR_*
     uint8_t rgb[3];   // tint for WX_COLOR_CUSTOM, unused otherwise
 } wx_color_preset_t;
@@ -107,7 +107,7 @@ void set_pop(void);
 /** Drops the top of the page stack without showing it (the next push replaces the current page). */
 void set_nav_drop(void);
 void set_rebuild_async(void);
-extern const char *const SET_CLK_SIZE[4];  // clock size names (0 = Off .. 3 = Large), indexed by ui_cfg_t clock sizes
+extern const char *const SET_CLK_SIZE[4][LANG_COUNT];  // clock size names (0 = Off .. 3 = Large), indexed by ui_cfg_t clock sizes
 /** Page title "[ TEXT ]" in uppercase; `col` is UI_COL_PHOSPHOR, or UI_COL_AMBER for a warning. */
 void set_title(const char *text, uint32_t col);
 void set_do_action(int id);

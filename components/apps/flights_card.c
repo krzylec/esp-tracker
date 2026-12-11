@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "flights_card.h"
+#include "i18n.h"
 #include "ui_theme.h"
 
 #define CARD_W 300
@@ -149,7 +150,7 @@ static void fill_route(const ctx_t *c, char *b, size_t n)
         city_label(to, sizeof(to), r->to_name, r->to_code, max);
         snprintf(b, n, "%s  " LV_SYMBOL_RIGHT "  %s", from, to);
     } else {
-        strlcpy(b, r->state == FLIGHT_ROUTE_LOADING ? "ROUTE ..." : "route n/a", n);
+        strlcpy(b, r->state == FLIGHT_ROUTE_LOADING ? TR("ROUTE ...", "TRASA ...") : TR("route n/a", "brak trasy"), n);
     }
     if (font != s_route_font) {
         s_route_font = font;
@@ -182,7 +183,7 @@ static void fill_data(const ctx_t *c, char *b, size_t n)
     flights_fmt_speed(c->cfg, a->gs_kn, spd, sizeof(spd));
     if (!a->on_ground && (a->vs_fpm >= VS_SHOW_MIN_FPM || a->vs_fpm <= -VS_SHOW_MIN_FPM))
         snprintf(vs, sizeof(vs), " %s%d", a->vs_fpm > 0 ? LV_SYMBOL_UP : LV_SYMBOL_DOWN, a->vs_fpm > 0 ? a->vs_fpm : -a->vs_fpm);
-    snprintf(b, n, "%s%s  %s  trk %03.0f", alt, vs, spd, a->track);
+    snprintf(b, n, TR("%s%s  %s  trk %03.0f", "%s%s  %s  kurs %03.0f"), alt, vs, spd, a->track);
 }
 
 static void append_tag(char *b, size_t n, const char *color, const char *text)
@@ -197,7 +198,7 @@ static void fill_pos(const ctx_t *c, char *b, size_t n)
     const aircraft_t *a = c->a;
     char dist[16];
     flights_fmt_dist(c->cfg, a->dist_nm, dist, sizeof(dist));
-    snprintf(b, n, "%s  brg %03.0f", dist, a->brg);
+    snprintf(b, n, TR("%s  brg %03.0f", "%s  kier. %03.0f"), dist, a->brg);
     if (a->reg[0]) {
         strlcat(b, "  ", n);
         append_plain(b, n, a->reg);
@@ -209,7 +210,7 @@ static void fill_pos(const ctx_t *c, char *b, size_t n)
         if (emg) strlcat(b, "#", n);
     }
     if (a->flags & FLIGHT_F_MILITARY) append_tag(b, n, COL_MILITARY, "MIL");
-    if (a->on_ground) strlcat(b, "  GND", n);
+    if (a->on_ground) strlcat(b, TR("  GND", "  na ziemi"), n);
 }
 
 // ---------- layout ----------

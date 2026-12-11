@@ -12,6 +12,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "gps.h"
+#include "i18n.h"
 #include "meteo_internal.h"
 #include "notify.h"
 #include "settings.h"
@@ -36,6 +37,8 @@ static const char *TAG = "meteo";
 #define REASON_OFF "Weather is off"
 #define REASON_WIFI "Wi-Fi needed"
 #define REASON_LOADING "Loading..."
+#define REASON_NO_LOCATION "No location set"
+#define REASON_TOO_LARGE "Answer too large"
 #define RAIN_LOOKAHEAD_SLOTS 4        // 15-min steps after the current one: the next 60 minutes
 #define RAIN_REARM_S (2 * 3600)
 #define SECS_PER_QUARTER 900
@@ -161,6 +164,17 @@ void meteo_reason_copy(char *buf, size_t n)
 const char *meteo_reason(void)
 {
     meteo_reason_copy(s_reason, sizeof(s_reason));
+    if (!i18n_is_pl()) return s_reason;
+    // The stored reasons are English (also served by the API); the device shows the Polish form of the fixed ones.
+    static const char *const k_reason[][LANG_COUNT] = {
+        I18N_PAIR(REASON_OFF, "Pogoda wyłączona"),
+        I18N_PAIR(REASON_WIFI, "Wymagane Wi-Fi"),
+        I18N_PAIR(REASON_LOADING, "Wczytywanie..."),
+        I18N_PAIR(REASON_NO_LOCATION, "Brak lokalizacji"),
+        I18N_PAIR(REASON_TOO_LARGE, "Odpowiedź za duża"),
+    };
+    for (size_t i = 0; i < sizeof(k_reason) / sizeof(k_reason[0]); i++)
+        if (strcmp(s_reason, k_reason[i][LANG_EN]) == 0) { strlcpy(s_reason, k_reason[i][LANG_PL], sizeof(s_reason)); break; }
     return s_reason;
 }
 
@@ -186,8 +200,8 @@ static void rain_alert_check(const meteo_cfg_t *cfg, const meteo_data_t *d, int6
             ESP_LOGI(TAG, "rain alert suppressed at night (~%d min, %d.%d mm)", mins, mm10 / 10, mm10 % 10);
         } else {
             char text[64];
-            snprintf(text, sizeof(text), "Rain in ~%d min (%d.%d mm)", mins, mm10 / 10, mm10 % 10);
-            notify_push("Rain", text, true);
+            snprintf(text, sizeof(text), TR("Rain in ~%d min (%d.%d mm)", "Deszcz za ok. %d min (%d.%d mm)"), mins, mm10 / 10, mm10 % 10);
+            notify_push(TR("Rain", "Deszcz"), text, true);
             s_alert_armed = false;
             xSemaphoreTake(s_mx, portMAX_DELAY);
             s_st.alerts_sent++;
@@ -206,7 +220,7 @@ static void fmt_coord(char *buf, size_t n, int v100)
 
 static void describe_failure(esp_err_t e, int http, char *err, size_t n)
 {
-    if (e == ESP_ERR_INVALID_SIZE) snprintf(err, n, "Answer too large");
+    if (e == ESP_ERR_INVALID_SIZE) snprintf(err, n, "%s", REASON_TOO_LARGE);
     else if (http > 0 && http != 200) snprintf(err, n, "HTTP %d", http);
     else snprintf(err, n, "Network: %s", esp_err_to_name(e));
 }
@@ -340,7 +354,7 @@ static uint32_t schedule_step(void)
     if (!cfg.enabled || s_paused || !ws.sta_connected || (int64_t)time(NULL) < MIN_VALID_UNIX) return IDLE_TICK_MS;
     if (!location_valid(&lat, &lon)) {
         xSemaphoreTake(s_mx, portMAX_DELAY);
-        strlcpy(s_st.last_err, "No location set", sizeof(s_st.last_err));
+        strlcpy(s_st.last_err, REASON_NO_LOCATION, sizeof(s_st.last_err));
         xSemaphoreGive(s_mx);
         return IDLE_TICK_MS;
     }

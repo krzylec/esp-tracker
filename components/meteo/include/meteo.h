@@ -117,6 +117,8 @@ void meteo_reason_copy(char *buf, size_t n);
 // ---------- presentation helpers (tables, units from the config) ----------
 /** English description of a WMO code ("Clear sky", "Light rain", ...); "Unknown" outside the table. */
 const char *meteo_code_text(int wmo);
+/** Same description in the UI language (device screens; the web API keeps the English one). LVGL thread. */
+const char *meteo_code_label(int wmo);
 typedef enum { METEO_ICON_SUN, METEO_ICON_MOON, METEO_ICON_PARTLY_DAY, METEO_ICON_PARTLY_NIGHT, METEO_ICON_CLOUD, METEO_ICON_FOG,
                METEO_ICON_DRIZZLE, METEO_ICON_RAIN, METEO_ICON_SNOW, METEO_ICON_THUNDER, METEO_ICON_COUNT } meteo_icon_t;
 meteo_icon_t meteo_code_icon(int wmo, bool day);

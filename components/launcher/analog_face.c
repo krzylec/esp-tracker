@@ -1,6 +1,7 @@
 // Aviation-styled analog clock face: pure LVGL draw API, no objects, no heap, no draw state (see analog_face.h).
 #include "analog_face.h"
 #include "ui_theme.h"
+#include "i18n.h"
 #include <math.h>
 #include <string.h>
 #include "esp_log.h"
@@ -263,6 +264,11 @@ int aface_draw_hands(lv_layer_t *layer, const aface_t *f, int h, int m, int s, l
 }
 
 const char *aface_style_name(int style) { return STYLE_NAMES[style >= 0 && style < AFACE_STYLE_COUNT ? style : AFACE_SIMPLE]; }
+
+static const char *const STYLE_LABELS[AFACE_STYLE_COUNT][LANG_COUNT] = {
+    I18N_PAIR("Simple", "Prosty"), I18N_PAIR("Pilot", "Pilot"), I18N_PAIR("Cockpit", "Kokpit")};
+
+const char *aface_style_label(int style) { return i18n_pick(STYLE_LABELS[style >= 0 && style < AFACE_STYLE_COUNT ? style : AFACE_SIMPLE]); }
 
 // ---------------------------------------------------------------- stats
 

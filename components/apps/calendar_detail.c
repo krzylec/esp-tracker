@@ -66,7 +66,7 @@ void cal_detail_create(lv_obj_t *parent)
     lv_obj_t *btn = lv_button_create(s.root);
     lv_obj_set_size(btn, CLOSE_W, CLOSE_H);
     lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, CLOSE_Y);
-    ui_theme_button(btn, "Close", false);
+    ui_theme_button(btn, TR("Close", "Zamknij"), false);
     lv_obj_add_event_cb(btn, close_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_flag(s.root, LV_OBJ_FLAG_HIDDEN);
 }
@@ -79,7 +79,7 @@ static void fmt_when(const cal_event_view_t *e, bool h24, char *b, size_t n)
     if (e->all_day) {
         cal_fmt_date(d2, sizeof(d2), e->end - 1);   // the end is the midnight after the last day
         if (e->end - e->start > CALUI_DAY_S + CALUI_DAY_S / 2) snprintf(b, n, "%s - %s", d1, d2);
-        else snprintf(b, n, "%s, all day", d1);
+        else snprintf(b, n, TR("%s, all day", "%s, cały dzień"), d1);
         return;
     }
     cal_fmt_time(t1, sizeof(t1), e->start, h24);
@@ -98,13 +98,13 @@ static void fmt_length_state(const cal_event_view_t *e, const cal_data_t *d, cha
     char len[24], st[32];
     cal_fmt_length(e, len, sizeof(len));
     const cal_ev_state_t state = cal_ev_state(e, d->now);
-    if (state == CAL_EV_RUNNING) snprintf(st, sizeof(st), "in progress");
-    else if (state == CAL_EV_FINISHED) snprintf(st, sizeof(st), "finished");
-    else if (e->start - d->now < 60) snprintf(st, sizeof(st), "starting now");
+    if (state == CAL_EV_RUNNING) snprintf(st, sizeof(st), "%s", TR("in progress", "trwa"));
+    else if (state == CAL_EV_FINISHED) snprintf(st, sizeof(st), "%s", TR("finished", "zakończone"));
+    else if (e->start - d->now < 60) snprintf(st, sizeof(st), "%s", TR("starting now", "zaczyna się teraz"));
     else {
         char dur[24];
         cal_fmt_duration(dur, sizeof(dur), e->start - d->now);
-        snprintf(st, sizeof(st), "in %s", dur);
+        snprintf(st, sizeof(st), TR("in %s", "za %s"), dur);
     }
     if (len[0]) snprintf(b, n, "%s  -  %s", len, st);
     else snprintf(b, n, "%s", st);
@@ -115,14 +115,14 @@ void cal_detail_show(const cal_event_view_t *e, const cal_data_t *d)
     if (!s.root) return;
     char b[CALUI_TEXT + 16];
     lv_obj_set_style_bg_color(s.chip, lv_color_hex(cal_src_color(e->src)), 0);
-    snprintf(b, sizeof(b), "%s calendar", cal_src_name(e->src));
+    snprintf(b, sizeof(b), TR("%s calendar", "Kalendarz %s"), cal_src_name(e->src));
     cal_set_text(s.src, b);
-    cal_set_text(s.title, e->title[0] ? e->title : "(no title)");
+    cal_set_text(s.title, e->title[0] ? e->title : TR("(no title)", "(bez tytułu)"));
     fmt_when(e, d->h24, b, sizeof(b));
     cal_set_text(s.when, b);
     fmt_length_state(e, d, b, sizeof(b));
     cal_set_text(s.len, b);
-    snprintf(b, sizeof(b), "Where: %s", e->location);
+    snprintf(b, sizeof(b), TR("Where: %s", "Miejsce: %s"), e->location);
     cal_set_text(s.place, e->location[0] ? b : "");
     cal_set_text(s.note, e->description);
     lv_obj_remove_flag(s.root, LV_OBJ_FLAG_HIDDEN);

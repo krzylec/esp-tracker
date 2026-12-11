@@ -1,38 +1,39 @@
 // WMO weather code tables and unit formatters (units come from the config).
 #include <stdio.h>
+#include "i18n.h"
 #include "meteo_internal.h"
 
-typedef struct { uint8_t code; const char *text; uint8_t icon_day, icon_night; } wmo_entry_t;
+typedef struct { uint8_t code; const char *text[LANG_COUNT]; uint8_t icon_day, icon_night; } wmo_entry_t;
 
 static const wmo_entry_t k_wmo[] = {
-    {0, "Clear sky", METEO_ICON_SUN, METEO_ICON_MOON},
-    {1, "Mainly clear", METEO_ICON_SUN, METEO_ICON_MOON},
-    {2, "Partly cloudy", METEO_ICON_PARTLY_DAY, METEO_ICON_PARTLY_NIGHT},
-    {3, "Overcast", METEO_ICON_CLOUD, METEO_ICON_CLOUD},
-    {45, "Fog", METEO_ICON_FOG, METEO_ICON_FOG},
-    {48, "Rime fog", METEO_ICON_FOG, METEO_ICON_FOG},
-    {51, "Light drizzle", METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
-    {53, "Drizzle", METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
-    {55, "Dense drizzle", METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
-    {56, "Freezing drizzle", METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
-    {57, "Heavy freezing drizzle", METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
-    {61, "Light rain", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {63, "Rain", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {65, "Heavy rain", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {66, "Freezing rain", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {67, "Heavy freezing rain", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {71, "Light snow", METEO_ICON_SNOW, METEO_ICON_SNOW},
-    {73, "Snow", METEO_ICON_SNOW, METEO_ICON_SNOW},
-    {75, "Heavy snow", METEO_ICON_SNOW, METEO_ICON_SNOW},
-    {77, "Snow grains", METEO_ICON_SNOW, METEO_ICON_SNOW},
-    {80, "Light showers", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {81, "Showers", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {82, "Violent showers", METEO_ICON_RAIN, METEO_ICON_RAIN},
-    {85, "Snow showers", METEO_ICON_SNOW, METEO_ICON_SNOW},
-    {86, "Heavy snow showers", METEO_ICON_SNOW, METEO_ICON_SNOW},
-    {95, "Thunderstorm", METEO_ICON_THUNDER, METEO_ICON_THUNDER},
-    {96, "Thunderstorm with hail", METEO_ICON_THUNDER, METEO_ICON_THUNDER},
-    {99, "Severe thunderstorm with hail", METEO_ICON_THUNDER, METEO_ICON_THUNDER},
+    {0, I18N_PAIR("Clear sky", "Bezchmurnie"), METEO_ICON_SUN, METEO_ICON_MOON},
+    {1, I18N_PAIR("Mainly clear", "Prawie bezchmurnie"), METEO_ICON_SUN, METEO_ICON_MOON},
+    {2, I18N_PAIR("Partly cloudy", "Częściowe zachmurzenie"), METEO_ICON_PARTLY_DAY, METEO_ICON_PARTLY_NIGHT},
+    {3, I18N_PAIR("Overcast", "Pochmurno"), METEO_ICON_CLOUD, METEO_ICON_CLOUD},
+    {45, I18N_PAIR("Fog", "Mgła"), METEO_ICON_FOG, METEO_ICON_FOG},
+    {48, I18N_PAIR("Rime fog", "Mgła szronowa"), METEO_ICON_FOG, METEO_ICON_FOG},
+    {51, I18N_PAIR("Light drizzle", "Słaba mżawka"), METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
+    {53, I18N_PAIR("Drizzle", "Mżawka"), METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
+    {55, I18N_PAIR("Dense drizzle", "Gęsta mżawka"), METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
+    {56, I18N_PAIR("Freezing drizzle", "Marznąca mżawka"), METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
+    {57, I18N_PAIR("Heavy freezing drizzle", "Silna marznąca mżawka"), METEO_ICON_DRIZZLE, METEO_ICON_DRIZZLE},
+    {61, I18N_PAIR("Light rain", "Słaby deszcz"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {63, I18N_PAIR("Rain", "Deszcz"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {65, I18N_PAIR("Heavy rain", "Silny deszcz"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {66, I18N_PAIR("Freezing rain", "Marznący deszcz"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {67, I18N_PAIR("Heavy freezing rain", "Silny marznący deszcz"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {71, I18N_PAIR("Light snow", "Słaby śnieg"), METEO_ICON_SNOW, METEO_ICON_SNOW},
+    {73, I18N_PAIR("Snow", "Śnieg"), METEO_ICON_SNOW, METEO_ICON_SNOW},
+    {75, I18N_PAIR("Heavy snow", "Silny śnieg"), METEO_ICON_SNOW, METEO_ICON_SNOW},
+    {77, I18N_PAIR("Snow grains", "Śnieg ziarnisty"), METEO_ICON_SNOW, METEO_ICON_SNOW},
+    {80, I18N_PAIR("Light showers", "Słabe przelotne opady"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {81, I18N_PAIR("Showers", "Przelotne opady"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {82, I18N_PAIR("Violent showers", "Gwałtowne ulewy"), METEO_ICON_RAIN, METEO_ICON_RAIN},
+    {85, I18N_PAIR("Snow showers", "Przelotny śnieg"), METEO_ICON_SNOW, METEO_ICON_SNOW},
+    {86, I18N_PAIR("Heavy snow showers", "Silny przelotny śnieg"), METEO_ICON_SNOW, METEO_ICON_SNOW},
+    {95, I18N_PAIR("Thunderstorm", "Burza"), METEO_ICON_THUNDER, METEO_ICON_THUNDER},
+    {96, I18N_PAIR("Thunderstorm with hail", "Burza z gradem"), METEO_ICON_THUNDER, METEO_ICON_THUNDER},
+    {99, I18N_PAIR("Severe thunderstorm with hail", "Silna burza z gradem"), METEO_ICON_THUNDER, METEO_ICON_THUNDER},
 };
 
 static const wmo_entry_t *find_code(int wmo)
@@ -45,7 +46,13 @@ static const wmo_entry_t *find_code(int wmo)
 const char *meteo_code_text(int wmo)
 {
     const wmo_entry_t *e = find_code(wmo);
-    return e ? e->text : "Unknown";
+    return e ? e->text[LANG_EN] : "Unknown";
+}
+
+const char *meteo_code_label(int wmo)
+{
+    const wmo_entry_t *e = find_code(wmo);
+    return e ? i18n_pick(e->text) : TR("Unknown", "Nieznana");
 }
 
 meteo_icon_t meteo_code_icon(int wmo, bool day)

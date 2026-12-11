@@ -26,6 +26,7 @@ static const char *TAG = "menu";
 #define NAME_DY 0.26f          // name label center, share of the tile diameter
 #define NAME_W 0.80f           // name label width: about the chord of the disc at the label row
 #define NAME_SPACE 1           // letter spacing of the tile names
+#define NAME_W_MAX 0.86f       // widest a long name may get: the full chord of the disc at the label row
 #define HUB_BIG_TIME 64        // hub radius from which the time uses the large font
 #define BATT_DY_BIG 54         // battery label below the date in the hub (large / small time font)
 #define BATT_DY_SMALL 38
@@ -110,7 +111,9 @@ static void clock_tick(lv_timer_t *t)
     const char *tp = (!u.clock_24h && b[0] == '0') ? b + 1 : b;
     if (strcmp(lv_label_get_text(s_time), tp)) lv_label_set_text(s_time, tp);
     char d[32];
-    strftime(d, sizeof(d), u.clock_24h ? "%a %d %b" : "%p  %a %d %b", &tm);  // 12 h mode: AM/PM goes in front of the date
+    // 12 h mode: AM/PM goes in front of the date
+    snprintf(d, sizeof(d), "%s%s%s %d %s", u.clock_24h ? "" : i18n_ampm(tm.tm_hour), u.clock_24h ? "" : "  ",
+             i18n_weekday(tm.tm_wday, true), tm.tm_mday, i18n_month(tm.tm_mon, true));
     char du[sizeof(d)];
     ui_theme_upper(d, du, sizeof(du));
     if (strcmp(lv_label_get_text(s_date), du)) lv_label_set_text(s_date, du);
@@ -128,7 +131,7 @@ static void batt_tick(lv_timer_t *t)
         snprintf(b, sizeof(b), "%s%s %d%%", p.state == POWER_CHARGING ? LV_SYMBOL_CHARGE " " : "", sym, p.percent);
         col = p.state == POWER_CHARGING ? UI_COL_TEXT : p.percent > 30 ? UI_COL_PHOSPHOR : p.percent > 15 ? UI_COL_AMBER : UI_COL_BAD;
     } else if (p.available && p.vbus) {
-        snprintf(b, sizeof(b), LV_SYMBOL_USB " USB POWER");
+        snprintf(b, sizeof(b), LV_SYMBOL_USB " %s", TR("USB POWER", "ZASILANIE USB"));
     }
     if (strcmp(lv_label_get_text(s_batt), b)) lv_label_set_text(s_batt, b);
     lv_obj_set_style_text_color(s_batt, lv_color_hex(col), 0);
@@ -256,6 +259,20 @@ static void make_icon(lv_obj_t *tile, const app_t *a, int i, int size, int dy)
     lv_obj_align(ic, LV_ALIGN_CENTER, 0, dy);
 }
 
+// Long names (Polish "USTAWIENIA") must not wrap under the icon: drop the letter spacing, use the full chord, then cut with
+// dots on one line.
+static void fit_name(lv_obj_t *nm, int w, int w_max)
+{
+    lv_point_t sz;
+    lv_text_get_size(&sz, lv_label_get_text(nm), UI_FONT_S, NAME_SPACE, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (sz.x <= w) return;
+    lv_obj_set_style_text_letter_space(nm, 0, 0);
+    lv_text_get_size(&sz, lv_label_get_text(nm), UI_FONT_S, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    if (sz.x <= w) return;
+    lv_obj_set_width(nm, w_max);
+    if (sz.x > w_max) lv_obj_set_height(nm, lv_font_get_line_height(UI_FONT_S));
+}
+
 static void make_tile(int i, int x, int y, const menu_geom_t *g)
 {
     const app_t *a = launcher_app_get(i);
@@ -276,6 +293,7 @@ static void make_tile(int i, int x, int y, const menu_geom_t *g)
     lv_label_set_long_mode(nm, LV_LABEL_LONG_DOT);
     lv_obj_set_width(nm, (int)(t * NAME_W));
     ui_theme_set_upper(nm, a->name_pl ? TR(a->name, a->name_pl) : a->name);
+    fit_name(nm, (int)(t * NAME_W), (int)(t * NAME_W_MAX));
     lv_obj_align(nm, LV_ALIGN_CENTER, 0, (int)(t * NAME_DY));
 }
 

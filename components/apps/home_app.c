@@ -53,7 +53,10 @@ static bool has_state_toggle(dom_t d) { return d == D_LIGHT || d == D_FAN || d =
 static bool has_level(dom_t d) { return d == D_LIGHT || d == D_FAN || d == D_HUMIDIFIER; }                       // slider
 static bool is_action(dom_t d) { return d == D_SCENE || d == D_BUTTON; }                                         // no state of their own
 
-static const char *level_name(dom_t d) { return d == D_FAN ? "Speed" : d == D_HUMIDIFIER ? "Humidity" : "Brightness"; }
+static const char *level_name(dom_t d)
+{
+    return d == D_FAN ? TR("Speed", "Prędkość") : d == D_HUMIDIFIER ? TR("Humidity", "Wilgotność") : TR("Brightness", "Jasność");
+}
 
 static lv_obj_t *mk_lbl(lv_obj_t *parent, const char *t, uint32_t col, const lv_font_t *f)
 {
@@ -71,17 +74,17 @@ static void set_state_label(row_t *r, int on, int unav)
     uint32_t col;
     const lv_font_t *f = UI_FONT_M;
     if (unav) {
-        t = "OFFLINE"; col = OFFLINE_COL; f = UI_FONT_S;
+        t = TR("OFFLINE", "OFFLINE"); col = OFFLINE_COL; f = UI_FONT_S;
     } else if (r->dom == D_SCENE) {
-        t = "RUN"; col = ACCENT; f = UI_FONT_S;
+        t = TR("RUN", "URUCHOM"); col = ACCENT; f = UI_FONT_S;
     } else if (r->dom == D_BUTTON) {
-        t = "PRESS"; col = ACCENT; f = UI_FONT_S;
+        t = TR("PRESS", "NACIŚNIJ"); col = ACCENT; f = UI_FONT_S;
     } else if (r->dom == D_VACUUM) {
-        t = on < 0 ? "?" : on ? "RUNNING" : "DOCKED/IDLE";
+        t = on < 0 ? "?" : on ? TR("RUNNING", "SPRZĄTA") : TR("DOCKED/IDLE", "W BAZIE");
         col = on < 0 ? 0x6b7280 : on ? ACCENT : MUTED;
         f = UI_FONT_S;
     } else {
-        t = on < 0 ? "?" : on ? "ON" : "OFF";
+        t = on < 0 ? "?" : on ? TR("ON", "WŁ.") : TR("OFF", "WYŁ.");
         col = on < 0 ? 0x6b7280 : on ? ACCENT : MUTED;
     }
     lv_label_set_text(r->state, t);
@@ -138,12 +141,24 @@ static void slider_cb(lv_event_t *e)
     set_state_label(r, 1, 0);
 }
 
+// ha_status() returns English (it is compared and shown by the web API too); the device label shows the translation
+static const char *status_label(const char *st)
+{
+    static const char *const STATUS[][LANG_COUNT] = {
+        I18N_PAIR("Not set up", "Nie skonfigurowano"), I18N_PAIR("Connecting...", "Łączenie..."), I18N_PAIR("Connected", "Połączono"),
+        I18N_PAIR("Unreachable", "Brak połączenia"), I18N_PAIR("Bad token", "Zły token"),
+        I18N_PAIR("Redirect not followed", "Nieobsłużone przekierowanie")};
+    for (size_t i = 0; i < sizeof(STATUS) / sizeof(STATUS[0]); i++)
+        if (!strcmp(st, STATUS[i][LANG_EN])) return i18n_pick(STATUS[i]);
+    return st;  // "HTTP <code>"
+}
+
 static void tick(lv_timer_t *t)
 {
     const char *st = ha_status();
     if (s_status && strcmp(s_status_txt, st)) {
         strlcpy(s_status_txt, st, sizeof(s_status_txt));
-        lv_label_set_text(s_status, s_status_txt);
+        lv_label_set_text(s_status, status_label(s_status_txt));
         lv_obj_set_style_text_color(s_status, lv_color_hex(!strcmp(st, "Connected") ? ACCENT : 0xffc247), 0);
     }
     for (int i = 0; i < s_n; i++) {
@@ -253,7 +268,7 @@ static void home_create(lv_obj_t *scr)
     s_status_txt[0] = 0;
     s_qr_data[0] = 0;
 
-    lv_obj_t *t = mk_lbl(scr, "Home", 0xffffff, UI_FONT_M);
+    lv_obj_t *t = mk_lbl(scr, TR("Home", "Dom"), 0xffffff, UI_FONT_M);
     lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 22);
     s_status = mk_lbl(scr, "", MUTED, UI_FONT_S);
     lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
@@ -265,7 +280,7 @@ static void home_create(lv_obj_t *scr)
     ha_cfg_get(&cfg);
     if (!ha_configured()) {
         int w = ui_chord_w(150, 10);
-        s_msg = mk_lbl(scr, "Set up Home Assistant in the web panel (Home tab)", 0xe8eaed, UI_FONT_S);
+        s_msg = mk_lbl(scr, TR("Set up Home Assistant in the web panel (Home tab)", "Skonfiguruj Home Assistant w panelu WWW (zakładka Home)"), 0xe8eaed, UI_FONT_S);
         lv_label_set_long_mode(s_msg, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(s_msg, w > 300 ? 300 : w);
         lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
@@ -274,7 +289,7 @@ static void home_create(lv_obj_t *scr)
         lv_obj_align(s_qr, LV_ALIGN_TOP_MID, 0, 170);
         lv_obj_add_flag(s_qr, LV_OBJ_FLAG_HIDDEN);
     } else if (cfg.nfav == 0) {
-        s_msg = mk_lbl(scr, "Pick devices in the web panel (Home tab)", 0xe8eaed, UI_FONT_S);
+        s_msg = mk_lbl(scr, TR("Pick devices in the web panel (Home tab)", "Wybierz urządzenia w panelu WWW (zakładka Home)"), 0xe8eaed, UI_FONT_S);
         lv_label_set_long_mode(s_msg, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(s_msg, 260);
         lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
@@ -317,5 +332,5 @@ static void icon_bulb(lv_layer_t *layer, const lv_area_t *area, uint32_t color)
     lv_draw_line(layer, &l);
 }
 
-const app_t APP_HOME = {.name = "Home", .icon = LV_SYMBOL_HOME, .color = 0xf5b83d, .create = home_create, .destroy = home_destroy,
+const app_t APP_HOME = {.name = "Home", .name_pl = "Dom", .icon = LV_SYMBOL_HOME, .color = 0xf5b83d, .create = home_create, .destroy = home_destroy,
                         .draw_icon = icon_bulb};

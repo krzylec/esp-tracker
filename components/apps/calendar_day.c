@@ -143,8 +143,9 @@ static void add_row(const cal_event_view_t *e, int idx, cal_ev_state_t st, bool 
     const bool finished = st == CAL_EV_FINISHED;
     const uint32_t main_col = finished ? UI_COL_DIM : st == CAL_EV_RUNNING ? UI_COL_PHOSPHOR : UI_COL_TEXT;
     const uint32_t sub_col = finished ? UI_COL_DIM : UI_COL_MUTED;
-    char t1[16] = "All day", t2[16] = "", sub[CALUI_TEXT] = "";
-    if (!e->all_day) {
+    char t1[24] = "", t2[16] = "", sub[CALUI_TEXT] = "";
+    if (e->all_day) strlcpy(t1, TR("All day", "Cały dzień"), sizeof(t1));
+    else {
         cal_fmt_time(t1, sizeof(t1), e->start, h24);
         if (e->end > e->start) cal_fmt_time(t2, sizeof(t2), e->end, h24);
     }
@@ -171,7 +172,7 @@ static lv_obj_t *add_marker(const cal_data_t *d)
 {
     char hm[16], t[24];
     cal_fmt_time(hm, sizeof(hm), d->now, d->h24);
-    snprintf(t, sizeof(t), "NOW %s", hm);
+    snprintf(t, sizeof(t), TR("NOW %s", "TERAZ %s"), hm);
     lv_obj_t *row = cal_plain_obj(s.list, LIST_W, MARK_H);
     put_label(row, 0, 1, MARK_LABEL_W, UI_COL_PHOSPHOR, t);
     lv_obj_t *line = cal_plain_obj(row, LIST_W - MARK_LABEL_W - 8, 2);
@@ -194,7 +195,7 @@ static void rebuild(const cal_data_t *d, const int *idx, int n, int total, int m
     if (mark == n) s.marker = add_marker(d);
     if (total > n) {
         char more[24];
-        snprintf(more, sizeof(more), "+%d more", total - n);
+        snprintf(more, sizeof(more), TR("+%d more", "+%d więcej"), total - n);
         put_label(s.list, 0, 0, LIST_W, UI_COL_MUTED, more);
     }
 }

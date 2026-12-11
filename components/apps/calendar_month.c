@@ -80,8 +80,8 @@ bool cal_month_create(lv_obj_t *parent, cal_day_cb_t on_day)
     lv_obj_set_pos(s.root, 0, 0);
     for (int i = 0; i < COLS; i++) {
         lv_obj_t *l = cal_label(s.root, UI_FONT_S, UI_COL_DIM, CELL_W);
-        char b[4];
-        snprintf(b, sizeof(b), "%.2s", cal_weekday_short(i));
+        char b[8];   // Polish letters take two bytes
+        snprintf(b, sizeof(b), i18n_is_pl() ? "%s" : "%.2s", cal_weekday_short(i));
         lv_label_set_text(l, b);
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_pos(l, GRID_X + i * CELL_W, HEAD_Y);

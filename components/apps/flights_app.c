@@ -460,10 +460,37 @@ static void wedge_update(int head, int len)
 
 static const char *map_kind_name(unsigned kind)
 {
-    static const char *const NAMES[] = {[MAPK_STREETS] = "Vector", [MAPK_TILES] = "Satellite", [MAPK_VECTOR] = "Vector", [MAPK_BOTH] = "Satellite+lines"};
-    return kind < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[kind] : "Vector";
+    static const char *const NAMES[][LANG_COUNT] = {[MAPK_STREETS] = I18N_PAIR("Vector", "Wektorowa"), [MAPK_TILES] = I18N_PAIR("Satellite", "Satelitarna"),
+                                                    [MAPK_VECTOR] = I18N_PAIR("Vector", "Wektorowa"), [MAPK_BOTH] = I18N_PAIR("Satellite+lines", "Satelita+linie")};
+    return i18n_pick(NAMES[kind < sizeof(NAMES) / sizeof(NAMES[0]) ? kind : MAPK_VECTOR]);
 }
 
+
+// The feed status is composed in components/flights in English (it also goes to the web API); the device shows it translated.
+static void feed_status_text(char *out, size_t n)
+{
+    static const char *const FIXED[][LANG_COUNT] = {
+        I18N_PAIR("Out of memory", "Brak pamięci"), I18N_PAIR("Parse error", "Błąd odczytu danych"),
+        I18N_PAIR("Unexpected reply", "Nieoczekiwana odpowiedź"), I18N_PAIR("Rate limited (HTTP 429)", "Limit zapytań (HTTP 429)"),
+        I18N_PAIR("Network error", "Błąd sieci"), I18N_PAIR("HTTP init failed", "Błąd startu HTTP"),
+        I18N_PAIR("No Wi-Fi", "Brak Wi-Fi"), I18N_PAIR("Reply too big", "Odpowiedź za duża"),
+        I18N_PAIR("Too much data: lower radius", "Za dużo danych: zmniejsz promień"), I18N_PAIR("Demo data", "Dane demo"),
+        I18N_PAIR("Demo: no Wi-Fi", "Demo: brak Wi-Fi"), I18N_PAIR("Demo: night, no requests", "Demo: noc, bez zapytań")};
+    const char *st = s_f.status;
+    int a = 0, b = 0, c = 0;
+    char src[24];
+    if (i18n_is_pl()) {
+        for (size_t i = 0; i < sizeof(FIXED) / sizeof(FIXED[0]); i++)
+            if (!strcmp(st, FIXED[i][LANG_EN])) { st = FIXED[i][LANG_PL]; break; }
+        if (st == s_f.status) {
+            if (sscanf(st, "HTTP error %d", &a) == 1) { snprintf(out, n, "Błąd HTTP %d", a); return; }
+            if (sscanf(st, "Night sim %d min", &a) == 1) { snprintf(out, n, "Symulacja nocna %d min", a); return; }
+            if (sscanf(st, "Live: %d aircraft, area %d/%d", &a, &b, &c) == 3) { snprintf(out, n, "Samoloty: %d, obszar %d/%d", a, b, c); return; }
+            if (sscanf(st, "Live: %d aircraft (%23[^)])", &a, src) == 2) { snprintf(out, n, "Samoloty: %d (%s)", a, src); return; }
+        }
+    }
+    strlcpy(out, st, n);
+}
 static int map_view(void) { return flights_map_view(&s_cfg, s_in_saver); }
 
 #define NO_DATA_AFTER_MS 45000u      // the status line says "No data" when the last good reply is older than this (3 refreshes of 15 s)
@@ -1377,7 +1404,8 @@ static void stats_update(void)
         settings_t st;
         settings_get(&st);
         const int fetch = s_f.radius_nm, view = view_nm();
-        char wx[28] = "off";
+        char wx[28];
+        strlcpy(wx, TR("off", "wył."), sizeof(wx));
         if (s_cfg.wx_mode) {
             const int nf = weather_frame_count();
             const uint32_t ft = nf > 0 ? weather_frame_time(nf - 1) : 0;
@@ -1385,21 +1413,27 @@ static void stats_update(void)
                 time_t tt = (time_t)ft;
                 struct tm tmv;
                 localtime_r(&tt, &tmv);
-                snprintf(wx, sizeof(wx), "%02d:%02d (%d fr.)", tmv.tm_hour, tmv.tm_min, nf);
+                snprintf(wx, sizeof(wx), TR("%02d:%02d (%d fr.)", "%02d:%02d (%d kl.)"), tmv.tm_hour, tmv.tm_min, nf);
             } else {
-                snprintf(wx, sizeof(wx), "loading...");
+                snprintf(wx, sizeof(wx), "%s", TR("loading...", "ładowanie..."));
             }
         }
-        char fs[26];
-        strlcpy(fs, s_f.status, sizeof(fs));
+        char fs[64];  // clipped to the column width below (25 bytes, never inside a two-byte Polish letter)
+        feed_status_text(fs, sizeof(fs));
+        if (strlen(fs) > 25) {
+            fs[25] = 0;
+            if ((uint8_t)fs[24] >= 0xC0) fs[24] = 0;
+        }
         char age[12] = "--";
         if (s_f.age_ms != UINT32_MAX) snprintf(age, sizeof(age), "%u s", (unsigned)(s_f.age_ms / 1000));
         char src[40];  // the feed in use; the configured one too when another feed has taken over
         const char *used = flights_source_name(flights_source_in_use()), *set = flights_source_name(s_cfg.source);
-        if (strcmp(used, set)) snprintf(src, sizeof(src), "%s (set %s)", used, set);
+        if (strcmp(used, set)) snprintf(src, sizeof(src), TR("%s (set %s)", "%s (wybrane %s)"), used, set);
         else strlcpy(src, used, sizeof(src));
-        snprintf(k, sizeof(k), "Aircraft\nLimit\nData radius\nView radius\nSource\nRefresh\nLast update\nFeed\nWeather");
-        snprintf(v, sizeof(v), "%d / %d\n%u\n%d nm / %d km\n%d nm / %d km\n%s\n%u s\n%s ago\n%s\nRainViewer %s",
+        snprintf(k, sizeof(k), "%s", TR("Aircraft\nLimit\nData radius\nView radius\nSource\nRefresh\nLast update\nFeed\nWeather",
+                                        "Samoloty\nLimit\nPromień danych\nPromień widoku\nŹródło\nOdświeżanie\nAktualizacja\nDane\nPogoda"));
+        snprintf(v, sizeof(v), TR("%d / %d\n%u\n%d nm / %d km\n%d nm / %d km\n%s\n%u s\n%s ago\n%s\nRainViewer %s",
+                                  "%d / %d\n%u\n%d nm / %d km\n%d nm / %d km\n%s\n%u s\n%s temu\n%s\nRainViewer %s"),
                  s_f.count, s_f.total, (unsigned)s_cfg.max_aircraft, fetch, (int)(fetch * 1.852f + 0.5f), view,
                  (int)(view * 1.852f + 0.5f),
                  src, (unsigned)st.refresh_s, age, fs, wx);
@@ -1414,11 +1448,13 @@ static void stats_update(void)
         const uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000);
         char ws[16] = "--";
         if (w.sta_connected) snprintf(ws, sizeof(ws), "%d dBm", w.rssi);
-        snprintf(k, sizeof(k), "Map\nMap tiles\nRender\nFrame rate\nInternal RAM\nPSRAM\nWi-Fi\nUptime");
-        snprintf(v, sizeof(v), "%s%s\n%s\n%.1f ms\n%d fps\n%u KB free\n%.1f MB free\n%s\n%uh %02um",
+        snprintf(k, sizeof(k), "%s", TR("Map\nMap tiles\nRender\nFrame rate\nInternal RAM\nPSRAM\nWi-Fi\nUptime",
+                                        "Mapa\nKafelki mapy\nRenderowanie\nKlatki/s\nRAM wewn.\nPSRAM\nWi-Fi\nCzas pracy"));
+        snprintf(v, sizeof(v), TR("%s%s\n%s\n%.1f ms\n%d fps\n%u KB free\n%.1f MB free\n%s\n%uh %02um",
+                                  "%s%s\n%s\n%.1f ms\n%d kl./s\n%u KB wolne\n%.1f MB wolne\n%s\n%u godz. %02u min"),
                  map_kind_name(s_in_saver ? s_cfg.saver_map_kind : s_cfg.map_kind),
-                 s_cfg.map_mode ? "" : " (off)",
-                 s_map_complete ? "complete" : "loading", s_render_ema_us / 1000.0f, fps,
+                 s_cfg.map_mode ? "" : TR(" (off)", " (wył.)"),
+                 s_map_complete ? TR("complete", "gotowa") : TR("loading", "ładowanie"), s_render_ema_us / 1000.0f, fps,
                  (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
                  heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1048576.0, ws, (unsigned)(up / 3600), (unsigned)((up / 60) % 60));
         snprintf(t, sizeof(t), "System  2/2");
@@ -1567,10 +1603,10 @@ void flights_view_refresh(lv_timer_t *t)
         sc = STATUS_COL_NOT_LIVE;
     } else if (s_f.demo_reason > FLIGHT_DEMO_SETTING && !s_in_saver) {
         // artificial traffic the radar switched to by itself. Not in the screensaver: the fixed text would sit there for hours.
-        snprintf(b, sizeof(b), "%s", s_f.demo_reason == FLIGHT_DEMO_NO_WIFI ? "DEMO - no Wi-Fi" : "DEMO");
+        snprintf(b, sizeof(b), "%s", s_f.demo_reason == FLIGHT_DEMO_NO_WIFI ? TR("DEMO - no Wi-Fi", "DEMO - brak Wi-Fi") : "DEMO");
         sc = STATUS_COL_NOT_LIVE;
     } else if (!s_f.ok && (s_f.age_ms == UINT32_MAX || s_f.age_ms > NO_DATA_AFTER_MS)) {  // one failed request is not "no data" yet
-        snprintf(b, sizeof(b), "No data");  // details are in the statistics overlay (long press)
+        snprintf(b, sizeof(b), "%s", TR("No data", "Brak danych"));  // details are in the statistics overlay (long press)
         sc = 0xffc247;
     }
     if (b[0]) {  // the status line is only for the proximity alert and a failing feed
@@ -1817,9 +1853,9 @@ static void saver_cfg_refresh(const ui_cfg_t *u, bool night)
 static void chip_text(const cal_pin_t *p, char *out, size_t n)
 {
     const int64_t d = p->start - (int64_t)time(NULL);
-    if (d > 0) snprintf(out, n, "in %d min  %s", (int)((d + 59) / 60), p->title);
-    else if (d > -60) snprintf(out, n, "now  %s", p->title);
-    else snprintf(out, n, "started %d min ago  %s", (int)(-d / 60), p->title);
+    if (d > 0) snprintf(out, n, TR("in %d min  %s", "za %d min  %s"), (int)((d + 59) / 60), p->title);
+    else if (d > -60) snprintf(out, n, TR("now  %s", "teraz  %s"), p->title);
+    else snprintf(out, n, TR("started %d min ago  %s", "od %d min  %s"), (int)(-d / 60), p->title);
 }
 
 static void chip_hide(void)
@@ -2028,9 +2064,9 @@ static void flights_create(lv_obj_t *scr)
     lv_obj_set_style_bg_color(s_table, lv_color_hex(0x1c2128), LV_PART_ITEMS | LV_STATE_PRESSED);
     lv_obj_align(s_table, LV_ALIGN_TOP_MID, 0, 0);
     lv_table_set_row_count(s_table, LIST_ROWS + 1);
-    lv_table_set_cell_value(s_table, 0, 0, "Callsign");
-    lv_table_set_cell_value(s_table, 0, 1, "Type");
-    lv_table_set_cell_value(s_table, 0, 2, "Alt");
+    lv_table_set_cell_value(s_table, 0, 0, TR("Callsign", "Lot"));
+    lv_table_set_cell_value(s_table, 0, 1, TR("Type", "Typ"));
+    lv_table_set_cell_value(s_table, 0, 2, TR("Alt", "Wys."));
     lv_table_set_cell_value(s_table, 0, 3, "nm");
     lv_obj_add_event_cb(s_table, table_click, LV_EVENT_CLICKED, NULL);
 
@@ -2111,6 +2147,6 @@ static void canvas_deleted(lv_event_t *e)
     s_radar = NULL;
 }
 
-const app_t APP_FLIGHTS = {.name = "Flights", .icon = LV_SYMBOL_EYE_OPEN, .color = 0x0a5fb4,
+const app_t APP_FLIGHTS = {.name = "Flights", .name_pl = "Loty", .icon = LV_SYMBOL_EYE_OPEN, .color = 0x0a5fb4,
                            .create = flights_create, .destroy = flights_destroy, .screensaver = true,
                            .draw_icon = launcher_icon_radar, .on_saver = flights_on_saver};

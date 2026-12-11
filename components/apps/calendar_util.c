@@ -10,9 +10,6 @@
 #define YEAR_MAX 2099
 #define FNV_PRIME 16777619u
 
-static const char *const k_months[12] = {"January", "February", "March", "April", "May", "June",
-                                         "July", "August", "September", "October", "November", "December"};
-static const char *const k_wdays[7] = {"Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"};
 static const uint32_t k_src_color[CAL_SRC_COUNT] = {0x4dd0ff, 0xffa030, 0xb070ff};
 static const char *const k_src_name[CAL_SRC_COUNT] = {"Google", "Outlook", "Outlook 2"};
 
@@ -67,14 +64,9 @@ int cal_weekday_mon(cal_date_t d)
     return (t.tm_wday + 6) % 7;
 }
 
-const char *cal_month_name(int mon)
-{
-    return k_months[(unsigned)mon < 12 ? mon : 0];
-}
-
 const char *cal_weekday_short(int wd_mon)
 {
-    return k_wdays[(unsigned)wd_mon < 7 ? wd_mon : 0];
+    return i18n_weekday(((unsigned)wd_mon < 7 ? wd_mon + 1 : 1) % 7, true);   // i18n counts from Sunday
 }
 
 // ---------- formatting ----------
@@ -94,7 +86,7 @@ void cal_fmt_date(char *b, size_t n, int64_t t)
     const time_t ts = (time_t)t;
     struct tm tm;
     localtime_r(&ts, &tm);
-    snprintf(b, n, "%s %d %.3s", cal_weekday_short((tm.tm_wday + 6) % 7), tm.tm_mday, cal_month_name(tm.tm_mon));
+    snprintf(b, n, "%s %d %s", cal_weekday_short((tm.tm_wday + 6) % 7), tm.tm_mday, i18n_month(tm.tm_mon, true));
 }
 
 void cal_fmt_duration(char *b, size_t n, int64_t s)
@@ -103,7 +95,7 @@ void cal_fmt_duration(char *b, size_t n, int64_t s)
     if (s <= 0) return;
     if (s >= CALUI_DAY_S && s % CALUI_DAY_S == 0) {
         const int days = (int)(s / CALUI_DAY_S);
-        snprintf(b, n, "%d day%s", days, days == 1 ? "" : "s");
+        snprintf(b, n, "%d %s", days, days == 1 ? TR("day", "dzień") : TR("days", "dni"));
         return;
     }
     const int m = (int)((s + 30) / 60);
@@ -117,8 +109,8 @@ void cal_fmt_length(const cal_event_view_t *e, char *b, size_t n)
 {
     if (!e->all_day) { cal_fmt_duration(b, n, e->end - e->start); return; }
     const int days = (int)((e->end - e->start + CALUI_DAY_S / 2) / CALUI_DAY_S);
-    if (days > 1) snprintf(b, n, "%d days", days);
-    else snprintf(b, n, "All day");
+    if (days > 1) snprintf(b, n, TR("%d days", "%d dni"), days);
+    else snprintf(b, n, "%s", TR("All day", "Cały dzień"));
 }
 
 uint32_t cal_src_color(uint8_t src)
@@ -155,17 +147,17 @@ static void fmt_until(char *b, size_t n, const cal_data_t *d, int64_t start)
     char hm[16];
     cal_fmt_time(hm, sizeof(hm), start, d->h24);
     const int64_t delta = start - d->now;
-    if (delta < 60) { snprintf(b, n, "starting now (%s)", hm); return; }
+    if (delta < 60) { snprintf(b, n, TR("starting now (%s)", "teraz (%s)"), hm); return; }
     const int m = (int)((delta + 59) / 60);
-    if (delta < 3600) { snprintf(b, n, "in %d min (%s)", m, hm); return; }
-    if (delta < LONG_COUNTDOWN_S) { snprintf(b, n, "in %d h %d min (%s)", m / 60, m % 60, hm); return; }
+    if (delta < 3600) { snprintf(b, n, TR("in %d min (%s)", "za %d min (%s)"), m, hm); return; }
+    if (delta < LONG_COUNTDOWN_S) { snprintf(b, n, TR("in %d h %d min (%s)", "za %d h %d min (%s)"), m / 60, m % 60, hm); return; }
     const time_t ts = (time_t)start;
     struct tm t;
     localtime_r(&ts, &t);
     const int64_t days = (cal_date_start(cal_date_from_tm(&t)) - cal_date_start(cal_date_from_tm(&d->now_tm)) + CALUI_DAY_S / 2) / CALUI_DAY_S;
-    if (days <= 0) snprintf(b, n, "today %s", hm);
-    else if (days == 1) snprintf(b, n, "tomorrow %s", hm);
-    else snprintf(b, n, "%s %d %.3s, %s", cal_weekday_short((t.tm_wday + 6) % 7), t.tm_mday, cal_month_name(t.tm_mon), hm);
+    if (days <= 0) snprintf(b, n, TR("today %s", "dziś %s"), hm);
+    else if (days == 1) snprintf(b, n, TR("tomorrow %s", "jutro %s"), hm);
+    else snprintf(b, n, "%s %d %s, %s", cal_weekday_short((t.tm_wday + 6) % 7), t.tm_mday, i18n_month(t.tm_mon, true), hm);
 }
 
 bool cal_next_up(const cal_data_t *d, char *head, size_t hn, char *detail, size_t dn)
@@ -180,24 +172,24 @@ bool cal_next_up(const cal_data_t *d, char *head, size_t hn, char *detail, size_
     }
     char hm[16], left[24];
     if (run) {
-        snprintf(head, hn, "Now: %s", run->title);
+        snprintf(head, hn, TR("Now: %s", "Teraz: %s"), run->title);
         if (run->end > run->start) {
             cal_fmt_time(hm, sizeof(hm), run->end, d->h24);
             cal_fmt_duration(left, sizeof(left), run->end - d->now);
-            snprintf(detail, dn, "until %s, %s left", hm, left);
+            snprintf(detail, dn, TR("until %s, %s left", "do %s, zostało %s"), hm, left);
         } else {
             cal_fmt_time(hm, sizeof(hm), run->start, d->h24);
-            snprintf(detail, dn, "started %s", hm);
+            snprintf(detail, dn, TR("started %s", "od %s"), hm);
         }
         return true;
     }
     if (next) {
-        snprintf(head, hn, "Next: %s", next->title);
+        snprintf(head, hn, TR("Next: %s", "Następne: %s"), next->title);
         fmt_until(detail, dn, d, next->start);
         return false;
     }
-    snprintf(head, hn, "Free");
-    snprintf(detail, dn, "No upcoming events");
+    snprintf(head, hn, "%s", TR("Free", "Wolne"));
+    snprintf(detail, dn, "%s", TR("No upcoming events", "Brak nadchodzących wydarzeń"));
     return false;
 }
 

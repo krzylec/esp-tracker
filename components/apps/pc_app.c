@@ -132,13 +132,13 @@ static void refresh(lv_timer_t *t)
     int n = 0;
     b[0] = 0;
     if (d.cpu_temp >= 0) n += snprintf(b + n, sizeof(b) - n, "CPU %d C  ", d.cpu_temp);
-    if (d.disk >= 0) n += snprintf(b + n, sizeof(b) - n, "Disk %d%%", d.disk);
-    if (!n) snprintf(b, sizeof(b), "Temps: not available");
+    if (d.disk >= 0) n += snprintf(b + n, sizeof(b) - n, TR("Disk %d%%", "Dysk %d%%"), d.disk);
+    if (!n) snprintf(b, sizeof(b), TR("Temps: not available", "Brak temperatur"));
     set_text(s_l3, b);
     // line 4: network
     fmt_rate(c, sizeof(c), d.net_up_kbs);
     fmt_rate(e, sizeof(e), d.net_dn_kbs);
-    snprintf(b, sizeof(b), "Up %s  Dn %s", c, e);
+    snprintf(b, sizeof(b), TR("Up %s  Dn %s", "Wys. %s  Odb. %s"), c, e);
     set_text(s_l4, b);
 
     // sparkline of the CPU history (60 s), 130 x 26 px
@@ -177,11 +177,11 @@ static void pc_create(lv_obj_t *scr)
     lv_line_set_points(s_spark, s_pts, NHIST);
 
     s_wait1 = mk_label(scr, UI_FONT_M, 0xe8eaed, -40, 260);
-    lv_label_set_text(s_wait1, "Waiting for\nthe PC agent");
+    lv_label_set_text(s_wait1, TR("Waiting for\nthe PC agent", "Czekam na\nagenta PC"));
     s_wait2 = mk_label(scr, UI_FONT_S, 0x3ddc84, 30, 300);
     lv_label_set_text(s_wait2, "python tools/pc_agent.py");
     s_wait3 = mk_label(scr, UI_FONT_S, 0x8b929c, 70, 280);
-    lv_label_set_text(s_wait3, "Connect the USB cable to the PC\n(needs psutil and pyserial)");
+    lv_label_set_text(s_wait3, TR("Connect the USB cable to the PC\n(needs psutil and pyserial)", "Podłącz kabel USB do PC\n(wymaga psutil i pyserial)"));
 
     s_shown_live = -1;  // forces the first refresh to apply the visibility
     s_gpu_vis = -1;
@@ -225,5 +225,5 @@ static void icon_pc(lv_layer_t *layer, const lv_area_t *area, uint32_t color)
     lv_draw_line(layer, &l);
 }
 
-const app_t APP_PC = {.name = "PC", .icon = LV_SYMBOL_HOME, .color = 0x4dd0ff, .create = pc_create, .destroy = pc_destroy,
+const app_t APP_PC = {.name = "PC", .name_pl = "PC", .icon = LV_SYMBOL_HOME, .color = 0x4dd0ff, .create = pc_create, .destroy = pc_destroy,
                       .draw_icon = icon_pc, .auto_hide = true, .visible = pcmon_seen};

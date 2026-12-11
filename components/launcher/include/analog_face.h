@@ -40,6 +40,8 @@ int aface_draw_hands(lv_layer_t *layer, const aface_t *f, int h, int m, int s, l
 
 /** Display name of a style ("Simple", "Pilot", "Cockpit"); "Simple" when out of range. */
 const char *aface_style_name(int style);
+/** Style name in the UI language, for the device settings (aface_style_name stays English for /api/diag). */
+const char *aface_style_label(int style);
 
 /** Diagnostics for /api/diag: the radar reports whether its analog clock is shown, why not, and how long drawing the hands takes. */
 typedef struct {

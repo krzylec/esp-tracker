@@ -1,4 +1,5 @@
 #include "alarm.h"
+#include "i18n.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -250,7 +251,7 @@ static void ov_create(void)
     s_ov_title = ov_label(UI_FONT_XL, 0xffffff, -50);
     s_ov_text = ov_label(UI_FONT_L, 0xffe9c7, 20);
     s_ov_hint = ov_label(UI_FONT_S, 0xf2d5a8, 110);
-    lv_label_set_text(s_ov_hint, "Tap: stop    Hold: snooze");
+    lv_label_set_text(s_ov_hint, TR("Tap: stop    Hold: snooze", "Dotknij: wyłącz    Przytrzymaj: drzemka"));
 }
 
 static void ring_start(const char *title, const char *text)
@@ -315,14 +316,14 @@ static void tick_cb(lv_timer_t *t)
 
     if (s_ts == ALARM_TIMER_RUNNING && esp_timer_get_time() >= s_tend_us) {
         s_ts = ALARM_TIMER_DONE;
-        ring_start("Timer", "Time is up");
+        ring_start(TR("Timer", "Minutnik"), TR("Time is up", "Czas minął"));
         return;
     }
     if (s_snooze_until_ms && now_ms >= s_snooze_until_ms) {
         s_snooze_until_ms = 0;
         char txt[24];
         strlcpy(txt, s_snooze_text, sizeof(txt));
-        ring_start("Alarm", txt);
+        ring_start(TR("Alarm", "Budzik"), txt);
         return;
     }
 
@@ -335,7 +336,7 @@ static void tick_cb(lv_timer_t *t)
         char txt[24];
         if (a->label[0]) strlcpy(txt, a->label, sizeof(txt));
         else snprintf(txt, sizeof(txt), "%02d:%02d", a->hour, a->min);
-        ring_start("Alarm", txt);
+        ring_start(TR("Alarm", "Budzik"), txt);
         return;
     }
 }

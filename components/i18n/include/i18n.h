@@ -33,9 +33,13 @@ const char *i18n_lang_name(lang_t lang);
 /** Short code ("en", "pl"), for /api/diag and the panel. */
 const char *i18n_lang_code(lang_t lang);
 
-/** Weekday name, wday as struct tm (0 = Sunday). `abbr`: "Mon" / "pon.". */
+/** True when the UI fonts draw code point `cp` beyond ASCII (the Polish letters of tools/build_fonts.ps1, the degree sign).
+ *  Text from outside (calendar feeds, Home Assistant names) keeps these and folds the rest. */
+bool i18n_font_has(uint32_t cp);
+
+/** Weekday name, wday as struct tm (0 = Sunday). `abbr`: "Mon" / "Pn". */
 const char *i18n_weekday(int wday, bool abbr);
-/** Month name for a title ("December", "grudzień"), mon as struct tm (0 = January). `abbr`: "Dec" / "gru". */
+/** Month name for a title ("December", "Grudzień"), mon as struct tm (0 = January). `abbr`: "Dec" / "gru". */
 const char *i18n_month(int mon, bool abbr);
 /** Month name after a day number ("11 December", "11 grudnia": Polish uses the genitive). */
 const char *i18n_month_of_day(int mon);

@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <time.h>
 #include "calfeed.h"
+#include "i18n.h"
 #include "lvgl.h"
 
 #define CALUI_DAY_S 86400
@@ -37,8 +38,7 @@ int64_t cal_date_start(cal_date_t d);                       // local midnight as
 cal_date_t cal_date_add_days(cal_date_t d, int delta);
 cal_date_t cal_date_add_months(cal_date_t d, int delta);    // result is the 1st of the month; unchanged outside 2000..2099
 int cal_weekday_mon(cal_date_t d);                          // 0 = Monday
-const char *cal_month_name(int mon);
-const char *cal_weekday_short(int wd_mon);                  // "Mon".."Sun"
+const char *cal_weekday_short(int wd_mon);                  // "Mon".."Sun" / "Pn".."Nd"
 void cal_fmt_time(char *b, size_t n, int64_t t, bool h24);
 void cal_fmt_date(char *b, size_t n, int64_t t);            // "Fri 14 Nov"
 void cal_fmt_duration(char *b, size_t n, int64_t seconds);

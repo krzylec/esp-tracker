@@ -154,7 +154,7 @@ static void new_coin(void)
 static void update_labels(uint32_t now)
 {
     char b[24];
-    snprintf(b, sizeof(b), "Score %d", s_score_n);
+    snprintf(b, sizeof(b), TR("Score %d", "Wynik %d"), s_score_n);
     lv_label_set_text(s_score, b);
     int left = (int)((s_end_ms > now ? s_end_ms - now : 0) / 1000) + 1;
     snprintf(b, sizeof(b), "%d s", left > GAME_S ? GAME_S : left);
@@ -181,9 +181,9 @@ static void end_game(void)
     bool record = s_score_n > s_best;
     if (record) { s_best = s_score_n; save_best(); }
     char b[64];
-    snprintf(b, sizeof(b), "Time up!\nScore %d", s_score_n);
-    char sb[64];
-    snprintf(sb, sizeof(sb), "%sBest %d\nTap to play again", record ? "New record!\n" : "", s_best);
+    snprintf(b, sizeof(b), TR("Time up!\nScore %d", "Koniec czasu!\nWynik %d"), s_score_n);
+    char sb[96];
+    snprintf(sb, sizeof(sb), TR("%sBest %d\nTap to play again", "%sNajlepszy %d\nDotknij, by zagrać ponownie"), record ? TR("New record!\n", "Nowy rekord!\n") : "", s_best);
     show_play_objects(false);
     show_msg(b, sb);
 }
@@ -197,8 +197,8 @@ static void enter_cal(state_t st)
     s_peak_n = 0;
     s_wait_return = false;
     show_play_objects(false);
-    if (st == ST_CAL_X) show_msg("Calibration", "Hold the board flat, then\ntilt it to the RIGHT and back");
-    else show_msg("Calibration", "Now tilt it toward the\nBOTTOM of the screen and back");
+    if (st == ST_CAL_X) show_msg(TR("Calibration", "Kalibracja"), TR("Hold the board flat, then\ntilt it to the RIGHT and back", "Połóż urządzenie płasko, potem\nprzechyl je w PRAWO i wróć"));
+    else show_msg(TR("Calibration", "Kalibracja"), TR("Now tilt it toward the\nBOTTOM of the screen and back", "Teraz przechyl je w stronę\nDOLNEJ krawędzi ekranu i wróć"));
 }
 
 static void enter_ready(void)
@@ -206,10 +206,10 @@ static void enter_ready(void)
     s_state = ST_READY;
     s_acc_n = 0;
     memset(s_acc_sum, 0, sizeof(s_acc_sum));
-    char sb[48];
-    snprintf(sb, sizeof(sb), "Hold the board level\nTap to start\nBest %d", s_best);
+    char sb[80];
+    snprintf(sb, sizeof(sb), TR("Hold the board level\nTap to start\nBest %d", "Trzymaj urządzenie płasko\nDotknij, by zacząć\nNajlepszy %d"), s_best);
     show_play_objects(false);
-    show_msg("Tilt Ball", sb);
+    show_msg(TR("Tilt Ball", "Kulka"), sb);
 }
 
 static void accumulate(const float a[3])
@@ -230,7 +230,7 @@ static void tick(lv_timer_t *t)
     if (!imu_get_accel(a)) {
         if (s_state != ST_READY) { s_state = ST_READY; }
         show_play_objects(false);
-        show_msg("No IMU", "Motion sensor not found");
+        show_msg(TR("No IMU", "Brak czujnika"), TR("Motion sensor not found", "Nie znaleziono czujnika ruchu"));
         return;
     }
 
@@ -253,14 +253,14 @@ static void tick(lv_timer_t *t)
                 if (un < 0.25f) {  // wrong direction (same as X): try again
                     s_peak_n = 0;
                     memset(s_peak, 0, sizeof(s_peak));
-                    show_msg("Calibration", "Tilt toward the BOTTOM\nof the screen, then back");
+                    show_msg(TR("Calibration", "Kalibracja"), TR("Tilt toward the BOTTOM\nof the screen, then back", "Przechyl w stronę DOŁU\nekranu i wróć"));
                     break;
                 }
                 for (int i = 0; i < 3; i++) u[i] /= un;
                 if (s_state == ST_CAL_X) memcpy(s_cal.ux, u, sizeof(u));
                 else memcpy(s_cal.uy, u, sizeof(u));
                 s_wait_return = true;
-                show_msg("Got it", "Keep the board level");
+                show_msg(TR("Got it", "Gotowe"), TR("Keep the board level", "Trzymaj urządzenie płasko"));
             }
             break;
         }
@@ -360,6 +360,6 @@ static void tilt_destroy(void)
     if (s_timer) { lv_timer_delete(s_timer); s_timer = NULL; }
 }
 
-const app_t APP_TILT = {.name = "Game", .icon = LV_SYMBOL_PLAY, .color = 0x8a3ffc, .create = tilt_create,
+const app_t APP_TILT = {.name = "Game", .name_pl = "Kulka", .icon = LV_SYMBOL_PLAY, .color = 0x8a3ffc, .create = tilt_create,
                         .destroy = tilt_destroy, .keep_awake = true,
                         .draw_icon = launcher_icon_ball};

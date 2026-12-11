@@ -93,7 +93,7 @@ typedef struct {
 // Bits match AFACE_HIDE_* in analog_face.h; the second hand bit is applied by the callers through aface_t.seconds.
 #define ANALOG_HIDE_MARKS 0x01        // minute marks
 #define ANALOG_HIDE_INDICES 0x02      // hour indices
-#define ANALOG_HIDE_TOP 0x04          // numerals and the marker at 12
+#define ANALOG_HIDE_TOP 0x04          // numerals (Cockpit dial)
 #define ANALOG_HIDE_SECOND_HAND 0x08  // second hand of the analog dial (the digital seconds keep show_seconds)
 #define ANALOG_HIDE_MASK 0x0F
 #define ANALOG_HIDE_COUNT 4

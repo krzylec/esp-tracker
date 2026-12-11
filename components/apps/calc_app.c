@@ -20,7 +20,7 @@ static const char *MAP[] = {"C", "+/-", "%", "/", "\n",
 
 static void show(void)
 {
-    lv_label_set_text(s_disp, s_err ? "Error" : s_in);
+    lv_label_set_text(s_disp, s_err ? TR("Error", "Błąd") : s_in);
 }
 
 static void set_num(double v)
@@ -115,5 +115,5 @@ static void calc_create(lv_obj_t *scr)
     lv_obj_add_event_cb(m, btn_cb, LV_EVENT_VALUE_CHANGED, NULL);
 }
 
-const app_t APP_CALC = {.name = "Calc", .icon = LV_SYMBOL_KEYBOARD, .color = 0xc2410c, .create = calc_create,
+const app_t APP_CALC = {.name = "Calc", .name_pl = "Kalkulator", .icon = LV_SYMBOL_KEYBOARD, .color = 0xc2410c, .create = calc_create,
                       .draw_icon = launcher_icon_calc};

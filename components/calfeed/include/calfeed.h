@@ -85,7 +85,8 @@ int calfeed_events_range(int64_t from, int64_t to, cal_event_view_t *out, int ma
 uint32_t calfeed_cache_gen(void);
 /** The time span the cache can answer for: [*from, *to). False when nothing was synced yet (or the time is not set). */
 bool calfeed_coverage(int64_t *from, int64_t *to);
-/** In place: transliterates UTF-8 Latin letters (Polish and other accents) to ASCII and drops other non-ASCII sequences. */
+/** In place: keeps ASCII and the letters the device fonts draw (Polish), transliterates other accented Latin letters to ASCII
+ *  and drops other non-ASCII sequences. */
 void calfeed_fold_ascii(char *s);
 /** Blocks up to timeout_ms for one download of the saved URLs; works with the feed off and then announces nothing.
  *  ESP_OK = every configured source worked, ESP_FAIL = see calfeed_status().last_error, ESP_ERR_TIMEOUT,

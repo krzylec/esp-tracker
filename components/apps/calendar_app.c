@@ -27,14 +27,14 @@
 #define SYNC_Y 372
 #define FOOTER_Y 394                // the launcher's exit strip is the bottom 24 px: no button below this
 #define FOOTER_H TITLE_BTN_SIZE
-#define BTN_W 72
+#define BTN_W 80  // fits the Polish captions ("MIESIĄC", "POBIERZ")
 #define BTN_GAP 6
 #define FOOTER_W (3 * BTN_W + 2 * BTN_GAP)
 #define LINE_MARGIN 12              // distance from the glass edge for the footer lines
 #define NEXT_LINE_H 23              // line height of UI_FONT_M
 #define SMALL_LINE_H 17
-#define FEED_HEAD 32
-#define FEED_HINT 56
+#define FEED_HEAD 48
+#define FEED_HINT 72
 #define STEP_NEXT 1
 #define STEP_PREV (-1)
 
@@ -93,16 +93,16 @@ static void feed_check(const calfeed_status_t *st, feed_note_t *n)
     n->problem = true;
     n->hint[0] = 0;
     if (!st->enabled) {
-        strlcpy(n->head, "Sync is off", sizeof(n->head));
-        strlcpy(n->hint, "Turn it on in Settings > Calendar", sizeof(n->hint));
+        strlcpy(n->head, TR("Sync is off", "Synchronizacja wyłączona"), sizeof(n->head));
+        strlcpy(n->hint, TR("Turn it on in Settings > Calendar", "Włącz w Ustawienia > Kalendarz"), sizeof(n->hint));
     } else if (!cfg.url[0][0] && !cfg.url[1][0]) {
-        strlcpy(n->head, "No calendar link", sizeof(n->head));
-        strlcpy(n->hint, "Add the iCal URL in Settings > Calendar", sizeof(n->hint));
+        strlcpy(n->head, TR("No calendar link", "Brak linku do kalendarza"), sizeof(n->head));
+        strlcpy(n->hint, TR("Add the iCal URL in Settings > Calendar", "Dodaj adres iCal w Ustawienia > Kalendarz"), sizeof(n->hint));
     } else if (!st->last_sync && st->last_error[0]) {
-        strlcpy(n->head, "Sync failed", sizeof(n->head));
+        strlcpy(n->head, TR("Sync failed", "Błąd synchronizacji"), sizeof(n->head));
         strlcpy(n->hint, st->last_error, sizeof(n->hint));
     } else if (!st->last_sync) {
-        strlcpy(n->head, "Waiting for the first sync...", sizeof(n->head));
+        strlcpy(n->head, TR("Waiting for the first sync...", "Czekam na pierwszą synchronizację..."), sizeof(n->head));
     } else {
         n->problem = false;
     }
@@ -112,7 +112,7 @@ static void feed_check(const calfeed_status_t *st, feed_note_t *n)
 static void set_title(void)
 {
     char t[CALUI_TEXT], u[CALUI_TEXT];
-    if (s_view == CAL_VIEW_MONTH) snprintf(t, sizeof(t), "%.3s %d", cal_month_name(s_month.mon), s_month.year);
+    if (s_view == CAL_VIEW_MONTH) snprintf(t, sizeof(t), "%s %d", i18n_month(s_month.mon, true), s_month.year);
     else cal_fmt_date(t, sizeof(t), cal_date_start(s_day));
     ui_theme_upper(t, u, sizeof(u));
     cal_set_text(s_title, u);
@@ -123,18 +123,18 @@ static void update_sync_line(const calfeed_status_t *st)
     char b[CALUI_TEXT] = "";
     uint32_t col = UI_COL_MUTED;
     if (s_sync_pending) {
-        strlcpy(b, "Syncing...", sizeof(b));
+        strlcpy(b, TR("Syncing...", "Synchronizuję..."), sizeof(b));
     } else if (st->last_sync) {
         char hm[16];
         cal_fmt_time(hm, sizeof(hm), st->last_sync, s_data.h24);
         if (st->last_error[0]) {   // the cache is older than the last attempt
-            snprintf(b, sizeof(b), "Synced %.8s, %.22s", hm, st->last_error);  // precisions keep the line inside CALUI_TEXT
+            snprintf(b, sizeof(b), TR("Synced %.8s, %.22s", "Pobrano %.8s, %.22s"), hm, st->last_error);  // precisions keep the line inside CALUI_TEXT
             col = UI_COL_AMBER;
         } else {
-            snprintf(b, sizeof(b), "Synced %s", hm);
+            snprintf(b, sizeof(b), TR("Synced %s", "Pobrano %s"), hm);
         }
     } else if (st->enabled) {
-        strlcpy(b, "Not synced yet", sizeof(b));
+        strlcpy(b, TR("Not synced yet", "Jeszcze bez synchronizacji"), sizeof(b));
     }
     cal_set_label(s_sync, b, col);
 }
@@ -144,7 +144,7 @@ static void update_footer(const calfeed_status_t *st, bool time_ok, const feed_n
     char head[CALUI_TEXT], detail[CALUI_TEXT] = "";
     uint32_t col = UI_COL_AMBER;
     if (!time_ok) {
-        strlcpy(head, "Waiting for the time...", sizeof(head));
+        strlcpy(head, TR("Waiting for the time...", "Czekam na ustawienie czasu..."), sizeof(head));
         col = UI_COL_MUTED;
     } else if (note->problem) {
         strlcpy(head, note->head, sizeof(head));
@@ -162,7 +162,7 @@ static const char *empty_text(void)
 {
     if (s_empty[0]) return s_empty;
     const bool covered = cal_data_covers(&s_data, cal_date_start(s_day), cal_date_start(cal_date_add_days(s_day, 1)));
-    return covered ? "No events" : "This day is outside the synced range";
+    return covered ? TR("No events", "Brak wydarzeń") : TR("This day is outside the synced range", "Ten dzień jest poza zakresem synchronizacji");
 }
 
 static void redraw(void)
@@ -385,9 +385,9 @@ static void build_footer(lv_obj_t *scr)
     lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(row, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(row, BTN_GAP, 0);
-    s_btn_month = make_button(row, "Month", BTN_W, month_cb, 0);
-    make_button(row, "Today", BTN_W, today_cb, 0);
-    make_button(row, "Sync", BTN_W, sync_cb, 0);
+    s_btn_month = make_button(row, TR("Month", "Miesiąc"), BTN_W, month_cb, 0);
+    make_button(row, TR("Today", "Dziś"), BTN_W, today_cb, 0);
+    make_button(row, TR("Sync", "Pobierz"), BTN_W, sync_cb, 0);
     lv_obj_add_flag(s_btn_month, LV_OBJ_FLAG_HIDDEN);   // the month view is the first one
 }
 
@@ -400,7 +400,7 @@ static void calendar_create(lv_obj_t *scr)
     s_data.ev = heap_caps_calloc(CAL_CACHE_EVENTS, sizeof(*s_data.ev), MALLOC_CAP_SPIRAM);
     if (!s_data.ev || !cal_month_create(scr, on_day) || !cal_day_create(scr, on_event)) {
         lv_obj_t *l = cal_label(scr, UI_FONT_S, UI_COL_AMBER, 0);
-        lv_label_set_text(l, "Out of memory");
+        lv_label_set_text(l, TR("Out of memory", "Brak pamięci"));
         lv_obj_center(l);
         return;   // no timer: nothing to refresh
     }
@@ -422,4 +422,4 @@ static void calendar_destroy(void)
     s_title = s_next_main = s_next_sub = s_sync = s_btn_month = NULL;
 }
 
-const app_t APP_CALENDAR = {.name = "Calendar", .icon = LV_SYMBOL_LIST, .color = 0x3b82f6, .create = calendar_create, .destroy = calendar_destroy};
+const app_t APP_CALENDAR = {.name = "Calendar", .name_pl = "Kalendarz", .icon = LV_SYMBOL_LIST, .color = 0x3b82f6, .create = calendar_create, .destroy = calendar_destroy};

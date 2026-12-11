@@ -11,43 +11,49 @@
 #define SECONDS_PER_MIN 60
 
 typedef struct {
-    const char *label;
+    const char *label[LANG_COUNT];
     size_t off;                  // offsetof(meteo_cfg_t, field), all fields are uint8_t
-    const char *const *names;    // one per choice
+    const char *const (*names)[LANG_COUNT];  // one pair per choice
     const uint8_t *values;       // value of each choice, NULL = the value is the index
     uint8_t n;
 } cycle_def_t;
 
 typedef struct {
-    const char *label;
+    const char *label[LANG_COUNT];
     size_t off;
 } switch_def_t;
 
 static const uint8_t REFRESH_VALUES[] = {10, 15, 20, 30, 60};
-static const char *const REFRESH_NAMES[] = {"10 min", "15 min", "20 min", "30 min", "60 min"};
-static const char *const TEMP_NAMES[METEO_TEMP_COUNT] = {"Celsius", "Fahrenheit"};
-static const char *const WIND_NAMES[METEO_WIND_COUNT] = {"km/h", "m/s", "knots", "mph"};
-static const char *const PRESS_NAMES[METEO_PRESS_COUNT] = {"hPa", "inHg"};
-static const char *const WIDGET_NAMES[METEO_WIDGET_COUNT] = {"Off", "Temperature", "Temp + wind"};
+static const char *const REFRESH_NAMES[][LANG_COUNT] = {
+    I18N_PAIR("10 min", "10 min"), I18N_PAIR("15 min", "15 min"), I18N_PAIR("20 min", "20 min"), I18N_PAIR("30 min", "30 min"),
+    I18N_PAIR("60 min", "60 min")};
+static const char *const TEMP_NAMES[METEO_TEMP_COUNT][LANG_COUNT] = {
+    I18N_PAIR("Celsius", "Celsjusz"), I18N_PAIR("Fahrenheit", "Fahrenheit")};
+static const char *const WIND_NAMES[METEO_WIND_COUNT][LANG_COUNT] = {
+    I18N_PAIR("km/h", "km/h"), I18N_PAIR("m/s", "m/s"), I18N_PAIR("knots", "węzły"), I18N_PAIR("mph", "mph")};
+static const char *const PRESS_NAMES[METEO_PRESS_COUNT][LANG_COUNT] = {
+    I18N_PAIR("hPa", "hPa"), I18N_PAIR("inHg", "inHg")};
+static const char *const WIDGET_NAMES[METEO_WIDGET_COUNT][LANG_COUNT] = {
+    I18N_PAIR("Off", "Wył."), I18N_PAIR("Temperature", "Temperatura"), I18N_PAIR("Temp + wind", "Temp. + wiatr")};
 
 #define N_OF(a) ((uint8_t)(sizeof(a) / sizeof((a)[0])))
 // the row index travels in the action id (A_METEO_CYCLE), so it indexes this table in set_meteo_cycle()
 static const cycle_def_t CYCLES[] = {
-    {"Refresh every", offsetof(meteo_cfg_t, refresh_min), REFRESH_NAMES, REFRESH_VALUES, N_OF(REFRESH_VALUES)},
-    {"Temperature", offsetof(meteo_cfg_t, unit_temp), TEMP_NAMES, NULL, METEO_TEMP_COUNT},
-    {"Wind", offsetof(meteo_cfg_t, unit_wind), WIND_NAMES, NULL, METEO_WIND_COUNT},
-    {"Pressure", offsetof(meteo_cfg_t, unit_press), PRESS_NAMES, NULL, METEO_PRESS_COUNT},
-    {"Radar widget", offsetof(meteo_cfg_t, radar_widget), WIDGET_NAMES, NULL, METEO_WIDGET_COUNT},
+    {I18N_PAIR("Refresh every", "Odświeżaj co"), offsetof(meteo_cfg_t, refresh_min), REFRESH_NAMES, REFRESH_VALUES, N_OF(REFRESH_VALUES)},
+    {I18N_PAIR("Temperature", "Temperatura"), offsetof(meteo_cfg_t, unit_temp), TEMP_NAMES, NULL, METEO_TEMP_COUNT},
+    {I18N_PAIR("Wind", "Wiatr"), offsetof(meteo_cfg_t, unit_wind), WIND_NAMES, NULL, METEO_WIND_COUNT},
+    {I18N_PAIR("Pressure", "Ciśnienie"), offsetof(meteo_cfg_t, unit_press), PRESS_NAMES, NULL, METEO_PRESS_COUNT},
+    {I18N_PAIR("Radar widget", "Widżet na radarze"), offsetof(meteo_cfg_t, radar_widget), WIDGET_NAMES, NULL, METEO_WIDGET_COUNT},
 };
 #define CYCLE_N ((int)N_OF(CYCLES))
 
 enum { SWF_ENABLED, SWF_SAVER, SWF_WIND_RING, SWF_RAIN_ALERT, SWF_AQI };  // indexes into SWITCHES (carried by SW_METEO)
 static const switch_def_t SWITCHES[] = {
-    [SWF_ENABLED] = {"Weather", offsetof(meteo_cfg_t, enabled)},
-    [SWF_SAVER] = {"In the screensaver", offsetof(meteo_cfg_t, radar_widget_saver)},
-    [SWF_WIND_RING] = {"Wind arrow on the edge", offsetof(meteo_cfg_t, wind_ring)},
-    [SWF_RAIN_ALERT] = {"Rain alert", offsetof(meteo_cfg_t, rain_alert)},
-    [SWF_AQI] = {"Air quality", offsetof(meteo_cfg_t, aqi_on)},
+    [SWF_ENABLED] = {I18N_PAIR("Weather", "Pogoda"), offsetof(meteo_cfg_t, enabled)},
+    [SWF_SAVER] = {I18N_PAIR("In the screensaver", "W wygaszaczu"), offsetof(meteo_cfg_t, radar_widget_saver)},
+    [SWF_WIND_RING] = {I18N_PAIR("Wind arrow on the edge", "Strzałka wiatru na brzegu"), offsetof(meteo_cfg_t, wind_ring)},
+    [SWF_RAIN_ALERT] = {I18N_PAIR("Rain alert", "Ostrzeżenie o deszczu"), offsetof(meteo_cfg_t, rain_alert)},
+    [SWF_AQI] = {I18N_PAIR("Air quality", "Jakość powietrza"), offsetof(meteo_cfg_t, aqi_on)},
 };
 #define SWITCH_N ((int)N_OF(SWITCHES))
 
@@ -106,8 +112,8 @@ void set_meteo_live_text(char *b, size_t n)
     }
     int64_t min = ((int64_t)time(NULL) - st.last_ok) / SECONDS_PER_MIN;
     if (min < 0) min = 0;  // the clock was corrected after the download
-    if (min == 0) snprintf(b, n, "Updated just now");
-    else snprintf(b, n, "Updated %d min ago", (int)min);
+    if (min == 0) snprintf(b, n, "%s", TR("Updated just now", "Zaktualizowano przed chwilą"));
+    else snprintf(b, n, TR("Updated %d min ago", "Zaktualizowano %d min temu"), (int)min);
     if (st.last_err[0]) {
         const size_t len = strlen(b);
         snprintf(b + len, n - len, "\n%s", st.last_err);
@@ -119,18 +125,18 @@ void set_page_meteo(void)
     meteo_cfg_t c;
     meteo_cfg_get(&c);
     row_back();
-    row_switch(SWITCHES[SWF_ENABLED].label, SW_METEO | (SWF_ENABLED << 8), c.enabled != 0);
+    row_switch(i18n_pick(SWITCHES[SWF_ENABLED].label), SW_METEO | (SWF_ENABLED << 8), c.enabled != 0);
     if (c.enabled) {
         for (int i = 0; i < CYCLE_N; i++) {
             const cycle_def_t *d = &CYCLES[i];
-            row_text(d->label, d->names[choice_index(d, *field(&c, d->off))], A_METEO_CYCLE | (i << 8));
+            row_text(i18n_pick(d->label), i18n_pick(d->names[choice_index(d, *field(&c, d->off))]), A_METEO_CYCLE | (i << 8));
         }
-        row_switch(SWITCHES[SWF_SAVER].label, SW_METEO | (SWF_SAVER << 8), c.radar_widget_saver != 0);
-        row_switch(SWITCHES[SWF_WIND_RING].label, SW_METEO | (SWF_WIND_RING << 8), c.wind_ring != 0);
-        row_switch(SWITCHES[SWF_RAIN_ALERT].label, SW_METEO | (SWF_RAIN_ALERT << 8), c.rain_alert != 0);
-        if (c.rain_alert) row_slider("Rain threshold", SL_METEO_RAIN, METEO_RAIN_MM10_MIN, METEO_RAIN_MM10_MAX, c.rain_alert_mm10);
-        row_switch(SWITCHES[SWF_AQI].label, SW_METEO | (SWF_AQI << 8), c.aqi_on != 0);
-        row_text("Refresh now", "", A_METEO_NOW);
+        row_switch(i18n_pick(SWITCHES[SWF_SAVER].label), SW_METEO | (SWF_SAVER << 8), c.radar_widget_saver != 0);
+        row_switch(i18n_pick(SWITCHES[SWF_WIND_RING].label), SW_METEO | (SWF_WIND_RING << 8), c.wind_ring != 0);
+        row_switch(i18n_pick(SWITCHES[SWF_RAIN_ALERT].label), SW_METEO | (SWF_RAIN_ALERT << 8), c.rain_alert != 0);
+        if (c.rain_alert) row_slider(TR("Rain threshold", "Próg opadów"), SL_METEO_RAIN, METEO_RAIN_MM10_MIN, METEO_RAIN_MM10_MAX, c.rain_alert_mm10);
+        row_switch(i18n_pick(SWITCHES[SWF_AQI].label), SW_METEO | (SWF_AQI << 8), c.aqi_on != 0);
+        row_text(TR("Refresh now", "Odśwież teraz"), "", A_METEO_NOW);
     }
     set_add_live(UI_COL_MUTED);
 }

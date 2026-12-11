@@ -39,6 +39,18 @@ static const char *const k_month_abbr[N_MONTHS][LANG_COUNT] = {
     I18N_PAIR("Sep", "wrz"), I18N_PAIR("Oct", "paź"), I18N_PAIR("Nov", "lis"), I18N_PAIR("Dec", "gru"),
 };
 
+// Non-ASCII code points of the UI fonts: the ranges of tools/build_fonts.ps1 plus the degree sign of the built-in Montserrat.
+static const struct { uint16_t lo, hi; } k_font_cp[] = {
+    {0xB0, 0xB0}, {0xD3, 0xD3}, {0xF3, 0xF3}, {0x104, 0x107}, {0x118, 0x119}, {0x141, 0x144}, {0x15A, 0x15B}, {0x179, 0x17C},
+};
+
+bool i18n_font_has(uint32_t cp)
+{
+    for (size_t i = 0; i < sizeof(k_font_cp) / sizeof(k_font_cp[0]); i++)
+        if (cp >= k_font_cp[i].lo && cp <= k_font_cp[i].hi) return true;
+    return false;
+}
+
 const char *i18n_pick(const char *const row[LANG_COUNT])
 {
     if (!row) return "";

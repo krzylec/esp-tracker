@@ -81,7 +81,12 @@ void row_heading(const char *text)
     lv_obj_set_style_pad_top(l, 8, 0);
 }
 
-void row_back(void) { row_text(LV_SYMBOL_LEFT "  Back", "", A_BACK); }
+void row_back(void)
+{
+    char b[32];
+    snprintf(b, sizeof(b), LV_SYMBOL_LEFT "  %s", TR("Back", "Wstecz"));
+    row_text(b, "", A_BACK);
+}
 
 void row_slider(const char *label, int id, int mn, int mx, int val)
 {

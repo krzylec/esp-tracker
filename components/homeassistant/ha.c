@@ -15,6 +15,7 @@
 #include "freertos/task.h"
 #include "nvs.h"
 #include "nvs_flash.h"
+#include "i18n.h"
 
 static const char *TAG = "ha";
 #define NS "tracker"
@@ -477,12 +478,11 @@ static void do_level(const char *id, int pct)
 }
 
 // ---------- blocking jobs for the panel ----------
-// Folds the Polish letters the UI font cannot show; every other non-ASCII character becomes '?'.
-static void ascii_fold(char *dst, size_t n, const char *src)
+// Keeps the letters the UI fonts draw (i18n_font_has: Polish), folds a few others to ASCII; any other non-ASCII character
+// becomes '?'.
+static void font_fold(char *dst, size_t n, const char *src)
 {
     static const struct { uint16_t cp; char c; } MAP[] = {
-        {0x105, 'a'}, {0x107, 'c'}, {0x119, 'e'}, {0x142, 'l'}, {0x144, 'n'}, {0xF3, 'o'}, {0x15B, 's'}, {0x17A, 'z'}, {0x17C, 'z'},
-        {0x104, 'A'}, {0x106, 'C'}, {0x118, 'E'}, {0x141, 'L'}, {0x143, 'N'}, {0xD3, 'O'}, {0x15A, 'S'}, {0x179, 'Z'}, {0x17B, 'Z'},
         {0xE4, 'a'}, {0xF6, 'o'}, {0xFC, 'u'}, {0xC4, 'A'}, {0xD6, 'O'}, {0xDC, 'U'}, {0xDF, 's'},
         {0xFF08, '('}, {0xFF09, ')'}};
     size_t k = 0;
@@ -497,6 +497,12 @@ static void ascii_fold(char *dst, size_t n, const char *src)
         uint32_t cp = extra == 1 ? (*s & 0x1F) : extra == 2 ? (*s & 0x0F) : extra == 3 ? (*s & 0x07) : 0;
         s++;
         for (int i = 0; i < extra && (*s & 0xC0) == 0x80; i++, s++) cp = (cp << 6) | (*s & 0x3F);
+        if (i18n_font_has(cp)) {  // all of them are below U+0800: two UTF-8 bytes
+            if (k + 2 >= n) break;
+            dst[k++] = (char)(0xC0 | (cp >> 6));
+            dst[k++] = (char)(0x80 | (cp & 0x3F));
+            continue;
+        }
         char c = '?';
         for (size_t m = 0; m < sizeof(MAP) / sizeof(MAP[0]); m++)
             if (MAP[m].cp == cp) { c = MAP[m].c; break; }
@@ -580,7 +586,7 @@ static void do_discover(uint32_t seq)
             if (strcmp(dom, ORDER[d])) continue;
             xSemaphoreTake(s_mx, portMAX_DELAY);
             strlcpy(s_jres.lights[n].id, id->valuestring, sizeof(s_jres.lights[n].id));
-            ascii_fold(s_jres.lights[n].name, sizeof(s_jres.lights[n].name), cJSON_IsString(nm) ? nm->valuestring : id->valuestring);
+            font_fold(s_jres.lights[n].name, sizeof(s_jres.lights[n].name), cJSON_IsString(nm) ? nm->valuestring : id->valuestring);
             if (!s_jres.lights[n].name[0]) strlcpy(s_jres.lights[n].name, id->valuestring, sizeof(s_jres.lights[n].name));
             xSemaphoreGive(s_mx);
             n++;

@@ -81,13 +81,12 @@ static bool s_refreshing;
 static uint32_t s_refresh_gen, s_refresh_t0;
 
 // European AQI bands: upper bound (inclusive) of the band, colour, name
-static const struct { int16_t max; uint32_t col; const char *name; } AQI_BANDS[] = {
-    {20, 0x50f0e6, "Good"}, {40, 0x50ccaa, "Fair"}, {60, 0xf0e641, "Moderate"},
-    {80, 0xff5050, "Poor"}, {100, 0x960032, "Very poor"}, {INT16_MAX, 0x7d2181, "Extremely poor"},
+static const struct { int16_t max; uint32_t col; const char *name[LANG_COUNT]; } AQI_BANDS[] = {
+    {20, 0x50f0e6, I18N_PAIR("Good", "Bardzo dobra")}, {40, 0x50ccaa, I18N_PAIR("Fair", "Dobra")},
+    {60, 0xf0e641, I18N_PAIR("Moderate", "Umiarkowana")}, {80, 0xff5050, I18N_PAIR("Poor", "Zła")},
+    {100, 0x960032, I18N_PAIR("Very poor", "Bardzo zła")}, {INT16_MAX, 0x7d2181, I18N_PAIR("Extremely poor", "Skrajnie zła")},
 };
 #define AQI_BANDS_N ((int)(sizeof(AQI_BANDS) / sizeof(AQI_BANDS[0])))
-
-static const char *const WEEKDAY[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
 
 // ---------- helpers ----------
 static void set_vis(lv_obj_t *o, bool v)
@@ -218,10 +217,10 @@ static void age_text(char *buf, size_t n)
     if (age < 0) age = 0;
     const int min = (int)(age / 60);
     char when[32];
-    if (min < 1) snprintf(when, sizeof(when), "just now");
-    else if (min < 120) snprintf(when, sizeof(when), "%d min ago", min);
-    else snprintf(when, sizeof(when), "%d h ago", min / 60);
-    snprintf(buf, n, "%supdated %s", meteo_is_stale(s_d) ? "Old data: " : "", when);
+    if (min < 1) snprintf(when, sizeof(when), "%s", TR("just now", "przed chwilą"));
+    else if (min < 120) snprintf(when, sizeof(when), TR("%d min ago", "%d min temu"), min);
+    else snprintf(when, sizeof(when), TR("%d h ago", "%d godz. temu"), min / 60);
+    snprintf(buf, n, TR("%supdated %s", "%saktualizacja %s"), meteo_is_stale(s_d) ? TR("Old data: ", "Stare dane, ") : "", when);
 }
 
 static void draw_now_wind(lv_layer_t *l, const meteo_now_t *n, bool stale)
@@ -229,7 +228,7 @@ static void draw_now_wind(lv_layer_t *l, const meteo_now_t *n, bool stale)
     char w[24], g[24], row[64];
     meteo_fmt_wind(w, sizeof(w), n->wind_kmh10);
     meteo_fmt_wind(g, sizeof(g), n->gust_kmh10);
-    if (n->gust_kmh10 > n->wind_kmh10) snprintf(row, sizeof(row), "%s  gust %s", w, g);
+    if (n->gust_kmh10 > n->wind_kmh10) snprintf(row, sizeof(row), TR("%s  gust %s", "%s  porywy %s"), w, g);
     else snprintf(row, sizeof(row), "%s", w);
     const int tw = text_w(row, UI_FONT_M);
     const int x0 = SCR_CX - (2 * ARROW_R + TEXT_GAP + tw) / 2;
@@ -252,15 +251,15 @@ static void draw_now(lv_layer_t *l)
     const meteo_now_t *n = &s_d->now;
     const bool stale = meteo_is_stale(s_d);
     char b[64], t[16];
-    txt_c(l, meteo_code_text(n->code), NOW_DESC_Y, UI_FONT_M, 0xffffff);
+    txt_c(l, meteo_code_label(n->code), NOW_DESC_Y, UI_FONT_M, 0xffffff);
     wx_icon_draw(l, meteo_code_icon(n->code, n->is_day != 0), SCR_CX, NOW_ICON_Y, NOW_ICON_SIZE, stale ? STALE_ICON_PCT : 100);
     draw_now_temp_suffix(l, stale);
     meteo_fmt_temp(t, sizeof(t), n->feels_c10);
-    snprintf(b, sizeof(b), "Feels like %s %s", t, meteo_temp_unit());
+    snprintf(b, sizeof(b), TR("Feels like %s %s", "Odczuwalna %s %s"), t, meteo_temp_unit());
     txt_c(l, b, NOW_FEELS_Y, UI_FONT_M, MUTED);
     draw_now_wind(l, n, stale);
     meteo_fmt_press(t, sizeof(t), n->press_hpa10);
-    snprintf(b, sizeof(b), "Humidity %d%%   %s", n->rh, t);
+    snprintf(b, sizeof(b), TR("Humidity %d%%   %s", "Wilgotność %d%%   %s"), n->rh, t);
     txt_c(l, b, NOW_RH_Y, UI_FONT_M, MUTED);
     const int nd = s_d->n_days > METEO_DAYS ? METEO_DAYS : s_d->n_days;
     bool is_today;
@@ -269,10 +268,10 @@ static void draw_now(lv_layer_t *l)
         char rise[8], set[8];
         fmt_hm(rise, sizeof(rise), s_d->day[di].sunrise);
         fmt_hm(set, sizeof(set), s_d->day[di].sunset);
-        snprintf(b, sizeof(b), "Sunrise %s   Sunset %s", rise, set);
+        snprintf(b, sizeof(b), TR("Sunrise %s   Sunset %s", "Wschód %s   Zachód %s"), rise, set);
         txt_c(l, b, NOW_SUN_Y, UI_FONT_S, 0xffc83d);
     }
-    if (s_refreshing) txt_c(l, "Refreshing...", NOW_AGE_Y, UI_FONT_S, ACCENT);
+    if (s_refreshing) txt_c(l, TR("Refreshing...", "Odświeżanie..."), NOW_AGE_Y, UI_FONT_S, ACCENT);
     else { age_text(b, sizeof(b)); txt_c(l, b, NOW_AGE_Y, UI_FONT_S, stale ? GREY : MUTED); }
 }
 
@@ -328,7 +327,7 @@ static void draw_hours(lv_layer_t *l)
     const int first = first_hour(total, (int64_t)time(NULL));
     const int n = total - first;
     const meteo_hour_t *h = &s_d->hour[first];
-    if (n < 2) { txt_c(l, "No hourly data", 233, UI_FONT_M, MUTED); return; }
+    if (n < 2) { txt_c(l, TR("No hourly data", "Brak danych godzinowych"), 233, UI_FONT_M, MUTED); return; }
     int mn = INT16_MAX, mx = INT16_MIN;
     for (int i = 0; i < n; i++) {
         if (h[i].temp_c10 < mn) mn = h[i].temp_c10;
@@ -337,14 +336,14 @@ static void draw_hours(lv_layer_t *l)
     char lo[12], hi[12], b[48];
     meteo_fmt_temp(lo, sizeof(lo), mn);
     meteo_fmt_temp(hi, sizeof(hi), mx);
-    txt_c(l, "Next 24 hours", 70, UI_FONT_M, 0xffffff);
-    snprintf(b, sizeof(b), "Min %s   Max %s %s", lo, hi, meteo_temp_unit());
+    txt_c(l, TR("Next 24 hours", "Najbliższe 24 godz."), 70, UI_FONT_M, 0xffffff);
+    snprintf(b, sizeof(b), TR("Min %s   Max %s %s", "Min %s   Maks. %s %s"), lo, hi, meteo_temp_unit());
     txt_c(l, b, 104, UI_FONT_S, WARM);
     if (mx - mn < CH_MIN_SPAN10) mx = mn + CH_MIN_SPAN10;
     hours_bars(l, h, n);
     hours_line(l, h, n, mn, mx);
     hours_labels(l, h, n);
-    txt_c(l, "Bars: chance of rain", CH_BASE + 46, UI_FONT_S, RAIN_BLUE);
+    txt_c(l, TR("Bars: chance of rain", "Słupki: szansa na deszcz"), CH_BASE + 46, UI_FONT_S, RAIN_BLUE);
 }
 
 // ---------- page 3: Days ----------
@@ -352,8 +351,8 @@ static void day_name(char *buf, size_t n, const meteo_day_t *d, bool today)
 {
     time_t tt = (time_t)d->day;
     struct tm tm;
-    if (today) snprintf(buf, n, "Today");
-    else if (localtime_r(&tt, &tm)) snprintf(buf, n, "%s", WEEKDAY[tm.tm_wday % 7]);
+    if (today) snprintf(buf, n, "%s", TR("Today", "Dziś"));
+    else if (localtime_r(&tt, &tm)) snprintf(buf, n, "%s", i18n_weekday(tm.tm_wday, true));
     else snprintf(buf, n, "-");
 }
 
@@ -362,7 +361,7 @@ static void draw_days(lv_layer_t *l)
     const int total = s_d->n_days > METEO_DAYS ? METEO_DAYS : s_d->n_days;
     bool is_today;
     const int first = today_index(total, (int64_t)time(NULL), &is_today);
-    if (first >= total) { txt_c(l, "No daily data", 233, UI_FONT_M, MUTED); return; }
+    if (first >= total) { txt_c(l, TR("No daily data", "Brak danych dziennych"), 233, UI_FONT_M, MUTED); return; }
     for (int i = first; i < total; i++) {
         const meteo_day_t *d = &s_d->day[i];
         const bool today = is_today && i == first;
@@ -409,19 +408,19 @@ static void draw_rain(lv_layer_t *l)
     const int off = rain_offset((int64_t)time(NULL));
     uint16_t peak = 0;
     for (int i = off; i < METEO_RAIN15; i++) if (s_d->rain.mm10[i] > peak) peak = s_d->rain.mm10[i];
-    txt_c(l, "Rain, next 2 hours", 70, UI_FONT_M, 0xffffff);
+    txt_c(l, TR("Rain, next 2 hours", "Deszcz w ciągu 2 godz."), 70, UI_FONT_M, 0xffffff);
     const int total = METEO_RAIN15 * (RAIN_BAR_W + RAIN_BAR_GAP) - RAIN_BAR_GAP, x0 = SCR_CX - total / 2;
-    if (off >= METEO_RAIN15) txt_c(l, "No rain data", 135, UI_FONT_M, MUTED);
-    else if (peak == 0) txt_c(l, "No rain expected", 135, UI_FONT_M, GOOD_GREEN);
+    if (off >= METEO_RAIN15) txt_c(l, TR("No rain data", "Brak danych o deszczu"), 135, UI_FONT_M, MUTED);
+    else if (peak == 0) txt_c(l, TR("No rain expected", "Bez deszczu"), 135, UI_FONT_M, GOOD_GREEN);
     else {
         const int scale = peak < RAIN_MIN_SCALE_MM10 ? RAIN_MIN_SCALE_MM10 : peak;
         rain_bars(l, off, x0, scale);
         char b[40];
-        snprintf(b, sizeof(b), "Scale: up to %d.%d mm per 15 min", scale / 10, scale % 10);
+        snprintf(b, sizeof(b), TR("Scale: up to %d.%d mm per 15 min", "Skala: do %d.%d mm na 15 min"), scale / 10, scale % 10);
         txt_c(l, b, RAIN_BASE_Y + 36, UI_FONT_S, MUTED);
     }
     seg(l, x0, RAIN_BASE_Y + 3, x0 + total, RAIN_BASE_Y + 3, 1, 0x2a313b);
-    txt(l, "now", x0, x0 + 60, RAIN_BASE_Y + 16, UI_FONT_S, MUTED, LV_TEXT_ALIGN_LEFT);
+    txt(l, TR("now", "teraz"), x0, x0 + 60, RAIN_BASE_Y + 16, UI_FONT_S, MUTED, LV_TEXT_ALIGN_LEFT);
     const int x1h = x0 + 4 * (RAIN_BAR_W + RAIN_BAR_GAP) - RAIN_BAR_GAP / 2;
     txt(l, "+1 h", x1h - 30, x1h + 30, RAIN_BASE_Y + 16, UI_FONT_S, MUTED, LV_TEXT_ALIGN_CENTER);
 }
@@ -436,16 +435,16 @@ static int aqi_band(int aqi)
 static void draw_air(lv_layer_t *l)
 {
     if (s_d->aqi == METEO_AQI_NONE) {
-        txt_c(l, "Air quality is off", 270, UI_FONT_M, MUTED);
-        txt_c(l, "(Weather settings)", 298, UI_FONT_S, GREY);
+        txt_c(l, TR("Air quality is off", "Jakość powietrza wyłączona"), 270, UI_FONT_M, MUTED);
+        txt_c(l, TR("(Weather settings)", "(Ustawienia pogody)"), 298, UI_FONT_S, GREY);
         return;
     }
     const int band = aqi_band(s_d->aqi);
     char b[48];
-    txt_c(l, "Air quality (EAQI)", 240, UI_FONT_S, MUTED);
+    txt_c(l, TR("Air quality (EAQI)", "Jakość powietrza (EAQI)"), 240, UI_FONT_S, MUTED);
     snprintf(b, sizeof(b), "%d", s_d->aqi);
     txt(l, b, SCR_CX - 160, SCR_CX - 10, 285, UI_FONT_XL, AQI_BANDS[band].col, LV_TEXT_ALIGN_RIGHT);
-    txt(l, AQI_BANDS[band].name, SCR_CX + 10, SCR_CX + 180, 285, UI_FONT_M, AQI_BANDS[band].col, LV_TEXT_ALIGN_LEFT);
+    txt(l, i18n_pick(AQI_BANDS[band].name), SCR_CX + 10, SCR_CX + 180, 285, UI_FONT_M, AQI_BANDS[band].col, LV_TEXT_ALIGN_LEFT);
     for (int i = 0; i < AQI_BANDS_N; i++)
         fill_rect(l, AQI_BAR_X + i * AQI_SEG_W, AQI_BAR_Y, AQI_BAR_X + (i + 1) * AQI_SEG_W - 3, AQI_BAR_Y + 7, AQI_BANDS[i].col,
                   i == band ? LV_OPA_COVER : LV_OPA_40, 3);
@@ -476,7 +475,7 @@ static void canvas_cb(lv_event_t *e)
     if (!s_d || !s_d->valid) {
         lv_draw_label_dsc_t d;
         lv_draw_label_dsc_init(&d);
-        d.text = s_d ? meteo_reason() : "No memory";
+        d.text = s_d ? meteo_reason() : TR("No memory", "Brak pamięci");
         d.text_local = 1;
         d.font = UI_FONT_M;
         d.color = lv_color_hex(MUTED);
@@ -646,5 +645,5 @@ static void weather_destroy(void)
     s_refreshing = false;
 }
 
-const app_t APP_WEATHER = {.name = "Weather", .icon = LV_SYMBOL_IMAGE, .color = ACCENT, .create = weather_create,
+const app_t APP_WEATHER = {.name = "Weather", .name_pl = "Pogoda", .icon = LV_SYMBOL_IMAGE, .color = ACCENT, .create = weather_create,
                            .destroy = weather_destroy, .draw_icon = wx_tile_icon_draw};

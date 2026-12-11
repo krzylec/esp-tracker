@@ -91,7 +91,7 @@ static void connect_to(const char *ssid, const char *pass)
 static void pass_connect_cb(lv_event_t *e)
 {
     const char *t = g_set.ta ? lv_textarea_get_text(g_set.ta) : "";
-    if (strlen(t) < PASS_MIN) { set_title("Min 8 characters", UI_COL_AMBER); return; }
+    if (strlen(t) < PASS_MIN) { set_title(TR("Min 8 characters", "Min. 8 znaków"), UI_COL_AMBER); return; }
     if (s_job_busy) return;
     char pw[65];
     strlcpy(pw, t, sizeof(pw));
@@ -112,7 +112,7 @@ void set_page_pass(void)
     lv_textarea_set_one_line(ta, true);
     lv_textarea_set_password_mode(ta, true);
     lv_textarea_set_max_length(ta, 63);
-    lv_textarea_set_placeholder_text(ta, "Password");
+    lv_textarea_set_placeholder_text(ta, TR("Password", "Hasło"));
     lv_obj_set_style_text_font(ta, UI_FONT_S, 0);
     ui_theme_textarea(ta);
     set_extra_add(ta);
@@ -125,8 +125,8 @@ void set_page_pass(void)
     lv_keyboard_set_textarea(kb, ta);
     lv_obj_add_event_cb(kb, pass_connect_cb, LV_EVENT_READY, NULL);
     set_extra_add(kb);
-    set_button("Cancel", -70, 148, pass_cancel_cb, false);
-    set_button("Connect", 70, 148, pass_connect_cb, true);
+    set_button(TR("Cancel", "Anuluj"), -70, 148, pass_cancel_cb, false);
+    set_button(TR("Connect", "Połącz"), 70, 148, pass_connect_cb, true);
 }
 
 // ---------- pages ----------
@@ -134,26 +134,26 @@ void set_page_wifi(void)
 {
     row_back();
     set_add_live(UI_COL_PHOSPHOR);
-    row_text("Scan for networks", ">", A_SCAN);
-    row_text("Phone setup (QR code)", ">", A_PHONE);
+    row_text(TR("Scan for networks", "Szukaj sieci"), ">", A_SCAN);
+    row_text(TR("Phone setup (QR code)", "Konfiguracja z telefonu (QR)"), ">", A_PHONE);
     s_saved_n = wifi_mgr_list_saved(s_saved, WIFI_MGR_MAX_NETWORKS);
-    if (s_saved_n > 0) row_heading("Saved networks");
+    if (s_saved_n > 0) row_heading(TR("Saved networks", "Zapisane sieci"));
     for (int i = 0; i < s_saved_n; i++)
-        row_text(s_saved[i].ssid, s_saved[i].current ? "connected" : s_saved[i].visible ? "in range" : "", NAV(P_NET, i));
+        row_text(s_saved[i].ssid, s_saved[i].current ? TR("connected", "połączono") : s_saved[i].visible ? TR("in range", "w zasięgu") : "", NAV(P_NET, i));
 }
 
 void set_page_scan(void)
 {
     row_back();
     s_scan_built = s_scan_state;
-    if (s_scan_state == SCAN_RUNNING) { row_info("Scanning...", UI_COL_MUTED); return; }
-    row_text("Scan again", "", A_SCAN);
-    if (s_scan_n == 0) { row_info("No networks found", UI_COL_MUTED); return; }
+    if (s_scan_state == SCAN_RUNNING) { row_info(TR("Scanning...", "Szukam..."), UI_COL_MUTED); return; }
+    row_text(TR("Scan again", "Szukaj ponownie"), "", A_SCAN);
+    if (s_scan_n == 0) { row_info(TR("No networks found", "Nie znaleziono sieci"), UI_COL_MUTED); return; }
     for (int i = 0; i < s_scan_n; i++) {
         char v[24];
-        snprintf(v, sizeof(v), "%s%s %d", s_scan_res[i].open ? "" : LV_SYMBOL_EYE_CLOSE " ", s_scan_res[i].saved ? "saved" : "",
+        snprintf(v, sizeof(v), "%s%s %d", s_scan_res[i].open ? "" : LV_SYMBOL_EYE_CLOSE " ", s_scan_res[i].saved ? TR("saved", "zapisana") : "",
                  s_scan_res[i].rssi);
-        row_text(s_scan_res[i].ssid[0] ? s_scan_res[i].ssid : "(hidden)", v, A_PICK + (i << 8));
+        row_text(s_scan_res[i].ssid[0] ? s_scan_res[i].ssid : TR("(hidden)", "(ukryta)"), v, A_PICK + (i << 8));
     }
 }
 
@@ -161,8 +161,8 @@ void set_page_net(void)
 {
     row_back();
     row_info(g_set.ctx >= 0 && g_set.ctx < s_saved_n ? s_saved[g_set.ctx].ssid : "", UI_COL_TEXT);
-    row_text("Connect", "", A_CONNECT_SAVED);
-    row_text("Forget", "", A_FORGET);
+    row_text(TR("Connect", "Połącz"), "", A_CONNECT_SAVED);
+    row_text(TR("Forget", "Zapomnij"), "", A_FORGET);
 }
 
 void set_page_connect(void)
@@ -176,19 +176,19 @@ bool set_wifi_live_text(page_t page, char *b, size_t n)
     wifi_status_t w;
     if (page == P_WIFI) {
         wifi_mgr_get_status(&w);
-        if (w.sta_connected) snprintf(b, n, "Connected to %s\n%s  %d dBm", w.ssid, w.ip, w.rssi);
-        else if (w.setup_mode) snprintf(b, n, "Not connected. Setup network\n%s is on", WIFI_MGR_AP_SSID);
-        else if (w.target[0]) snprintf(b, n, "Connecting to %s...", w.target);
-        else snprintf(b, n, "Not connected");
+        if (w.sta_connected) snprintf(b, n, TR("Connected to %s\n%s  %d dBm", "Połączono z %s\n%s  %d dBm"), w.ssid, w.ip, w.rssi);
+        else if (w.setup_mode) snprintf(b, n, TR("Not connected. Setup network\n%s is on", "Brak połączenia. Sieć konfiguracyjna\n%s jest włączona"), WIFI_MGR_AP_SSID);
+        else if (w.target[0]) snprintf(b, n, TR("Connecting to %s...", "Łączenie z %s..."), w.target);
+        else snprintf(b, n, "%s", TR("Not connected", "Brak połączenia"));
         return true;
     }
     if (page == P_CONNECT) {
         wifi_mgr_get_status(&w);
         bool mine = w.sta_connected && !strcmp(w.ssid, s_sel_ssid);
-        if (mine) snprintf(b, n, "Connected\n%s\nhttp://%s", w.ssid, w.ip);
-        else if (w.failed && !s_job_busy) snprintf(b, n, "Could not join %s\nWrong password or out of range", s_sel_ssid);
-        else if (esp_timer_get_time() - s_conn_t0 > CONNECT_TIMEOUT_US) snprintf(b, n, "Timed out joining %s", s_sel_ssid);
-        else snprintf(b, n, "Connecting to %s...", s_sel_ssid);
+        if (mine) snprintf(b, n, TR("Connected\n%s\nhttp://%s", "Połączono\n%s\nhttp://%s"), w.ssid, w.ip);
+        else if (w.failed && !s_job_busy) snprintf(b, n, TR("Could not join %s\nWrong password or out of range", "Nie udało się połączyć z %s\nZłe hasło lub brak zasięgu"), s_sel_ssid);
+        else if (esp_timer_get_time() - s_conn_t0 > CONNECT_TIMEOUT_US) snprintf(b, n, TR("Timed out joining %s", "Łączenie z %s trwało za długo"), s_sel_ssid);
+        else snprintf(b, n, TR("Connecting to %s...", "Łączenie z %s..."), s_sel_ssid);
         return true;
     }
     return false;

@@ -77,31 +77,31 @@ static void refresh(lv_timer_t *t)
     switch (ph) {
     case PH_JOIN_AP:
         wifi_mgr_ap_password(pw);
-        title = "Step 1: join the setup Wi-Fi";
+        title = TR("Step 1: join the setup Wi-Fi", "Krok 1: połącz z Wi-Fi urządzenia");
         snprintf(qr, sizeof(qr), "WIFI:T:WPA;S:%s;P:%s;;", WIFI_MGR_AP_SSID, pw);
-        snprintf(hint, sizeof(hint), "Scan with your phone camera\nto connect to %s", WIFI_MGR_AP_SSID);
-        snprintf(creds, sizeof(creds), "Network  %s\nPassword  %s", WIFI_MGR_AP_SSID, pw);
-        snprintf(foot, sizeof(foot), "Swipe up twice to skip");
+        snprintf(hint, sizeof(hint), TR("Scan with your phone camera\nto connect to %s", "Zeskanuj aparatem telefonu,\naby połączyć z %s"), WIFI_MGR_AP_SSID);
+        snprintf(creds, sizeof(creds), TR("Network  %s\nPassword  %s", "Sieć  %s\nHasło  %s"), WIFI_MGR_AP_SSID, pw);
+        snprintf(foot, sizeof(foot), "%s", TR("Swipe up twice to skip", "Pomiń: przesuń w górę 2 razy"));
         break;
     case PH_OPEN_PAGE:
-        title = "Step 2: open the setup page";
+        title = TR("Step 2: open the setup page", "Krok 2: otwórz stronę konfiguracji");
         snprintf(qr, sizeof(qr), "http://192.168.4.1/?setup=1");
         if (w.failed && w.target[0])
-            snprintf(hint, sizeof(hint), "Could not join %s\nWrong password or out of range.\nScan again and retry", w.target);
+            snprintf(hint, sizeof(hint), TR("Could not join %s\nWrong password or out of range.\nScan again and retry", "Nie udało się połączyć z %s\nZłe hasło lub brak zasięgu.\nZeskanuj i spróbuj ponownie"), w.target);
         else
-            snprintf(hint, sizeof(hint), "Scan to open the page, then\npick your Wi-Fi and its password");
-        snprintf(foot, sizeof(foot), "http://192.168.4.1  or  tracker.local");
+            snprintf(hint, sizeof(hint), "%s", TR("Scan to open the page, then\npick your Wi-Fi and its password", "Zeskanuj, by otworzyć stronę,\npotem wybierz swoją sieć Wi-Fi i wpisz hasło"));
+        snprintf(foot, sizeof(foot), "http://192.168.4.1  %s  tracker.local", TR("or", "lub"));
         break;
     case PH_CONNECTING:
-        title = "Connecting...";
+        title = TR("Connecting...", "Łączenie...");
         snprintf(qr, sizeof(qr), "http://192.168.4.1/?setup=1");
-        snprintf(hint, sizeof(hint), "Joining %s...", w.target);
+        snprintf(hint, sizeof(hint), TR("Joining %s...", "Łączenie z %s..."), w.target);
         break;
     case PH_DONE:
-        title = "Connected";
+        title = TR("Connected", "Połączono");
         snprintf(qr, sizeof(qr), "http://%s", w.ip);
-        snprintf(hint, sizeof(hint), "Connected to %s\nPut your phone on that Wi-Fi,\nthen scan to open the panel", w.ssid);
-        snprintf(foot, sizeof(foot), "http://%s  or  tracker.local", w.ip);
+        snprintf(hint, sizeof(hint), TR("Connected to %s\nPut your phone on that Wi-Fi,\nthen scan to open the panel", "Połączono z %s\nPołącz telefon z tą siecią Wi-Fi,\npotem zeskanuj, by otworzyć panel"), w.ssid);
+        snprintf(foot, sizeof(foot), "http://%s  %s  tracker.local", w.ip, TR("or", "lub"));
         if (s_ok_ticks > AUTO_HOME_TICKS) launcher_home();
         break;
     }
@@ -155,5 +155,5 @@ static void setup_destroy(void)
     s_pulsing = false;
 }
 
-const app_t APP_SETUP = {.name = "Wi-Fi", .icon = LV_SYMBOL_WIFI, .color = 0x0a7cff, .create = setup_create,
+const app_t APP_SETUP = {.name = "Wi-Fi", .name_pl = "Wi-Fi", .icon = LV_SYMBOL_WIFI, .color = 0x0a7cff, .create = setup_create,
                          .destroy = setup_destroy, .keep_awake = true, .hidden = true, .setup_screen = true};
