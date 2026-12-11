@@ -8,7 +8,7 @@
 
 typedef enum {
     AFACE_SIMPLE = 0,   // straight batons, plain tick marks
-    AFACE_PILOT = 1,    // Flieger: sword hands with lume inlay, triangle with two dots at 12, plain orange second hand
+    AFACE_PILOT = 1,    // Flieger: sword hands with lume inlay, bold indices, plain orange second hand
     AFACE_COCKPIT = 2,  // instrument gauge: 60 minute marks, 12/3/6/9 numerals, narrow pointed white hands, orange second hand
     AFACE_STYLE_COUNT
 } aface_style_t;
@@ -18,7 +18,7 @@ typedef enum {
 // Dial parts a user can leave out (aface_t.hide). Stored in NVS (ui_cfg_t.analog_hide, ANALOG_HIDE_*): keep the values.
 #define AFACE_HIDE_MARKS 0x01    // minute marks
 #define AFACE_HIDE_INDICES 0x02  // hour indices, 12/3/6/9 included
-#define AFACE_HIDE_TOP 0x04      // style extras: the Pilot triangle at 12, the Cockpit numerals
+#define AFACE_HIDE_TOP 0x04      // style extras: the Cockpit numerals
 
 typedef struct {
     int cx, cy;           // dial center in layer coordinates

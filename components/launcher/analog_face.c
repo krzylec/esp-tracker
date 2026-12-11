@@ -28,7 +28,6 @@ typedef void (*dial_extra_fn_t)(lv_layer_t *l, const aface_t *f);
 struct style_s {
     // dial
     bool minute_marks;  // 60 marks; false = hour indices only
-    bool top_marker;    // the generic bar at 12 is replaced by a style-specific marker
     int mark_len, mark_w;  // minute mark
     int idx_len, idx_w;    // hour index
     int card_len, card_w;  // index at 12/3/6/9
@@ -43,7 +42,6 @@ struct style_s {
     uint32_t hub_col, ring_col, dot_col;
 };
 
-static void dial_pilot_extra(lv_layer_t *l, const aface_t *f);
 static void dial_cockpit_extra(lv_layer_t *l, const aface_t *f);
 static void draw_baton(lv_layer_t *l, const aface_t *f, const hand_t *h, const style_t *st, dir_t d, lv_area_t *box);
 static void draw_sword(lv_layer_t *l, const aface_t *f, const hand_t *h, const style_t *st, dir_t d, lv_area_t *box);
@@ -61,9 +59,9 @@ static const style_t STYLES[AFACE_STYLE_COUNT] = {
         .hub_r = 34, .hub_col = 0xff6b6b,
     },
     [AFACE_PILOT] = {
-        .minute_marks = true, .top_marker = true, .mark_len = 45, .mark_w = 10,
+        .minute_marks = true, .mark_len = 45, .mark_w = 10,
         .idx_len = 150, .idx_w = 44, .card_len = 150, .card_w = 44,
-        .idx_col = 0xf2f2f2, .mark_col = 0xb8bcc2, .extra = dial_pilot_extra,
+        .idx_col = 0xf2f2f2, .mark_col = 0xb8bcc2,
         .hand = {{520, 80, 70, 0xf2f2f2}, {800, 56, 70, 0xf2f2f2}, {860, 10, 150, 0xff6a1f}},
         .hm_draw = draw_sword, .sec_draw = draw_baton, .lume = 0xc8f5a0,
         .hub_r = 50, .hub_col = 0xf2f2f2, .dot_r = 20, .dot_col = 0x3a3f48,
@@ -168,19 +166,6 @@ static void radial_mark(lv_layer_t *l, const aface_t *f, dir_t dr, int len_pm, i
     line(l, at(f, dr, r - (float)scaled(f, len_pm), 0), at(f, dr, r, 0), scaled(f, w_pm), dim(col, f->pct), false);
 }
 
-static void dial_pilot_extra(lv_layer_t *l, const aface_t *f) {
-    if (f->skip_cardinals) return;
-    dir_t up = dir_of(0);
-    float r = (float)f->r, hw = (float)scaled(f, 90);
-    lv_color_t c = dim(0xf2f2f2, f->pct);
-    // Flieger marker: triangle with its base on the rim pointing at the hub, flanked by two dots
-    tri(l, at(f, up, r, -hw), at(f, up, r, hw), at(f, up, r - (float)scaled(f, 190), 0), c);
-    for (int side = -1; side <= 1; side += 2) {
-        lv_point_precise_t p = at(f, up, r - (float)scaled(f, 60), (float)side * (float)scaled(f, 190));
-        disc(l, (int)p.x, (int)p.y, scaled(f, 28), c);
-    }
-}
-
 static void dial_cockpit_extra(lv_layer_t *l, const aface_t *f) {
     if (f->skip_cardinals) return;
     static const char *const NUM[4] = {"12", "3", "6", "9"};
@@ -207,7 +192,6 @@ void aface_draw_dial(lv_layer_t *layer, const aface_t *f) {
         dir_t dr = dir_of((float)i * 6.0f);
         if (hour) {
             if ((card && f->skip_cardinals) || (f->hide & AFACE_HIDE_INDICES)) continue;
-            if (i == 0 && st->top_marker && !(f->hide & AFACE_HIDE_TOP)) continue;
             if (card) radial_mark(layer, f, dr, st->card_len, st->card_w, st->idx_col);
             else radial_mark(layer, f, dr, st->idx_len, st->idx_w, st->idx_col);
         } else if (st->minute_marks && !(f->hide & AFACE_HIDE_MARKS)) {
