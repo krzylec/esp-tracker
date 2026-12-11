@@ -3,6 +3,7 @@
 #pragma once
 #include "esp_lcd_types.h"
 #include "esp_err.h"
+#include <stdint.h>
 
 /* LCD color formats */
 #define ESP_LCD_COLOR_FORMAT_RGB565    (1)
@@ -75,12 +76,25 @@ esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_hand
  */
 esp_err_t bsp_display_brightness_init(void);
 
+/** Local patch: software rotation (LVGL renders rotated, each flushed chunk is rotated before the panel); the panel itself
+ *  always stays at MADCTL 0x00 with the stock window. Call with the display lock held. ESP_ERR_NO_MEM: no rotation buffer. */
 esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation);
-/** Local addition: offset of LVGL's window in the panel RAM (0..14 px per axis). Set by bsp_display_rotation_set; calling it
- *  directly is a calibration aid (the next rotation change resets it). Redraw the whole screen afterwards. */
+/** Local addition: offset of LVGL's window in the panel RAM (0..14 px per axis). The stock value (6, 0) is set at init and by
+ *  every bsp_display_rotation_set; calling it directly is a calibration aid only. Redraw the whole screen afterwards. */
 esp_err_t bsp_display_gap_set(int x, int y);
-/** Local addition: diagnostics of the full panel RAM clear (runs at init and on every rotation change). */
+/** Local addition: diagnostics of the full panel RAM clear (runs once at init). */
 void bsp_display_ram_clear_stats(int *count, int *last_ms, int *errors);
+
+/** Local addition: diagnostics of the software rotation. */
+typedef struct {
+    int degrees;        /*!< clockwise picture rotation in force: 0/90/180/270 */
+    uint32_t buf_bytes; /*!< rotation buffer in internal DMA RAM; 0 = not allocated, rotation stays at 0 */
+    uint32_t flushes;   /*!< chunks rotated since boot */
+    uint32_t errors;    /*!< chunks dropped (too large, no buffer) or failed to send */
+    uint32_t last_us;   /*!< time to rotate the last chunk */
+    uint32_t max_us;    /*!< longest chunk rotation since boot */
+} bsp_display_rotation_stats_t;
+void bsp_display_rotation_stats(bsp_display_rotation_stats_t *out);
 
 /**
  * @brief Set display's brightness

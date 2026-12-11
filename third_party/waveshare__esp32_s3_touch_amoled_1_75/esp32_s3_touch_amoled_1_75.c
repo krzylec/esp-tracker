@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "esp_timer.h"
+#include "esp_heap_caps.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_io_additions.h"
@@ -445,10 +446,10 @@ static void bsp_lvgl_rounder_cb(lv_disp_drv_t *disp_drv, lv_area_t *area)
     area->y2 = ((y2 >> 1) << 1) + 1;
 }
 #endif
-// Local addition: the CO5300 keeps its whole 480 x 480 RAM while powered, and LVGL only ever writes the 466 x 466 window of the
-// current rotation. Pixels written earlier through another window (boot at rotation 0, another rotation, /api/gap experiments)
-// stay in RAM and show up as stale fragments at the glass edge. Paint the whole RAM black through a (0, 0) window; the caller sets
-// the final gap afterwards. The zero buffer is reused by every chunk, which is safe because all chunks carry the same data.
+// Local addition: the CO5300 keeps its whole 480 x 480 RAM while powered, and LVGL only ever writes the 466 x 466 window at
+// (6, 0). The 14 rows / columns outside it hold power-on noise. Since rotation is done in software the window never moves, so
+// one clear at init is enough. Paint the whole RAM black through a (0, 0) window; the caller sets the final gap afterwards.
+// The zero buffer is reused by every chunk, which is safe because all chunks carry the same data.
 #define BSP_RAM_SIDE 480
 #define BSP_RAM_CHUNK_LINES 2  // 1.9 KB of internal RAM: internal RAM is the scarce resource
 static int s_ram_clears, s_ram_clear_ms, s_ram_clear_err;  // diagnostics, read by bsp_display_ram_clear_stats
@@ -474,6 +475,76 @@ void bsp_display_ram_clear_stats(int *count, int *last_ms, int *errors)
     if (count) *count = s_ram_clears;
     if (last_ms) *last_ms = s_ram_clear_ms;
     if (errors) *errors = s_ram_clear_err;
+}
+
+// Local addition: software rotation. The panel always runs in its stock orientation (MADCTL 0x00, window offset 6 / 0), so
+// the window inside the 480 x 480 RAM never moves and no per-rotation offset is needed. LVGL renders in logical coordinates
+// (lv_display_set_rotation) and each flushed chunk is rotated here into s_rot_buf before it goes to the panel.
+// One buffer is enough: LVGL waits for the previous flush to finish (wait_for_flushing in lv_refr.c) before it calls the
+// next one, and the adapter reports the flush ready only from the SPI done-ISR, so s_rot_buf is never overwritten in flight.
+// The adapter has already byte-swapped the RGB565 pixels; moving whole 16-bit pixels keeps that.
+// Mapping (LVGL lv_display_rotate_area, W = H = 466): LV_DISPLAY_ROTATION_270 -> phys (W-1-ly, lx), the same picture as the
+// old hardware "90" (MADCTL MV|MX); LV_DISPLAY_ROTATION_90 -> phys (ly, H-1-lx), the old "270"; 180 -> (W-1-lx, H-1-ly).
+static uint16_t *s_rot_buf;       // internal DMA RAM, as large as one LVGL draw buffer, allocated once at boot
+static size_t s_rot_buf_px;
+static int s_rot_degrees;         // clockwise picture rotation in force (0/90/180/270)
+static uint32_t s_rot_flushes, s_rot_errors, s_rot_last_us, s_rot_max_us;  // diagnostics (bsp_display_rotation_stats)
+
+static esp_err_t bsp_rot_draw_bitmap(lv_display_t *disp, esp_lcd_panel_handle_t panel, int x_start, int y_start, int x_end,
+                                     int y_end, const void *color_map, void *user_ctx)
+{
+    (void)user_ctx;
+    const lv_display_rotation_t rot = lv_display_get_rotation(disp);
+    if (rot == LV_DISPLAY_ROTATION_0) {
+        return esp_lcd_panel_draw_bitmap(panel, x_start, y_start, x_end, y_end, color_map);
+    }
+    const int32_t w = x_end - x_start, h = y_end - y_start;
+    if (!s_rot_buf || w <= 0 || h <= 0 || (size_t)(w * h) > s_rot_buf_px) {
+        s_rot_errors++;  // the adapter calls flush_ready itself on a non-OK return
+        return ESP_ERR_INVALID_SIZE;
+    }
+    const int64_t t0 = esp_timer_get_time();
+    const uint16_t *src = (const uint16_t *)color_map;
+    uint16_t *dst = s_rot_buf;
+    switch (rot) {
+    case LV_DISPLAY_ROTATION_270:  // dst is h wide, w tall: dst(h-1-y, x)
+        for (int32_t y = 0; y < h; y++) {
+            const uint16_t *s = src + y * w;
+            uint16_t *d = dst + (h - 1 - y);
+            for (int32_t x = 0; x < w; x++) d[x * h] = s[x];
+        }
+        break;
+    case LV_DISPLAY_ROTATION_90:  // dst is h wide, w tall: dst(y, w-1-x)
+        for (int32_t y = 0; y < h; y++) {
+            const uint16_t *s = src + y * w;
+            uint16_t *d = dst + (w - 1) * h + y;
+            for (int32_t x = 0; x < w; x++) d[-x * h] = s[x];
+        }
+        break;
+    default:  // 180: the whole chunk reversed
+        for (int32_t i = 0, n = w * h; i < n; i++) dst[n - 1 - i] = src[i];
+        break;
+    }
+    lv_area_t a = {.x1 = x_start, .y1 = y_start, .x2 = x_end - 1, .y2 = y_end - 1};
+    lv_display_rotate_area(disp, &a);  // logical -> physical; stays even-aligned because 466 is even
+    const uint32_t us = (uint32_t)(esp_timer_get_time() - t0);
+    s_rot_last_us = us;
+    if (us > s_rot_max_us) s_rot_max_us = us;
+    s_rot_flushes++;
+    esp_err_t err = esp_lcd_panel_draw_bitmap(panel, a.x1, a.y1, a.x2 + 1, a.y2 + 1, dst);
+    if (err != ESP_OK) s_rot_errors++;
+    return err;
+}
+
+void bsp_display_rotation_stats(bsp_display_rotation_stats_t *out)
+{
+    if (!out) return;
+    out->degrees = s_rot_degrees;
+    out->buf_bytes = (uint32_t)(s_rot_buf_px * sizeof(uint16_t));
+    out->flushes = s_rot_flushes;
+    out->errors = s_rot_errors;
+    out->last_us = s_rot_last_us;
+    out->max_us = s_rot_max_us;
 }
 
 esp_err_t bsp_display_new(const bsp_display_config_t *config, esp_lcd_panel_handle_t *ret_panel, esp_lcd_panel_io_handle_t *ret_io)
@@ -611,6 +682,27 @@ static lv_display_t *bsp_display_lcd_init(const bsp_display_cfg_t *cfg)
     }
 #endif
 
+#if LVGL_VERSION_MAJOR >= 9
+    // local patch: software rotation (see bsp_rot_draw_bitmap). The rotation buffer matches one draw buffer and is taken once
+    // here, in internal DMA RAM like the draw buffers, so a later rotation change never allocates. Without it rotation stays
+    // at 0 (bsp_display_set_orientation refuses) instead of drawing a wrong picture.
+    const uint32_t buf_size = lv_display_get_draw_buf_size(disp);  // bytes of one draw buffer (buf_1)
+    const size_t bytes = buf_size ? buf_size : (size_t)BSP_LCD_H_RES * 8 * sizeof(uint16_t);
+    s_rot_buf = heap_caps_malloc(bytes, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    if (s_rot_buf) {
+        s_rot_buf_px = bytes / sizeof(uint16_t);
+        const esp_lv_adapter_draw_bitmap_callbacks_t cbs = {.custom_draw_bitmap = bsp_rot_draw_bitmap};
+        esp_err_t err = esp_lv_adapter_set_draw_bitmap_callbacks(disp, &cbs, NULL);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "rotation callback not registered: %s", esp_err_to_name(err));
+            heap_caps_free(s_rot_buf);
+            s_rot_buf = NULL;
+            s_rot_buf_px = 0;
+        }
+    }
+    ESP_LOGI(TAG, "software rotation buffer: %u B %s", (unsigned)bytes, s_rot_buf ? "ok" : "NOT available (rotation off)");
+#endif
+
     return disp;
 }
 
@@ -670,50 +762,37 @@ lv_indev_t *bsp_display_get_input_dev(void)
     return disp_indev;
 }
 
+// local patch: software rotation. The panel keeps MADCTL 0x00 and the stock window (BSP_LCD_COL_GAP, 0) at every rotation, so
+// the 466 x 466 window never moves inside the 480 x 480 RAM: no per-rotation offset and no RAM clear on a change. (The old
+// hardware path needed offsets measured on the board, 90: 4/6, 180: 12/14, 270: 0/10, plus a full RAM clear on every change,
+// and still left stale strips at the glass edge.) LVGL renders in logical coordinates and bsp_rot_draw_bitmap rotates each
+// flushed chunk. Call with the display lock held.
 esp_err_t bsp_display_rotation_set(bsp_display_rotation_t rotation)
 {
-    if (panel_handle == NULL || io_handle == NULL)
-    {
-        ESP_LOGE(TAG, "Panel or IO handle is not initialized");
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    // local patch: per rotation, the MADCTL value and the offset of LVGL's 466 x 466 picture inside the 480 x 480 panel RAM. The
-    // values are MEASURED on the board (POST /api/gap, judged by eye at the glass edge), not derived: rotation 0 is stock (6, 0),
-    // 270 is (0, 10), 90 is (4, 6) and 180 is (12, 14). With MV (90 / 270) the two offsets swap axes. The mirror rule
-    // "480 - 466 - offset" predicted 14 / 8 for the mirrored axes and was off by up to 10 px, so no formula is used any more. A wrong
-    // offset shifts the picture and clips one edge. Fragments written earlier through another window cannot linger either: the
-    // whole RAM is cleared to black before the window is set (bsp_panel_ram_clear).
-    enum { COL_OFF = 6, ROW_OFF = 0 };
-    static const struct {
-        uint8_t madctl;
-        int8_t gap_x, gap_y;
-    } ROT[] = {
-        [BSP_DISPLAY_ROTATE_0] = {0x00, COL_OFF, ROW_OFF},  // stock
-        [BSP_DISPLAY_ROTATE_90] = {0x60, 4, COL_OFF},       // MV | MX
-        [BSP_DISPLAY_ROTATE_180] = {0xC0, 12, 14},          // MY | MX
-        [BSP_DISPLAY_ROTATE_270] = {0xA0, ROW_OFF, 10},     // MV | MY
+    static const lv_display_rotation_t LV_ROT[] = {
+        [BSP_DISPLAY_ROTATE_0] = LV_DISPLAY_ROTATION_0,
+        [BSP_DISPLAY_ROTATE_90] = LV_DISPLAY_ROTATION_270,  // the same picture as the old MADCTL MV|MX
+        [BSP_DISPLAY_ROTATE_180] = LV_DISPLAY_ROTATION_180,
+        [BSP_DISPLAY_ROTATE_270] = LV_DISPLAY_ROTATION_90,  // the same picture as the old MADCTL MV|MY
     };
-    if ((unsigned)rotation >= sizeof(ROT) / sizeof(ROT[0])) {
+    if ((unsigned)rotation >= sizeof(LV_ROT) / sizeof(LV_ROT[0])) {
         ESP_LOGE(TAG, "Invalid rotation value: %d", rotation);
         return ESP_ERR_INVALID_ARG;
     }
-    const uint8_t madctl = ROT[rotation].madctl;
-
-    uint32_t lcd_cmd = 0x36;
-    lcd_cmd &= 0xff;
-    lcd_cmd <<= 8;
-    lcd_cmd |= 0x02 << 24;
-
-    ESP_LOGI(TAG, "Set display rotation: %d (MADCTL=0x%02X)", rotation, madctl);
-
-    // callers hold bsp_display_lock, so LVGL does not flush in between
-    esp_err_t clr = bsp_panel_ram_clear();
-    if (clr != ESP_OK) ESP_LOGW(TAG, "panel RAM clear failed (%s): stale pixels may remain at the edge", esp_err_to_name(clr));
-
-    bsp_display_gap_set(ROT[rotation].gap_x, ROT[rotation].gap_y);
-
-    return esp_lcd_panel_io_tx_param(io_handle, lcd_cmd, &madctl, 1);
+    lv_display_t *disp = lv_display_get_default();
+    if (panel_handle == NULL || disp == NULL) {
+        ESP_LOGE(TAG, "display not initialized");
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (rotation != BSP_DISPLAY_ROTATE_0 && s_rot_buf == NULL) {
+        ESP_LOGE(TAG, "rotation %d refused: no software rotation buffer", (int)rotation * 90);
+        return ESP_ERR_NO_MEM;
+    }
+    esp_lcd_panel_set_gap(panel_handle, BSP_LCD_COL_GAP, 0);  // stock window, also undoes a live /api/gap experiment
+    lv_display_set_rotation(disp, LV_ROT[rotation]);          // invalidates the whole screen and relayouts (size is square)
+    s_rot_degrees = (int)rotation * 90;
+    ESP_LOGI(TAG, "display rotation %d deg (software, LVGL rotation %d)", s_rot_degrees, (int)LV_ROT[rotation]);
+    return ESP_OK;
 }
 
 esp_err_t bsp_display_gap_set(int x, int y)
@@ -725,30 +804,23 @@ esp_err_t bsp_display_gap_set(int x, int y)
 }
 
 /**
- * Local addition: rotate the picture in hardware (panel scan direction) and remap touch to match.
- * `degrees` is the clockwise rotation of the picture on the glass (0/90/180/270).
- * Touch flags: the rotation-0 flags are swap=0, mirror_x=1, mirror_y=1, i.e. the raw touch is rotated 180 degrees against the
- * panel. esp_lcd_touch applies the MIRRORS FIRST and the swap LAST (software path, see esp_lcd_touch.c), which matters for 90/270:
- *   90  deg (MADCTL MV|MX): logical = (H-1-ry, rx)   -> mirror_y, then swap
- *   270 deg (MADCTL MV|MY): logical = (ry, W-1-rx)   -> mirror_x, then swap
- * (An earlier version assumed swap-first, which reflected every touch through the screen center at 90 / 270 degrees.)
+ * Local addition: rotate the picture (software, see bsp_display_rotation_set) and keep touch in step.
+ * `degrees` is the clockwise rotation of the picture on the glass (0/90/180/270), the same meaning as before.
+ * Touch keeps the rotation-0 flags (swap=0, mirror_x=1, mirror_y=1: the raw touch is rotated 180 degrees against the panel),
+ * which give physical panel coordinates at every rotation; LVGL then maps the point to logical coordinates with the display
+ * rotation (indev_pointer_proc -> lv_display_rotate_point in lv_indev.c). For LV_DISPLAY_ROTATION_270 that is (py, W-1-px)
+ * and for LV_DISPLAY_ROTATION_90 (H-1-py, px): exactly what the old per-rotation flag table produced for 90 / 270.
  */
 esp_err_t bsp_display_set_orientation(int degrees)
 {
-    static const struct { bsp_display_rotation_t r; bool swap, mx, my; } T[4] = {
-        {BSP_DISPLAY_ROTATE_0, false, true, true},
-        {BSP_DISPLAY_ROTATE_90, true, false, true},
-        {BSP_DISPLAY_ROTATE_180, false, false, false},
-        {BSP_DISPLAY_ROTATE_270, true, true, false},
-    };
-    int i = ((degrees / 90) % 4 + 4) % 4;
-    esp_err_t err = bsp_display_rotation_set(T[i].r);
+    const int i = ((degrees / 90) % 4 + 4) % 4;
+    esp_err_t err = bsp_display_rotation_set((bsp_display_rotation_t)i);
     if (err != ESP_OK) return err;
     if (tp)
     {
-        esp_lcd_touch_set_swap_xy(tp, T[i].swap);
-        esp_lcd_touch_set_mirror_x(tp, T[i].mx);
-        esp_lcd_touch_set_mirror_y(tp, T[i].my);
+        esp_lcd_touch_set_swap_xy(tp, false);
+        esp_lcd_touch_set_mirror_x(tp, true);
+        esp_lcd_touch_set_mirror_y(tp, true);
     }
     return ESP_OK;
 }

@@ -37,7 +37,7 @@ static void apply_deg(int deg)
     esp_err_t e = bsp_display_set_orientation(deg);
     if (e == ESP_OK) {
         s_applied = deg;
-        lv_obj_invalidate(lv_screen_active());  // the panel scan direction changed: redraw everything
+        lv_obj_invalidate(lv_screen_active());  // the logical picture rotated: redraw everything
     }
     bsp_display_unlock();
     ESP_LOGI(TAG, "rotation %d deg: %s", deg, esp_err_to_name(e));
