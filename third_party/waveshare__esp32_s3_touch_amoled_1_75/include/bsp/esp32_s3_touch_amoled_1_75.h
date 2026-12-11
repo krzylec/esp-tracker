@@ -310,7 +310,7 @@ lv_indev_t *bsp_display_get_input_dev(void);
  * @return false Mutex was NOT taken
  */
 /**
- * @brief Rotate the picture (hardware) and remap touch. Call with the display lock held.
+ * @brief Rotate the picture (software rotation in LVGL + flush; the panel stays in its stock orientation). Call with the display lock held.
  * @param degrees clockwise rotation of the picture: 0, 90, 180 or 270
  */
 esp_err_t bsp_display_set_orientation(int degrees);

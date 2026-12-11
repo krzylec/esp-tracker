@@ -2290,6 +2290,25 @@ static esp_err_t diag_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "wifi_rssi", w.sta_connected ? w.rssi : 0);
     cJSON_AddBoolToObject(o, "wifi_connected", w.sta_connected);
     tls_identity_diag(o);
+    {   // full panel RAM clear (once at init)
+        int n, ms, er;
+        bsp_display_ram_clear_stats(&n, &ms, &er);
+        cJSON *dj = cJSON_AddObjectToObject(o, "display_ram_clear");
+        cJSON_AddNumberToObject(dj, "count", n);
+        cJSON_AddNumberToObject(dj, "last_ms", ms);
+        cJSON_AddNumberToObject(dj, "errors", er);
+    }
+    {   // software display rotation
+        bsp_display_rotation_stats_t rs;
+        bsp_display_rotation_stats(&rs);
+        cJSON *rj = cJSON_AddObjectToObject(o, "display_rotation");
+        cJSON_AddNumberToObject(rj, "degrees", rs.degrees);
+        cJSON_AddNumberToObject(rj, "buf_bytes", rs.buf_bytes);
+        cJSON_AddNumberToObject(rj, "flushes", rs.flushes);
+        cJSON_AddNumberToObject(rj, "errors", rs.errors);
+        cJSON_AddNumberToObject(rj, "last_us", rs.last_us);
+        cJSON_AddNumberToObject(rj, "max_us", rs.max_us);
+    }
     {   // refused requests since boot
         cJSON *rj = cJSON_AddObjectToObject(o, "http_rejected");
         cJSON_AddNumberToObject(rj, "deep_json", s_rej_deep_json);
