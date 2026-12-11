@@ -11,6 +11,8 @@
 #include "flights.h"
 #include "flights_icons.h"
 #include "flights_card.h"
+#include "flights_analog.h"
+#include "analog_face.h"
 #include "flights_view.h"
 #include "flights_map.h"
 #include "settings.h"
@@ -612,6 +614,7 @@ static void draw_static_layer(bool reuse_map)
         draw_text(layer, tmp, cx + 7, ly, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
     }
     // (the weather source/time caption lives in the statistics overlay: long press on the radar)
+    flights_analog_dial(layer, cx, cy, R_PX, shows(RADAR_I_COMPASS));
     if (shows(RADAR_I_OWN)) {
         arc.radius = 3; arc.width = 3; arc.color = lv_color_hex(dim_rgb(th->own, fp));  // own position
         lv_draw_arc(layer, &arc);
@@ -987,6 +990,19 @@ static void draw_canvas_clock(rect_t *cur, int *cur_n)
     add_dyn(cur, cur_n, a.x1, a.y1, a.x2, a.y2);
 }
 
+// Analog hands: own layer pass for the same reason as the canvas clock; every drawn box goes to the dirty list so restore_rect
+// repaints the cached dial under it next frame.
+static void draw_analog_hands(rect_t *cur, int *cur_n)
+{
+    if (!flights_analog_on()) return;
+    lv_layer_t layer;
+    lv_canvas_init_layer(s_radar, &layer);
+    lv_area_t boxes[AFACE_MAX_BOXES];
+    const int n = flights_analog_hands(&layer, CANVAS_SIZE / 2, CANVAS_SIZE / 2, R_PX, boxes, AFACE_MAX_BOXES);
+    lv_canvas_finish_layer(s_radar, &layer);
+    for (int i = 0; i < n; i++) add_dyn(cur, cur_n, boxes[i].x1, boxes[i].y1, boxes[i].x2, boxes[i].y2);
+}
+
 void flights_render_radar(void)
 {
     if (!s_cbuf || !s_radar || !s_bg || !s_pix || !s_dyn) return;
@@ -1009,6 +1025,7 @@ void flights_render_radar(void)
     key = key * 1000003u + (uint64_t)(*lk.theme | (*lk.line_bright << 8) | (*lk.line_width << 16)) + ((uint64_t)*lk.map_layers << 24);  // look of map + radar face
     key = key * 1000003u + layer_bright_hash(lk.layer_bright);  // per-layer brightness
     key = key * 1000003u + items_now() + (s_in_saver ? 0x100u : 0) + ((uint64_t)face_pct() << 9);  // radar parts + brightness of the face
+    key = key * 1000003u + flights_analog_key();  // the dial is part of the cached layer
     int mv = map_view();
     key = flights_map_key(key, mv, &lk, s_f.center_lat, s_f.center_lon);
     const uint32_t gen = (mv & MV_TILES) ? maptiles_generation() : 0;
@@ -1089,6 +1106,7 @@ void flights_render_radar(void)
     update_label_set();
 
     draw_canvas_clock(cur, &cur_n);
+    draw_analog_hands(cur, &cur_n);  // under the trails and icons: aircraft fly over the hands
     if (shows(RADAR_I_AIRCRAFT) && shows(RADAR_I_TRAILS)) draw_trails((uint16_t *)s_cbuf, &lk, cx, cy, scale, radius, lod, cur, &cur_n);  // under the icons
 
     // --- aircraft icons: cached sprite masks blended straight into the canvas (far ones first, near ones on top)
@@ -1880,7 +1898,12 @@ static void saver_clock_tick(lv_timer_t *t)
     const bool night_off = night && u.night_hide_saver_clock;
     const bool bounce = u.radar_clock_pos == CLOCK_POS_BOUNCE;
     const int size = s_in_saver ? u.saver_clock_size : u.awake_clock_size;  // each mode has its own size, the position is shared
-    if (size == 0 || night_off || !timesync_get(&tm)) { clock_hide(); return; }
+    const bool have_time = timesync_get(&tm);
+    // analog hands: render only when what they show changed (state, style, minute, or the second with the second hand)
+    if (flights_analog_update(have_time ? &tm : NULL, &u, size, night_off, s_cbuf && s_bg && s_dyn, face_pct()) && !s_show_list)
+        flights_render_radar();
+    // analog only: no digital clock, no bounce, and no chip (it is positioned relative to the digital clock)
+    if (size == 0 || night_off || !have_time || u.radar_clock_kind == RADAR_CLOCK_ANALOG) { clock_hide(); return; }
     const bool over = u.aircraft_over_clock && s_cbuf && s_bg && s_dyn;  // no canvas: the label stays
     if (over != s_clk_over) {
         ESP_LOGI("radar", "radar clock %s", over ? "drawn into the canvas (aircraft over it)" : "back to the label");
@@ -2022,6 +2045,7 @@ static void flights_create(lv_obj_t *scr)
     lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_CLICKABLE);  // never blocks touches on the radar
     memset(&s_clk, 0, sizeof(s_clk));
+    flights_analog_reset();
     s_clk_over = false;
     s_clk_ox = s_clk_oy = 0;
     s_chip_pct = -1;
@@ -2057,6 +2081,7 @@ static void flights_destroy(void)
     s_cal_chip = NULL;
     s_chip_on = false;
     s_clk.on = false;
+    flights_analog_reset();
     s_stats =s_stats_t = s_stats_k = s_stats_v = NULL;  // the objects die with the screen
     s_stats_page = 0;
     s_scr = NULL;

@@ -17,6 +17,7 @@
 #include "bootguard.h"
 #include "orient.h"
 #include "launcher.h"
+#include "analog_face.h"
 #include "bg_image.h"
 #include "timesync.h"
 #include "ha.h"
@@ -1198,6 +1199,8 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "bounce_speed", u.bounce_speed);
     cJSON_AddNumberToObject(o, "aircraft_over_clock", u.aircraft_over_clock);
     cJSON_AddNumberToObject(o, "cal_chip", u.cal_chip);
+    cJSON_AddNumberToObject(o, "analog_style", u.analog_style);
+    cJSON_AddNumberToObject(o, "radar_clock_kind", u.radar_clock_kind);
     cJSON_AddNumberToObject(o, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];
@@ -1220,6 +1223,8 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
 {
     if (!num_in_range(j, "awake_clock_size", 0, 3)) return "awake_clock_size: 0 to 3";
     if (!num_in_range(j, "bounce_speed", UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX)) return "bounce_speed: 10 to 150";
+    if (!num_in_range(j, "analog_style", 0, ANALOG_STYLE_COUNT - 1)) return "analog_style: 0 to 2";
+    if (!num_in_range(j, "radar_clock_kind", 0, RADAR_CLOCK_KIND_COUNT - 1)) return "radar_clock_kind: 0 to 2";
     ui_cfg_t u = *up;
     NUMI(j, "tz", u.tz);
     NUMI(j, "clock_24h", u.clock_24h);
@@ -1256,6 +1261,8 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "bounce_speed", u.bounce_speed);
     NUMI(j, "aircraft_over_clock", u.aircraft_over_clock);
     NUMI(j, "cal_chip", u.cal_chip);
+    NUMI(j, "analog_style", u.analog_style);
+    NUMI(j, "radar_clock_kind", u.radar_clock_kind);
     NUMI(j, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
         char key[12];
@@ -2090,6 +2097,21 @@ static esp_err_t diag_get_h(httpd_req_t *req)
         cJSON_AddNumberToObject(rj, "auth_fail_streak", s_auth_fails);
     }
     cJSON_AddNumberToObject(o, "radar_wake_touches_dropped", flights_wake_touches_dropped());  // radar touches that only woke the screen
+    {   // analog radar clock: the chosen look, whether it is drawn and why not, and the cost of drawing the hands
+        ui_cfg_t u;
+        uicfg_get(&u);
+        aface_stats_t st;
+        aface_stats_get(&st);
+        cJSON *ro = cJSON_AddObjectToObject(o, "radar_clock");
+        cJSON_AddNumberToObject(ro, "kind", u.radar_clock_kind);
+        cJSON_AddNumberToObject(ro, "style", u.analog_style);
+        cJSON_AddStringToObject(ro, "style_name", aface_style_name(u.analog_style));
+        cJSON_AddBoolToObject(ro, "analog_on", st.radar_on);
+        cJSON_AddStringToObject(ro, "reason", st.radar_reason ? st.radar_reason : "");
+        cJSON_AddNumberToObject(ro, "hands_n", st.hands_n);
+        cJSON_AddNumberToObject(ro, "hands_us_avg", st.hands_us_avg);
+        cJSON_AddNumberToObject(ro, "hands_us_max", st.hands_us_max);
+    }
     {   // last vector map render: how heavy the urban layer and labels are at the current view
         vm_stats_t vs;
         vectormap_get_stats(&vs);

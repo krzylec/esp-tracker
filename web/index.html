@@ -282,6 +282,9 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <details><summary>Clock on the radar</summary>
     <div class="row"><div><label>Awake</label><select id="ui_awake_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div>
     <div><label>Screensaver</label><select id="ui_saver_clock_size"><option value="0">Off</option><option value="1">Small</option><option value="2">Medium</option><option value="3">Large</option></select></div></div>
+    <label>Clock type</label>
+    <select id="ui_radar_clock_kind"><option value="0">Digital</option><option value="1">Analog</option><option value="2">Both</option></select>
+    <p class="mut">The analog dial uses the edge of the radar; the size setting above applies to the digital time.</p>
     <label>Position (both modes)</label>
     <select id="ui_radar_clock_pos"><option value="0">Top</option><option value="1">Center (above own position)</option><option value="2">Bottom</option><option value="3">Bouncing (DVD style)</option></select>
     <label class="chk"><input type="checkbox" id="ui_aircraft_over_clock"> Aircraft fly over the clock</label>
@@ -407,6 +410,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <label>Time zone</label><select id="ui_tz"></select>
   <div class="row"><div><label>Format</label><select id="ui_clock_24h"><option value="1">24 hour</option><option value="0">12 hour (AM/PM)</option></select></div>
   <div><label>Style</label><select id="ui_clock_style"><option value="0">Digital</option><option value="1">Analog</option></select></div></div>
+  <label>Analog hands</label><select id="ui_analog_style"><option value="0">Simple</option><option value="1">Pilot</option><option value="2">Cockpit</option></select>
   <label class="chk"><input type="checkbox" id="ui_show_seconds"> Show seconds</label>
   <label class="chk"><input type="checkbox" id="ui_home_clock"> Show the time on the home screen</label>
   <details class="adv"><summary>Advanced</summary>
@@ -669,7 +673,7 @@ function itemsFill(box,mask){if(typeof mask!=='number')return;
   if(!box.children.length)box.innerHTML=RADAR_ITEMS.map((n,i)=>`<label class="chk"><input type="checkbox" data-bit="${i}"> ${esc(n)}</label>`).join('');
   box.querySelectorAll('input').forEach(x=>x.checked=!!((mask>>x.dataset.bit)&1))}
 function itemsMask(box){const ix=box.querySelectorAll('input');if(!ix.length)return null;let m=0;ix.forEach(x=>{if(x.checked)m|=1<<x.dataset.bit});return m}
-const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap','aircraft_over_clock','cal_chip'],opt:['aircraft_over_clock','cal_chip']};
+const UIF={sel:['tz','clock_24h','clock_style','saver_mode','night_start_h','night_end_h','saver_clock_size','awake_clock_size','pclean_h','clock_pos','radar_clock_pos','analog_style','radar_clock_kind'],rng:['saver_dim','saver_detail','night_bright','volume','fit_inset','fit_dx','fit_dy','pclean_min','bounce_speed'],chk:['night_on','show_seconds','home_clock','night_hide_home','night_hide_saver_clock','night_hide_radar_text','pclean_on','night_sim','clock_tap','aircraft_over_clock','cal_chip'],opt:['aircraft_over_clock','cal_chip']};
 fillHours(['ui_night_start_h','ui_night_end_h','ui_pclean_h']);
 function uiUpd(){UIF.rng.forEach(k=>{$('ui_'+k+'_v').textContent=$('ui_'+k).value})}
 UIF.rng.forEach(k=>$('ui_'+k).oninput=uiUpd);

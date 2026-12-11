@@ -1,5 +1,5 @@
 idf_component_register(SRCS "launcher.c" "menu.c" "pixel_clean.c" "ui_theme.c" "icons.c" "lv_mem_psram.c"
-                            "bg_image.c" "bg_store.c" "bg_png.c" "bg_gif.c" "bg_comp.c" INCLUDE_DIRS "include"
+                            "bg_image.c" "bg_store.c" "bg_png.c" "bg_gif.c" "bg_comp.c" "analog_face.c" INCLUDE_DIRS "include"
                        REQUIRES heap settings power wifi_mgr timesync esp_timer lvgl__lvgl waveshare__esp32_s3_touch_amoled_1_75 esp_driver_gpio
                                 spiffs espressif__libpng)
 

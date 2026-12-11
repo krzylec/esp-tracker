@@ -42,7 +42,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     A_RADAR_MODE, A_ICON_SIZE, A_CLOCK_POS, A_RADAR_CLOCK_POS, A_PCLEAN_NOW,
     A_ZOOM_DEL, A_ZOOM_NEXT, A_ZOOM_ADD, SL_AUTO_COUNT, SW_AUTO_ZOOM,   // A_ZOOM_DEL carries the preset index in the upper bits
     A_AWAKE_CLK, SL_BOUNCE, SL_CAL_LEAD2, SW_CAL_QUIET, SL_CAL_QFROM, SL_CAL_QTO,
-    SW_AIRCRAFT_OVER_CLOCK, SW_CAL_CHIP,
+    SW_AIRCRAFT_OVER_CLOCK, SW_CAL_CHIP, A_ANALOG_STYLE, A_RADAR_CLOCK_KIND,
     A_LABEL_MAX_NM, A_NAMES_MAX_NM, A_DETAIL_OPEN,
     A_SAVER_MAPKIND, A_MAPPRESET,   // screensaver map type; map brightness preset of the look selected by g_set.ctx
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)

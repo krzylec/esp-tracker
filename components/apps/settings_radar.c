@@ -3,6 +3,9 @@
 #include <string.h>
 #include "settings_internal.h"
 
+// indexed by ui_cfg_t.radar_clock_kind (RADAR_CLOCK_*)
+static const char *const RADAR_CLOCK_KIND_NAMES[RADAR_CLOCK_KIND_COUNT] = {"Digital", "Analog", "Both"};
+
 static const char *ALT_NAME[] = {"feet", "FL / ft", "meters"};
 static const char *SPD_NAME[] = {"knots", "km/h", "mph"};
 static const char *DIST_NAME[] = {"nm", "km", "miles"};
@@ -199,6 +202,7 @@ void set_page_radar_look(void)
     row_slider("Weather opacity", SL_WXOP, 20, 100, *lk.wx_opacity < 20 ? 60 : *lk.wx_opacity);
     row_text("Clock on the radar", SET_CLK_SIZE[(saver_look ? u.saver_clock_size : u.awake_clock_size) & 3],
              saver_look ? A_SAVER_CLK : A_AWAKE_CLK);
+    row_text("Clock type", RADAR_CLOCK_KIND_NAMES[u.radar_clock_kind % RADAR_CLOCK_KIND_COUNT], A_RADAR_CLOCK_KIND);
     row_text("Parts shown", ">", NAV(P_RADAR_ITEMS, g_set.ctx));
     row_text("Labels and icons", ">", NAV(P_RADAR_LABELS, g_set.ctx));
     row_text("Motion", ">", NAV(P_RADAR_MOTION, g_set.ctx));

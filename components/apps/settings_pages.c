@@ -3,6 +3,7 @@
 #include <string.h>
 #include <time.h>
 #include "settings_internal.h"
+#include "analog_face.h"
 #include "gps.h"
 #include "wifi_mgr.h"
 #include "power.h"
@@ -273,6 +274,7 @@ static void build_clock(void)
     row_text("Time zone", settings_tz_name(u.tz), A_TZ);
     row_switch("24-hour clock", SW_24H, u.clock_24h);
     row_text("Clock style", u.clock_style ? "Analog" : "Digital", A_STYLE);
+    row_text("Analog style", aface_style_name(u.analog_style), A_ANALOG_STYLE);
     row_switch("Show seconds", SW_SECONDS, u.show_seconds);
     row_text("Where the clock shows", ">", NAV(P_CLOCK_POS, 0));
 }

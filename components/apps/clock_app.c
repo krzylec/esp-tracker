@@ -15,8 +15,8 @@
 #include "calfeed.h"
 #include "ui_geom.h"
 #include "ui_bounce.h"
+#include "analog_face.h"
 
-#define C 233  // screen center
 #define R_FACE 205
 #define ACCENT 0x3ddc84
 #define MUTED 0x8b929c
@@ -49,9 +49,10 @@ static int s_last_sec = -1;
 
 // clock page
 static lv_obj_t *s_time, *s_sec, *s_date, *s_zone, *s_wait;
-static lv_obj_t *s_face, *s_hand_h, *s_hand_m, *s_hand_s;
-static lv_point_precise_t s_pts_h[2], s_pts_m[2], s_pts_s[2];
-static lv_point_precise_t s_tick_pts[12][2];
+static lv_obj_t *s_face;
+// what the dial draw callback shows; clock_update changes it and invalidates s_face only when it differs
+static struct { int h, m, s; uint8_t style; bool seconds; } s_shown = {-1, -1, -1, 0, false};
+static void face_show(int h, int m, int s, uint8_t style, bool seconds);
 
 // world clocks
 static lv_obj_t *s_w_name[3], *s_w_time[3], *s_w_day[3];
@@ -73,24 +74,6 @@ static lv_obj_t *s_ed, *s_ed_title, *s_ed_time, *s_ed_day[7];
 static int s_ed_idx = -1;
 
 // ---------- helpers ----------
-static void polar(lv_point_precise_t *p, double deg, double r0, double r1)
-{
-    double a = (deg - 90) * M_PI / 180.0;
-    p[0].x = C + r0 * cos(a); p[0].y = C + r0 * sin(a);
-    p[1].x = C + r1 * cos(a); p[1].y = C + r1 * sin(a);
-}
-
-static lv_obj_t *mk_line(lv_obj_t *parent, lv_point_precise_t *pts, int w, uint32_t col)
-{
-    lv_obj_t *l = lv_line_create(parent);
-    lv_line_set_points(l, pts, 2);
-    lv_obj_set_style_line_width(l, w, 0);
-    lv_obj_set_style_line_color(l, lv_color_hex(col), 0);
-    lv_obj_set_style_line_rounded(l, true, 0);
-    lv_obj_set_pos(l, 0, 0);
-    return l;
-}
-
 static void set_vis(lv_obj_t *o, bool v)
 {
     if (v) lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
@@ -337,13 +320,7 @@ static void clock_update(const struct tm *tm, bool ok)
 
     char b[32];
     if (analog) {
-        polar(s_pts_h, (tm->tm_hour % 12 + tm->tm_min / 60.0) * 30, 0, 110);
-        polar(s_pts_m, (tm->tm_min + tm->tm_sec / 60.0) * 6, 0, 165);
-        polar(s_pts_s, tm->tm_sec * 6, -25, 175);
-        lv_line_set_points(s_hand_h, s_pts_h, 2);
-        lv_line_set_points(s_hand_m, s_pts_m, 2);
-        lv_line_set_points(s_hand_s, s_pts_s, 2);
-        set_vis(s_hand_s, u.show_seconds);
+        face_show(tm->tm_hour, tm->tm_min, u.show_seconds ? tm->tm_sec : 0, u.analog_style, u.show_seconds);
         lv_obj_align(s_date, LV_ALIGN_CENTER, 0, DATE_DY_ANALOG);  // the dial fills the screen: the position setting does not apply
         lv_obj_align(s_zone, LV_ALIGN_CENTER, 0, ZONE_DY);
     } else {
@@ -383,6 +360,45 @@ static void clock_click_cb(lv_event_t *e)
     s_last_sec = -1;
 }
 
+// Absolute object coordinates: the launcher may shift the page (screen fit, burn-in drift), so the center is not a constant.
+static aface_t face_of(lv_obj_t *o)
+{
+    lv_area_t a;
+    lv_obj_get_coords(o, &a);
+    return (aface_t){.cx = (a.x1 + a.x2) / 2, .cy = (a.y1 + a.y2) / 2, .r = R_FACE, .style = s_shown.style, .pct = 100,
+                     .seconds = s_shown.seconds, .skip_cardinals = false};
+}
+
+static void face_draw_cb(lv_event_t *e)
+{
+    lv_layer_t *layer = lv_event_get_layer(e);
+    const aface_t f = face_of(lv_event_get_target_obj(e));
+    aface_draw_dial(layer, &f);
+    if (s_shown.h >= 0) aface_draw_hands(layer, &f, s_shown.h, s_shown.m, s_shown.s, NULL, 0);
+}
+
+// Dirty only the boxes of the hands as currently shown (measure-only pass), not the whole 466 px dial.
+static void face_invalidate_hands(void)
+{
+    if (s_shown.h < 0) return;
+    const aface_t f = face_of(s_face);
+    lv_area_t boxes[AFACE_MAX_BOXES];
+    const int n = aface_draw_hands(NULL, &f, s_shown.h, s_shown.m, s_shown.s, boxes, AFACE_MAX_BOXES);
+    for (int i = 0; i < n; i++) lv_obj_invalidate_area(s_face, &boxes[i]);
+}
+
+// A new time only repaints the old and the new hand areas; a new look (style, second hand) or the first draw repaints the dial.
+static void face_show(int h, int m, int s, uint8_t style, bool seconds)
+{
+    if (s_shown.h == h && s_shown.m == m && s_shown.s == s && s_shown.style == style && s_shown.seconds == seconds) return;
+    const bool full = s_shown.h < 0 || s_shown.style != style || s_shown.seconds != seconds;
+    if (!full) face_invalidate_hands();
+    s_shown.h = h; s_shown.m = m; s_shown.s = s;
+    s_shown.style = style; s_shown.seconds = seconds;
+    if (full) lv_obj_invalidate(s_face);
+    else face_invalidate_hands();
+}
+
 static void build_clock(lv_obj_t *p)
 {
     lv_obj_add_flag(p, LV_OBJ_FLAG_CLICKABLE);
@@ -395,13 +411,7 @@ static void build_clock(lv_obj_t *p)
     lv_obj_set_style_pad_all(s_face, 0, 0);
     lv_obj_remove_flag(s_face, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_remove_flag(s_face, LV_OBJ_FLAG_CLICKABLE);
-    for (int i = 0; i < 12; i++) {
-        polar(s_tick_pts[i], i * 30, i % 3 == 0 ? R_FACE - 22 : R_FACE - 12, R_FACE);
-        mk_line(s_face, s_tick_pts[i], i % 3 == 0 ? 5 : 2, i % 3 == 0 ? 0xe8eaed : 0x6b7280);
-    }
-    s_hand_h = mk_line(s_face, s_pts_h, 8, 0xffffff);
-    s_hand_m = mk_line(s_face, s_pts_m, 5, 0xe8eaed);
-    s_hand_s = mk_line(s_face, s_pts_s, 2, 0xff6b6b);
+    lv_obj_add_event_cb(s_face, face_draw_cb, LV_EVENT_DRAW_MAIN, NULL);
     s_time = mk_label(p, &lv_font_montserrat_48, 0xffffff, 0, TIME_DY);
     s_sec = mk_label(p, &lv_font_montserrat_28, ACCENT, 0, SEC_DY);
     s_date = mk_label(p, &lv_font_montserrat_20, MUTED, 0, DATE_DY);
@@ -842,7 +852,8 @@ static void clock_destroy(void)
     memset(s_al_sw, 0, sizeof(s_al_sw));
     memset(s_ed_day, 0, sizeof(s_ed_day));
     s_dots = s_time = s_sec = s_date = s_zone = s_wait = NULL;
-    s_face = s_hand_h = s_hand_m = s_hand_s = NULL;
+    s_face = NULL;
+    s_shown.h = -1;  // a re-created face must draw its hands again
     s_sw_time = s_sw_start_lbl = s_sw_lap_lbl = s_tm_time = s_tm_start_lbl = NULL;
     s_ed = s_ed_title = s_ed_time = NULL;
     s_page = 0;
