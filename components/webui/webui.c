@@ -23,6 +23,7 @@
 #include "ha.h"
 #include "alarm.h"
 #include "calfeed.h"
+#include "meteo.h"
 #include "notify.h"
 #include "weather.h"
 #include "sound.h"
@@ -1464,7 +1465,7 @@ static esp_err_t password_post_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
-static void restart_cb(void *arg) { settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); }
+static void restart_cb(void *arg) { settings_flush(); alarm_flush(); calfeed_flush(); meteo_flush(); esp_restart(); }
 
 // Diagnostics (/api/diag): outcome of the last restore, with uptime in ms (the firmware write keeps its own in ota_core.c)
 typedef struct {
@@ -1577,7 +1578,9 @@ static esp_err_t ota_post_h(httpd_req_t *req)
         return httpd_resp_send(req, "Update already running", HTTPD_RESP_USE_STRLEN);
     }
     flights_set_paused(true);  // the board reboots after a good upload; after a failed one the radar resumes below
+    meteo_set_paused(true);
     esp_err_t r = ota_post_inner(req);
+    meteo_set_paused(false);
     flights_set_paused(false);
     ota_busy_release();
     return r;
@@ -1997,6 +2000,203 @@ static esp_err_t cal_wipe_post_h(httpd_req_t *req)
     return send_json(req, cal_to_json(true));
 }
 
+// ---------- weather (Open-Meteo): settings, status and the current snapshot ----------
+static const struct {
+    const char *key;
+    size_t off;       // offsetof into meteo_cfg_t (every field is a uint8_t)
+    bool is_bool;
+    int lo, hi;       // numbers only
+} METEO_FIELDS[] = {
+    {"enabled", offsetof(meteo_cfg_t, enabled), true, 0, 1},
+    {"refresh_min", offsetof(meteo_cfg_t, refresh_min), false, METEO_REFRESH_MIN, METEO_REFRESH_MAX},
+    {"unit_temp", offsetof(meteo_cfg_t, unit_temp), false, 0, METEO_TEMP_COUNT - 1},
+    {"unit_wind", offsetof(meteo_cfg_t, unit_wind), false, 0, METEO_WIND_COUNT - 1},
+    {"unit_press", offsetof(meteo_cfg_t, unit_press), false, 0, METEO_PRESS_COUNT - 1},
+    {"radar_widget", offsetof(meteo_cfg_t, radar_widget), false, 0, METEO_WIDGET_COUNT - 1},
+    {"radar_widget_saver", offsetof(meteo_cfg_t, radar_widget_saver), true, 0, 1},
+    {"wind_ring", offsetof(meteo_cfg_t, wind_ring), true, 0, 1},
+    {"rain_alert", offsetof(meteo_cfg_t, rain_alert), true, 0, 1},
+    {"rain_alert_mm10", offsetof(meteo_cfg_t, rain_alert_mm10), false, METEO_RAIN_MM10_MIN, METEO_RAIN_MM10_MAX},
+    {"aqi_on", offsetof(meteo_cfg_t, aqi_on), true, 0, 1},
+};
+
+static cJSON *meteo_cfg_json(void)
+{
+    meteo_cfg_t c;
+    meteo_cfg_get(&c);
+    cJSON *o = cJSON_CreateObject();
+    for (size_t i = 0; i < sizeof(METEO_FIELDS) / sizeof(METEO_FIELDS[0]); i++) {
+        const uint8_t v = *((const uint8_t *)&c + METEO_FIELDS[i].off);
+        if (METEO_FIELDS[i].is_bool) cJSON_AddBoolToObject(o, METEO_FIELDS[i].key, v != 0);
+        else cJSON_AddNumberToObject(o, METEO_FIELDS[i].key, v);
+    }
+    return o;
+}
+
+static cJSON *meteo_status_json(void)
+{
+    meteo_status_t s;
+    meteo_status(&s);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "enabled", s.enabled);
+    cJSON_AddBoolToObject(o, "paused", s.paused);
+    cJSON_AddNumberToObject(o, "last_ok", (double)s.last_ok);
+    cJSON_AddNumberToObject(o, "last_try", (double)s.last_try);
+    cJSON_AddNumberToObject(o, "last_http", s.last_http);
+    cJSON_AddStringToObject(o, "last_err", s.last_err);
+    cJSON_AddNumberToObject(o, "bytes", s.bytes);
+    cJSON_AddNumberToObject(o, "parse_ms", s.parse_ms);
+    cJSON_AddNumberToObject(o, "fetch_ok", s.fetch_ok);
+    cJSON_AddNumberToObject(o, "fetch_fail", s.fetch_fail);
+    cJSON_AddNumberToObject(o, "backoff_s", s.backoff_s);
+    cJSON_AddNumberToObject(o, "next_in_s", s.next_in_s);
+    cJSON_AddNumberToObject(o, "lat100", s.lat100);   // rounded on purpose: the exact home position is not exported
+    cJSON_AddNumberToObject(o, "lon100", s.lon100);
+    cJSON_AddBoolToObject(o, "aqi_ok", s.aqi_ok);
+    cJSON_AddNumberToObject(o, "alerts_sent", s.alerts_sent);
+    return o;
+}
+
+// Absent key keeps the value; a present one must have the right type and range (nothing is applied otherwise).
+// The refusal text goes into the caller's buffer: the HTTP and the HTTPS server each run these handlers on their own task.
+static esp_err_t meteo_apply_json_why(cJSON *j, char *why, size_t why_n)
+{
+    meteo_cfg_t c;
+    meteo_cfg_get(&c);
+    why[0] = 0;
+    for (size_t i = 0; i < sizeof(METEO_FIELDS) / sizeof(METEO_FIELDS[0]); i++) {
+        const cJSON *v = cJSON_GetObjectItem(j, METEO_FIELDS[i].key);
+        if (!v) continue;
+        int val;
+        if (METEO_FIELDS[i].is_bool && cJSON_IsBool(v)) {
+            val = cJSON_IsTrue(v);
+        } else if (!METEO_FIELDS[i].is_bool && cJSON_IsNumber(v) && v->valuedouble >= METEO_FIELDS[i].lo && v->valuedouble <= METEO_FIELDS[i].hi) {
+            val = (int)v->valuedouble;
+        } else {
+            if (METEO_FIELDS[i].is_bool) snprintf(why, why_n, "%s: true or false", METEO_FIELDS[i].key);
+            else snprintf(why, why_n, "%s: %d to %d", METEO_FIELDS[i].key, METEO_FIELDS[i].lo, METEO_FIELDS[i].hi);
+            return ESP_ERR_INVALID_ARG;
+        }
+        *((uint8_t *)&c + METEO_FIELDS[i].off) = (uint8_t)val;
+    }
+    return meteo_cfg_set(&c);
+}
+
+static esp_err_t meteo_apply_json(cJSON *j)  // backup restore
+{
+    char why[64];
+    return meteo_apply_json_why(j, why, sizeof(why));
+}
+
+static esp_err_t meteo_send_state(httpd_req_t *req)
+{
+    cJSON *o = meteo_cfg_json();
+    cJSON_AddItemToObject(o, "status", meteo_status_json());
+    char why[48];
+    meteo_reason_copy(why, sizeof(why));  // httpd thread: meteo_reason() is LVGL-only
+    cJSON_AddStringToObject(o, "reason", why);
+    return send_json(req, o);
+}
+
+static esp_err_t meteo_get_h(httpd_req_t *req)
+{
+    AUTH();
+    return meteo_send_state(req);
+}
+
+static esp_err_t meteo_post_h(httpd_req_t *req)
+{
+    AUTH();
+    cJSON *j = read_json(req);
+    if (!j) return ESP_OK;  // read_json has answered
+    char why[64];
+    const esp_err_t r = meteo_apply_json_why(j, why, sizeof(why));
+    cJSON_Delete(j);
+    if (why[0]) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
+    if (r != ESP_OK) return send_save_err(req, r, "weather settings");
+    return meteo_send_state(req);
+}
+
+static esp_err_t meteo_refresh_post_h(httpd_req_t *req)
+{
+    AUTH();
+    meteo_refresh_now();
+    return meteo_send_state(req);
+}
+
+static cJSON *meteo_now_json(const meteo_now_t *n)
+{
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddNumberToObject(o, "t", (double)n->t);
+    cJSON_AddNumberToObject(o, "temp_c10", n->temp_c10);
+    cJSON_AddNumberToObject(o, "feels_c10", n->feels_c10);
+    cJSON_AddNumberToObject(o, "rh", n->rh);
+    cJSON_AddNumberToObject(o, "cloud", n->cloud);
+    cJSON_AddNumberToObject(o, "code", n->code);
+    cJSON_AddStringToObject(o, "text", meteo_code_text(n->code));
+    cJSON_AddBoolToObject(o, "is_day", n->is_day != 0);
+    cJSON_AddNumberToObject(o, "wind_kmh10", n->wind_kmh10);
+    cJSON_AddNumberToObject(o, "gust_kmh10", n->gust_kmh10);
+    cJSON_AddNumberToObject(o, "wind_dir", n->wind_dir);
+    cJSON_AddNumberToObject(o, "press_hpa10", n->press_hpa10);
+    cJSON_AddNumberToObject(o, "precip_mm10", n->precip_mm10);
+    return o;
+}
+
+static void meteo_lists_json(cJSON *o, const meteo_data_t *d)
+{
+    cJSON *hs = cJSON_AddArrayToObject(o, "hours");
+    for (int i = 0; i < d->n_hours && i < METEO_HOURS; i++) {
+        cJSON *h = cJSON_CreateObject();
+        cJSON_AddNumberToObject(h, "t", (double)d->hour[i].t);
+        cJSON_AddNumberToObject(h, "temp_c10", d->hour[i].temp_c10);
+        cJSON_AddNumberToObject(h, "pop", d->hour[i].pop);
+        cJSON_AddNumberToObject(h, "code", d->hour[i].code);
+        cJSON_AddNumberToObject(h, "wind_kmh10", d->hour[i].wind_kmh10);
+        cJSON_AddItemToArray(hs, h);
+    }
+    cJSON *ds = cJSON_AddArrayToObject(o, "days");
+    for (int i = 0; i < d->n_days && i < METEO_DAYS; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddNumberToObject(e, "day", (double)d->day[i].day);
+        cJSON_AddNumberToObject(e, "sunrise", (double)d->day[i].sunrise);
+        cJSON_AddNumberToObject(e, "sunset", (double)d->day[i].sunset);
+        cJSON_AddNumberToObject(e, "tmin_c10", d->day[i].tmin_c10);
+        cJSON_AddNumberToObject(e, "tmax_c10", d->day[i].tmax_c10);
+        cJSON_AddNumberToObject(e, "pop", d->day[i].pop);
+        cJSON_AddNumberToObject(e, "code", d->day[i].code);
+        cJSON_AddNumberToObject(e, "uv10", d->day[i].uv10);
+        cJSON_AddItemToArray(ds, e);
+    }
+    cJSON *rr = cJSON_AddArrayToObject(o, "rain15");
+    for (int i = 0; i < METEO_RAIN15; i++) cJSON_AddItemToArray(rr, cJSON_CreateNumber(d->rain.mm10[i]));
+    cJSON_AddNumberToObject(o, "rain15_t0", (double)d->rain.t0);
+}
+
+static esp_err_t meteo_data_get_h(httpd_req_t *req)
+{
+    AUTH();
+    meteo_data_t *d = heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);   // ~1 KB: not on the httpd task stack
+    if (!d) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no memory");
+    const bool have = meteo_get(d);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddBoolToObject(o, "valid", have && d->valid);
+    char why[48];
+    meteo_reason_copy(why, sizeof(why));
+    cJSON_AddStringToObject(o, "reason", why);
+    if (have && d->valid) {
+        cJSON_AddNumberToObject(o, "fetched", (double)d->fetched);
+        cJSON_AddBoolToObject(o, "stale", meteo_is_stale(d));
+        cJSON_AddItemToObject(o, "now", meteo_now_json(&d->now));
+        meteo_lists_json(o, d);
+        cJSON_AddNumberToObject(o, "aqi", d->aqi);
+        cJSON_AddNumberToObject(o, "pm25", d->pm25_10);
+        cJSON_AddNumberToObject(o, "pm10", d->pm10_10);
+    }
+    heap_caps_free(d);
+    return send_json(req, o);
+}
+
 static esp_err_t notify_post_h(httpd_req_t *req)
 {
     AUTH();
@@ -2171,6 +2371,7 @@ static esp_err_t diag_get_h(httpd_req_t *req)
         calfeed_status(&cs);
         cJSON_AddNumberToObject(o, "calendar_skipped_rules", cs.skipped_rules);
     }
+    cJSON_AddItemToObject(o, "meteo", meteo_status_json());   // weather download health: counters, last error, back-off
     {   // outcome of the last firmware upload / restore (last_ms 0 = none since boot)
         cJSON *oo = cJSON_AddObjectToObject(o, "ota");
         esp_err_t ota_result;
@@ -2242,6 +2443,7 @@ static esp_err_t backup_get_h(httpd_req_t *req)
     cJSON_AddItemToObject(o, "menu", menu_to_json());
     cJSON_AddItemToObject(o, "alarms", alarms_to_json());
     cJSON_AddItemToObject(o, "calendar", cal_to_json(false));  // settings only: the secret iCal addresses are never exported
+    cJSON_AddItemToObject(o, "meteo", meteo_cfg_json());
     cJSON *hj = ha_to_json();  // url + favorites; the token is never part of it
     cJSON_DeleteItemFromObject(hj, "token_set");
     cJSON_DeleteItemFromObject(hj, "status");
@@ -2318,6 +2520,7 @@ static const struct {
     {"settings", "settings", restore_settings}, {"ui", "display and clock", restore_ui},
     {"flights", "radar", restore_flights},      {"menu", "menu", menu_apply_json},
     {"alarms", "alarms", alarms_apply_json},    {"calendar", "calendar", cal_apply_json},  // no url_N in a backup: stored addresses stay
+    {"meteo", "weather", meteo_apply_json},
     {"ha", "home assistant", restore_ha},
 };
 
@@ -2403,10 +2606,17 @@ static esp_err_t defaults_menu(void)
     return r;
 }
 
+static esp_err_t defaults_meteo(void)
+{
+    meteo_cfg_t m;
+    meteo_cfg_defaults(&m);
+    return meteo_cfg_set(&m);
+}
+
 static const struct {
     const char *name;
     esp_err_t (*apply)(void);
-} DEFAULT_AREAS[] = {{"radar", defaults_radar}, {"display", defaults_display}, {"menu", defaults_menu}};
+} DEFAULT_AREAS[] = {{"radar", defaults_radar}, {"display", defaults_display}, {"menu", defaults_menu}, {"meteo", defaults_meteo}};
 
 static bool json_has_string(const cJSON *arr, const char *s)
 {
@@ -2522,6 +2732,10 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/cal/test", .method = HTTP_POST, .handler = cal_test_post_h},
     {.uri = "/api/cal/test", .method = HTTP_GET, .handler = cal_test_get_h},
     {.uri = "/api/cal/wipe", .method = HTTP_POST, .handler = cal_wipe_post_h},
+    {.uri = "/api/meteo", .method = HTTP_GET, .handler = meteo_get_h},
+    {.uri = "/api/meteo", .method = HTTP_POST, .handler = meteo_post_h},
+    {.uri = "/api/meteo/refresh", .method = HTTP_POST, .handler = meteo_refresh_post_h},
+    {.uri = "/api/meteo/data", .method = HTTP_GET, .handler = meteo_data_get_h},
     {.uri = "/api/notify", .method = HTTP_POST, .handler = notify_post_h},
     {.uri = "/api/pc", .method = HTTP_GET, .handler = pc_get_h},
     {.uri = "/api/diag", .method = HTTP_GET, .handler = diag_get_h},
@@ -2544,7 +2758,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/",.method = HTTP_GET, .handler = index_get},
 };
 
-#define URI_HANDLERS_MAX 64  // the table has 57 entries; a registration that does not fit is only noticed as a 404
+#define URI_HANDLERS_MAX 64  // the table has 61 entries; a registration that does not fit is only noticed as a 404
 _Static_assert(sizeof(URIS) / sizeof(URIS[0]) <= URI_HANDLERS_MAX, "raise URI_HANDLERS_MAX");
 
 static void register_all(httpd_handle_t srv)

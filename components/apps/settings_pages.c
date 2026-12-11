@@ -134,6 +134,7 @@ void set_live_text(char *b, size_t n)
     case P_INFO: fmt_system(b, n); break;
     case P_CALENDAR: fmt_calendar(b, n); break;
     case P_GPS: fmt_gps(b, n); break;
+    case P_METEO: set_meteo_live_text(b, n); break;
     default: break;
     }
 }
@@ -151,6 +152,7 @@ static void build_main(void)
 {
     row_text("Info", ">", NAV(P_INFO, 0));  // first: the QR code and the connection state are what a new owner needs
     row_text("Radar", ">", NAV(P_FLIGHTS, 0));
+    row_text("Weather", ">", NAV(P_METEO, 0));
     row_text("Screen", ">", NAV(P_DISPLAY, 0));
     row_text("Screensaver", ">", NAV(P_SAVER, 0));
     row_text("Clock & time", ">", NAV(P_CLOCK, 0));
@@ -501,6 +503,7 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_MAPLOOK] = {"Map look", set_page_maplook},
     [P_MAPLAYERS] = {"Map layers", set_page_maplayers},
     [P_LAYERB] = {"Layer brightness", set_page_layerbright},
+    [P_METEO] = {"Weather", set_page_meteo},
 };
 
 void set_build(page_t p)

@@ -296,6 +296,25 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <p class="mut">A size other than Off shows the time on the radar; Bouncing also needs a size other than Off. Bounce speed applies to every bouncing clock, including the one in the Clock app. The Clock screensaver uses the Screensaver size.</p>
   </details>
 
+  <details><summary>Weather</summary><div id="mt_box">
+    <div id="mt_status" class="mut" style="margin-bottom:8px">Loading…</div>
+    <div id="mt_now" style="margin-bottom:8px"></div>
+    <label class="chk"><input type="checkbox" id="mt_enabled"> Weather</label>
+    <label>Refresh every (minutes)</label><select id="mt_refresh"><option value="10">10</option><option value="15">15</option><option value="20">20</option><option value="30">30</option><option value="60">60</option></select>
+    <div class="row"><div><label>Temperature</label><select id="mt_unit_temp"><option value="0">°C</option><option value="1">°F</option></select></div>
+    <div><label>Wind</label><select id="mt_unit_wind"><option value="0">km/h</option><option value="1">m/s</option><option value="2">kt</option><option value="3">mph</option></select></div>
+    <div><label>Pressure</label><select id="mt_unit_press"><option value="0">hPa</option><option value="1">inHg</option></select></div></div>
+    <label>Radar widget</label>
+    <select id="mt_radar_widget"><option value="0">Off</option><option value="1">Temperature</option><option value="2">Temperature + wind</option></select>
+    <label class="chk"><input type="checkbox" id="mt_radar_widget_saver"> Also in the screensaver</label>
+    <label class="chk"><input type="checkbox" id="mt_wind_ring"> Wind arrow on the radar edge</label>
+    <label class="chk"><input type="checkbox" id="mt_rain_alert"> Rain alert (notification when rain starts within an hour)</label>
+    <label>Rain threshold (mm per 15 minutes, 0.1 to 5.0)</label><input id="mt_rain_mm" type="number" min="0.1" max="5" step="0.1">
+    <label class="chk"><input type="checkbox" id="mt_aqi_on"> Air quality</label>
+    <div class="row"><button class="s" id="mt_refresh_btn">Refresh now</button></div>
+    <p class="mut">Weather data by <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo.com</a></p>
+  </div></details>
+
 </div>
 <div class="grp" data-gt="Location">
   <details><summary>Location</summary>
@@ -609,7 +628,7 @@ function show(id){if(OLDTAB[id])id=OLDTAB[id];if(!TABS.some(t=>t[0]===id))id='da
 // (re)fill the forms of a tab from the board; also used after a failed save to show what the board really holds
 function loadTab(id){
   if(id==='dash')loadDash();
-  if(id==='radar'){loadFl();loadFcfg();loadUi();mapStatus();loadGps();api('/api/settings').then(fill).catch(()=>{})}  // the radar look includes screensaver fields of the UI config
+  if(id==='radar'){loadMeteo();loadFl();loadFcfg();loadUi();mapStatus();loadGps();api('/api/settings').then(fill).catch(()=>{})}  // the radar look includes screensaver fields of the UI config
   if(id==='disp'){loadRot();loadUi();loadFcfg();api('/api/settings').then(fill).catch(()=>{});if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
   if(id==='clk'){loadUi();loadAlarms();loadStatus()}
   if(id==='menu')loadMenu();
@@ -959,6 +978,35 @@ $('cal_sync').onclick=async()=>{try{if(!await calSave())return;await api('/api/c
 $('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stringify({title:'Test notification',text:'Calendar notifications work.'})});toast('Sent to the board')}catch(e){toast(errText(e,'Failed'),true)}};
 $('cal_wipe').onclick=async()=>{if(!confirm('Disable calendar sync and delete the saved links and all calendar data from the board?'))return;
   try{await api('/api/cal/wipe',{...J,body:'{}'});toast('Calendar data deleted');loadCal()}catch(e){toast(errText(e,'Delete failed'),true)}};
+// ---- weather (Open-Meteo): settings under /api/meteo, current values under /api/meteo/data ----
+const MT_BOOLS=['enabled','radar_widget_saver','wind_ring','rain_alert','aqi_on'],MT_SELECTS=['unit_temp','unit_wind','unit_press','radar_widget'];
+function mtAge(ts){if(!ts)return 'never';const a=Math.round(Date.now()/1000-ts);  // browser clock: a skewed PC shows an odd age, nothing else
+  return a<0||a>86400*30?new Date(ts*1000).toLocaleString():a<90?a+' s ago':Math.round(a/60)+' min ago'}
+function mtStatus(c){const s=c.status||{};let h='Last update: <b>'+esc(mtAge(s.last_ok))+'</b>';
+  if(c.enabled&&s.next_in_s!=null&&!s.paused)h+=' · next in '+esc(s.next_in_s>=90?Math.round(s.next_in_s/60)+' min':s.next_in_s+' s');
+  if(!c.enabled)h+=' · <span class="mut">off</span>';
+  const why=s.last_err||(s.last_ok?'':c.reason);if(why)h+='<br><span class="bad">'+esc(why)+'</span>';
+  $('mt_status').innerHTML=h}
+function mtShowNow(d,c){const n=d.now;if(!d.valid||!n){$('mt_now').textContent=d.reason||'';return}
+  const tc=v=>c.unit_temp===1?Math.round(v/10*9/5+32):Math.round(v/10),tu=c.unit_temp===1?'°F':'°C';
+  const W=[['km/h',1],['m/s',1/3.6],['kt',1/1.852],['mph',1/1.609344]][c.unit_wind]||['km/h',1];
+  const wv=n.wind_kmh10/10*W[1],p=c.unit_press===1?(n.press_hpa10/10*0.02953).toFixed(2)+' inHg':Math.round(n.press_hpa10/10)+' hPa';
+  $('mt_now').innerHTML='<b>'+esc(tc(n.temp_c10)+tu)+'</b> · '+esc(n.text||('code '+n.code))+(d.stale?' <span class="bad">(old data)</span>':'')+'<br>Wind '+esc((W[1]<1?wv.toFixed(1):Math.round(wv))+' '+W[0])+' from '+esc(n.wind_dir)+'° · humidity '+esc(n.rh)+' % · '+esc(p)}
+async function loadMeteo(){try{const c=await api('/api/meteo');
+  MT_BOOLS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).checked=!!c[k]});
+  MT_SELECTS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).value=String(c[k])});
+  if(document.activeElement!==$('mt_refresh'))$('mt_refresh').value=c.refresh_min;
+  if(document.activeElement!==$('mt_rain_mm'))$('mt_rain_mm').value=(c.rain_alert_mm10/10).toFixed(1);
+  mtStatus(c);mtShowNow(await api('/api/meteo/data'),c)}catch(e){$('mt_status').textContent='Cannot reach the board'}}
+async function meteoSave(){
+  const ref=Math.round(+$('mt_refresh').value),mm=Math.round(+$('mt_rain_mm').value*10);
+  if(!(ref>=10&&ref<=60))throw new Error('Refresh: 10 to 60 minutes');
+  if(!(mm>=1&&mm<=50))throw new Error('Rain threshold: 0.1 to 5.0 mm');
+  const b={refresh_min:ref,rain_alert_mm10:mm};
+  MT_BOOLS.forEach(k=>b[k]=$('mt_'+k).checked);MT_SELECTS.forEach(k=>b[k]=+$('mt_'+k).value);
+  mtStatus(await api('/api/meteo',{...J,body:JSON.stringify(b)}))}
+liveBind($('mt_box'),el=>/^mt_/.test(el.id)&&el.id!=='mt_refresh_btn'?['meteo',meteoSave]:null);
+$('mt_refresh_btn').onclick=async()=>{try{await api('/api/meteo/refresh',{...J,body:'{}'});toast('Refreshing…');setTimeout(loadMeteo,4000)}catch(e){toast(errText(e,'Refresh failed'),true)}};
 const haDomOf=id=>String(id).split('.')[0];
 function haChips(){const cnt={};haList.forEach(l=>{const d=haDomOf(l.id);cnt[d]=(cnt[d]||0)+1});
   const doms=['all'].concat(HA_DOMS.filter(d=>cnt[d]),Object.keys(cnt).filter(d=>!HA_DOMS.includes(d)));
@@ -1056,7 +1104,7 @@ function owner(el,part){
   if(/^ui_/.test(el.id)||el.closest('#ui_saver_items'))return ['ui',saveUi];
   if(/^fc_/.test(el.id)||el.closest('#fc_layers')||el.closest('#fc_saver_layers')||el.closest('#fc_radar_items'))return ['fc',saveFc];
   return ['set_'+part,()=>save(part,1,1)]}
-liveBind($('t-radar'),el=>el.id==='gpssim'?null:owner(el,'radar'));
+liveBind($('t-radar'),el=>el.id==='gpssim'||/^mt_/.test(el.id)?null:owner(el,'radar'));  // mt_* (weather) is bound separately
 // brightness is sent alone so dragging it never overwrites the rest of the form; rot, theme and accent have their own handlers
 async function saveBright(){await api('/api/settings',{...J,body:JSON.stringify({brightness:+$('bright').value})})}
 liveBind($('t-disp'),el=>el.id==='rot'||el.id==='theme'||el.id==='accent'||(el.closest('#bgbox')&&!/^ui_/.test(el.id))?null:el.id==='bright'?['bright',saveBright]:isAlarm(el)?['alarms',alSave]:owner(el,'disp'));  // the picture converter (bg_*) has its own buttons
@@ -1077,7 +1125,7 @@ $('defs').onclick=async()=>{const a=DEF_AREA[curTab];
   const what=a==='display'?'display (this resets the Screen tab and the Clock & sound tab together)':DEF_WHAT[a];
   if(!a||!confirm('Restore the default '+what+' settings? Location, Wi-Fi, passwords, time zone, rotation, screen fit, alarms and Home Assistant stay. Undo changes can bring them back.'))return;
   await liveIdle();
-  try{const dr=await api('/api/defaults',{...J,body:JSON.stringify({parts:[a]})});if(!dr.ok)throw new Error('not applied');undoDirty=true;liveMark('DEFAULTS');show(curTab)}catch(e){liveMark('ERROR: NOT RESET',1)}};
+  try{const dr=await api('/api/defaults',{...J,body:JSON.stringify({parts:a==='radar'?['radar','meteo']:[a]})});if(!dr.ok)throw new Error('not applied');undoDirty=true;liveMark('DEFAULTS');show(curTab)}catch(e){liveMark('ERROR: NOT RESET',1)}};
 // Auto-rotation calibration: pose A = upright, pose B = turned 90 degrees clockwise (right edge down)
 function rotUi(){$('rotcal').style.display=$('rot').value==='4'?'block':'none'}
 $('rot').onchange=async()=>{rotUi();try{await api('/api/settings',{...J,body:JSON.stringify({rotation:+$('rot').value})})}catch(e){toast(errText(e,'Could not change the rotation'),true)}loadRot()};

@@ -12,6 +12,7 @@
 #include "flights_icons.h"
 #include "flights_card.h"
 #include "flights_analog.h"
+#include "flights_meteo.h"
 #include "analog_face.h"
 #include "flights_view.h"
 #include "flights_map.h"
@@ -615,6 +616,7 @@ static void draw_static_layer(bool reuse_map)
     }
     // (the weather source/time caption lives in the statistics overlay: long press on the radar)
     flights_analog_dial(layer, cx, cy, R_PX, shows(RADAR_I_COMPASS));
+    flights_meteo_draw_ring(layer, cx, cy, R_PX, fp);
     if (shows(RADAR_I_OWN)) {
         arc.radius = 3; arc.width = 3; arc.color = lv_color_hex(dim_rgb(th->own, fp));  // own position
         lv_draw_arc(layer, &arc);
@@ -1026,6 +1028,7 @@ void flights_render_radar(void)
     key = key * 1000003u + layer_bright_hash(lk.layer_bright);  // per-layer brightness
     key = key * 1000003u + items_now() + (s_in_saver ? 0x100u : 0) + ((uint64_t)face_pct() << 9);  // radar parts + brightness of the face
     key = key * 1000003u + flights_analog_key();  // the dial is part of the cached layer
+    key = key * 1000003u + flights_meteo_key();   // so is the wind arrow on the ring
     int mv = map_view();
     key = flights_map_key(key, mv, &lk, s_f.center_lat, s_f.center_lon);
     const uint32_t gen = (mv & MV_TILES) ? maptiles_generation() : 0;
@@ -1903,7 +1906,12 @@ static void saver_clock_tick(lv_timer_t *t)
     if (flights_analog_update(have_time ? &tm : NULL, &u, size, night_off, s_cbuf && s_bg && s_dyn, face_pct()) && !s_show_list)
         flights_render_radar();
     // analog only: no digital clock, no bounce, and no chip (it is positioned relative to the digital clock)
-    if (size == 0 || night_off || !have_time || u.radar_clock_kind == RADAR_CLOCK_ANALOG) { clock_hide(); return; }
+    const bool digital = size != 0 && !night_off && have_time && u.radar_clock_kind != RADAR_CLOCK_ANALOG;
+    // weather widget: moves out of the way of the bottom digital clock; hidden with the list view and in the night-hidden saver
+    if (flights_meteo_tick(s_in_saver, face_pct(), s_show_list || (s_in_saver && s_sv_hide_text),
+                           digital && u.radar_clock_pos == UI_CLOCK_BOTTOM) && !s_show_list)
+        flights_render_radar();
+    if (!digital) { clock_hide(); return; }
     const bool over = u.aircraft_over_clock && s_cbuf && s_bg && s_dyn;  // no canvas: the label stays
     if (over != s_clk_over) {
         ESP_LOGI("radar", "radar clock %s", over ? "drawn into the canvas (aircraft over it)" : "back to the label");
@@ -2060,6 +2068,7 @@ static void flights_create(lv_obj_t *scr)
     lv_obj_set_style_text_align(s_cal_chip, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_add_flag(s_cal_chip, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_cal_chip, LV_OBJ_FLAG_CLICKABLE);  // never blocks touches on the radar
+    flights_meteo_create(scr);
     s_clock_timer = lv_timer_create(saver_clock_tick, 1000, NULL);
 
     lv_obj_add_event_cb(scr, gesture, LV_EVENT_GESTURE, NULL);
@@ -2079,6 +2088,7 @@ static void flights_destroy(void)
     bounce_stop();
     s_saver_clock = NULL;
     s_cal_chip = NULL;
+    flights_meteo_destroy();
     s_chip_on = false;
     s_clk.on = false;
     flights_analog_reset();

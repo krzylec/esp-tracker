@@ -19,6 +19,7 @@
 #include "calfeed.h"
 #include "ha.h"
 #include "pcmon.h"
+#include "meteo.h"
 #include "apps.h"
 #include "esp_ota_ops.h"
 #include "bootguard.h"
@@ -106,6 +107,7 @@ void app_main(void)
     alarm_start();     // alarms + countdown timer (ring whatever is on the screen)
     notify_start();    // toast overlay for notifications
     calfeed_start();   // calendar (iCal) notifications; idle until enabled in the panel
+    optional_service("meteo", meteo_start());  // Open-Meteo weather for the radar center; idle until Wi-Fi is up
     optional_service("maptiles", maptiles_start());  // map tile cache + downloader (needs Wi-Fi only when a tile is not cached yet)
     esp_err_t web_err = webui_start();
     optional_service("webui", web_err);

@@ -11,6 +11,7 @@
 #include "ota_pubkey.h"
 #include "webui_priv.h"
 #include "flights.h"
+#include "meteo.h"
 #include "timesync.h"
 #include "cJSON.h"
 #include "esp_app_desc.h"
@@ -469,7 +470,9 @@ static void check_run(void)
 static void check_task(void *arg)
 {
     flights_set_paused(true);  // no second TLS session next to ours
+    meteo_set_paused(true);
     check_run();
+    meteo_set_paused(false);
     flights_set_paused(false);
     ota_busy_release();
     vTaskDeleteWithCaps(NULL);
@@ -668,6 +671,7 @@ static void install_task(void *arg)
     uint32_t bytes = 0;
     const int64_t t0 = esp_timer_get_time();
     flights_set_paused(true);
+    meteo_set_paused(true);
     const esp_err_t e = install_run(job->tag, job->bin_url, job->sig_url, job->size, &bytes, why);
     const uint32_t ms = (uint32_t)((esp_timer_get_time() - t0) / 1000);
     ota_note(e);
@@ -676,6 +680,7 @@ static void install_task(void *arg)
         ESP_LOGI(TAG, "install ok: %s, %u bytes in %u ms, restarting", job->tag, (unsigned)bytes, (unsigned)ms);
         ota_schedule_restart();
     }
+    meteo_set_paused(false);
     flights_set_paused(false);
     free(job);
     ota_busy_release();

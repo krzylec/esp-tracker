@@ -10,6 +10,7 @@
 #include "gps.h"
 #include "launcher.h"
 #include "maptiles.h"
+#include "meteo.h"
 #include "sound.h"
 #include "esp_system.h"
 
@@ -93,6 +94,7 @@ static void slider_text(int id, int v, char *b, size_t n)
         if (v == 0) snprintf(b, n, "Off"); else snprintf(b, n, "%d min", v);
         break;
     case SL_CAL_QFROM: case SL_CAL_QTO: snprintf(b, n, "%02d:00", v); break;
+    case SL_METEO_RAIN: snprintf(b, n, "%d.%d mm", v / 10, v % 10); break;
     case SL_FIT: snprintf(b, n, "%d px", v); break;
     case SL_FITX: case SL_FITY: snprintf(b, n, "%+d px", v - FIT_SHIFT_MID); break;
     default: snprintf(b, n, "%d%%", v); break;
@@ -136,6 +138,7 @@ static void slider_commit(int id, int v)
         calfeed_set(&c);  // sanitizes and saves through its deferred worker
         if (id == SL_CAL_LEAD) set_rebuild_async();  // the second reminder's range follows this value
     }
+    else if (id == SL_METEO_RAIN) set_meteo_rain(v);
     else if (id == SL_SWEEP_S) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).sweep_s = (uint8_t)v; put_f(&f); }
     else if (id == SL_RADIUS) { settings_t s = set_cs(); s.radius_nm = v; put_s(&s); }
     else if (id == SL_REFRESH) { settings_t s = set_cs(); s.refresh_s = v; put_s(&s); }
@@ -179,6 +182,7 @@ void set_switch_cb(lv_event_t *e)
     int id = (int)(intptr_t)lv_event_get_user_data(e);
     int on = lv_obj_has_state(sw, LV_STATE_CHECKED) ? 1 : 0;
     if (id == SW_GPS_SIM) { gps_set_sim(on != 0); return; }
+    if ((id & 0xff) == SW_METEO) { set_meteo_switch(id >> 8, on != 0); return; }
     if (id == SW_DEMO) { settings_t s = set_cs(); s.flights_demo = on; put_s(&s); flights_refresh_now(); return; }
     if (id == SW_CAL_ENABLE || id == SW_CAL_WAKE || id == SW_CAL_QUIET) {
         cal_cfg_t c;
@@ -419,7 +423,9 @@ void set_do_action(int id)
     case A_BACK: set_pop(); return;
     case A_RADAR_MODE: g_set.ctx = g_set.ctx == LOOK_SAVER ? LOOK_AWAKE : LOOK_SAVER; set_rebuild_async(); return;
     case A_MAPDL: { int total = 0; maptiles_prefetch_here(&total); set_push(P_MAPDL); return; }
-    case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); esp_restart(); return;
+    case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); meteo_flush(); esp_restart(); return;
+    case A_METEO_CYCLE: set_meteo_cycle(arg); set_rebuild_async(); return;
+    case A_METEO_NOW: meteo_refresh_now(); return;
     case A_SOUND: sound_play_womp(); return;
     case A_PCLEAN_NOW:
         (void)launcher_pixel_clean_now();  // refused only over the Wi-Fi setup screen, which Settings never is

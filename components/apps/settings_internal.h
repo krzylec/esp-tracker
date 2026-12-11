@@ -4,6 +4,7 @@
 //   settings_rows.c   row widgets (text, info, slider, switch), buttons, screen-fit preview ring
 //   settings_pages.c  menu, screen, clock, system pages, page table, live text
 //   settings_radar.c  radar pages (feed, zoom, map, weather, look), weather colour presets
+//   settings_weather.c  Weather page (Open-Meteo options)
 //   settings_wifi.c   Wi-Fi pages, scan, connect and forget jobs, password page
 #include <stdbool.h>
 #include <stddef.h>
@@ -22,7 +23,7 @@ typedef enum {
     P_SAVER, P_CALENDAR, P_CAL_CONFIRM, P_GPS, P_RADAR, P_PCLEAN_CONFIRM, P_BG, P_ZOOM,
     // appended: sub-pages of the regrouped menu (P_FLIGHTS is the Radar hub, P_DISPLAY the Screen page, P_SYSTEM the System page)
     P_INFO, P_NETMENU, P_FEED, P_UNITS, P_ZOOMSET, P_RADAR_MAP, P_WEATHER, P_RADAR_ITEMS, P_RADAR_LABELS, P_RADAR_MOTION, P_MAPLAYERS,
-    P_NIGHT, P_NIGHT_HIDE, P_PCLEAN, P_BG_SLOT, P_CLOCK_POS, P_LAYERB, P_COUNT
+    P_NIGHT, P_NIGHT_HIDE, P_PCLEAN, P_BG_SLOT, P_CLOCK_POS, P_LAYERB, P_METEO, P_COUNT
 } page_t;
 _Static_assert(P_COUNT <= 256, "NAV() keeps the page id in the low byte");
 
@@ -45,6 +46,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     SW_AIRCRAFT_OVER_CLOCK, SW_CAL_CHIP, A_ANALOG_STYLE, A_RADAR_CLOCK_KIND,
     A_LABEL_MAX_NM, A_NAMES_MAX_NM, A_DETAIL_OPEN,
     A_SAVER_MAPKIND, A_MAPPRESET,   // screensaver map type; map brightness preset of the look selected by g_set.ctx
+    A_METEO_CYCLE, A_METEO_NOW, SW_METEO, SL_METEO_RAIN,  // Weather page: A_METEO_CYCLE and SW_METEO carry the field index in the upper bits
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit
@@ -158,6 +160,15 @@ void set_page_radar_motion(void);
 void set_page_maplook(void);
 void set_page_maplayers(void);
 void set_page_layerbright(void);
+
+// ---------- settings_weather.c: Open-Meteo weather page (builder listed in the page table of settings_pages.c) ----------
+void set_page_meteo(void);
+/** Taps on the Weather page: cycles field `field` of meteo_cfg_t; switch and slider commits. */
+void set_meteo_cycle(int field);
+void set_meteo_switch(int field, bool on);
+void set_meteo_rain(int mm10);
+/** Live status row of the Weather page. */
+void set_meteo_live_text(char *b, size_t n);
 
 // ---------- settings_wifi.c ----------
 void set_wifi_reset(void);
