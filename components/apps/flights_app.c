@@ -552,7 +552,7 @@ static void draw_static_layer(bool reuse_map)
         else if (!s_vl[i].airport && s_vl[i].rank > 1) col = dim_rgb(col, 85 * lpct / 100);  // small towns a little quieter
         else col = dim_rgb(col, lpct);
         // large cities get the big font (vectormap reserved a matching label box for rank 0-1 when awake)
-        const lv_font_t *font = (!dimmed && !s_vl[i].airport && s_vl[i].rank <= 1) ? &lv_font_montserrat_20 : &lv_font_montserrat_14;
+        const lv_font_t *font = (!dimmed && !s_vl[i].airport && s_vl[i].rank <= 1) ? UI_FONT_M : UI_FONT_S;
         if (!dimmed)  // a dark 1 px shadow keeps the text readable over fills and lines
             draw_text(&layer_s, s_vl[i].text, s_vl[i].x + 1, s_vl[i].y + 1, 0x04070a, LV_OPA_COVER, font);
         draw_text(&layer_s, s_vl[i].text, s_vl[i].x, s_vl[i].y, col, LV_OPA_COVER, font);
@@ -585,10 +585,10 @@ static void draw_static_layer(bool reuse_map)
         lv_draw_line(layer, &ln);
     }
     if (shows(RADAR_I_COMPASS)) {  // compass marks sit just INSIDE the outer ring (the ring is the edge of the app)
-        draw_text(layer, "N", cx - 5, cy - R_PX + 5, dim_rgb(th->north, fp), LV_OPA_COVER, &lv_font_montserrat_14);
-        draw_text(layer, "E", cx + R_PX - 18, cy - 8, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
-        draw_text(layer, "S", cx - 4, cy + R_PX - 24, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
-        draw_text(layer, "W", cx - R_PX + 9, cy - 8, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
+        draw_text(layer, "N", cx - 5, cy - R_PX + 5, dim_rgb(th->north, fp), LV_OPA_COVER, UI_FONT_S);
+        draw_text(layer, "E", cx + R_PX - 18, cy - 8, ring_text, LV_OPA_COVER, UI_FONT_S);
+        draw_text(layer, "S", cx - 4, cy + R_PX - 24, ring_text, LV_OPA_COVER, UI_FONT_S);
+        draw_text(layer, "W", cx - R_PX + 9, cy - 8, ring_text, LV_OPA_COVER, UI_FONT_S);
     }
     if (shows(RADAR_I_RINGS)) {  // zoomed out beyond the data feed: dashed ring where the aircraft data ends
         const int fr = s_f.radius_nm;
@@ -612,7 +612,7 @@ static void draw_static_layer(bool reuse_map)
         if (i == rings) snprintf(tmp, sizeof(tmp), "%.0f %s", v, flights_unit_dist(&s_cfg));
         else snprintf(tmp, sizeof(tmp), "%.0f", v);
         int ly = (i == rings) ? cy - R_PX + 24 : cy - R_PX * i / rings + 4;  // outer label one row below the N mark
-        draw_text(layer, tmp, cx + 7, ly, ring_text, LV_OPA_COVER, &lv_font_montserrat_14);
+        draw_text(layer, tmp, cx + 7, ly, ring_text, LV_OPA_COVER, UI_FONT_S);
     }
     // (the weather source/time caption lives in the statistics overlay: long press on the radar)
     flights_analog_dial(layer, cx, cy, R_PX, shows(RADAR_I_COMPASS));
@@ -1223,7 +1223,7 @@ void flights_render_radar(void)
             case LABEL_CALLSIGN_ALT: snprintf(t, sizeof(t), "%s %s", a->callsign, alt); break;
             default: snprintf(t, sizeof(t), "%s", a->callsign);
             }
-            draw_text(layer, t, x + 12, y - 8, sel ? 0xffffff : 0xa0a8b2, LV_OPA_COVER, &lv_font_montserrat_14);
+            draw_text(layer, t, x + 12, y - 8, sel ? 0xffffff : 0xa0a8b2, LV_OPA_COVER, UI_FONT_S);
             add_dyn(cur, &cur_n, x + 10, y - 10, x + 10 + 132, y + 12);
         }
     }
@@ -1456,13 +1456,13 @@ static void stats_open(void)
         lv_obj_remove_flag(s_stats, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_add_flag(s_stats, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(s_stats, stats_click, LV_EVENT_CLICKED, NULL);
-        s_stats_t = mk_label(s_stats, &lv_font_montserrat_14, 0x3ddc84);
+        s_stats_t = mk_label(s_stats, UI_FONT_S, 0x3ddc84);
         lv_obj_align(s_stats_t, LV_ALIGN_TOP_MID, 0, 12);
-        s_stats_k = mk_label(s_stats, &lv_font_montserrat_14, 0x8b929c);
+        s_stats_k = mk_label(s_stats, UI_FONT_S, 0x8b929c);
         lv_obj_set_width(s_stats_k, 120);
         lv_obj_set_style_text_line_space(s_stats_k, 5, 0);
         lv_obj_align(s_stats_k, LV_ALIGN_TOP_LEFT, 22, 38);
-        s_stats_v = mk_label(s_stats, &lv_font_montserrat_14, 0xe8eaed);
+        s_stats_v = mk_label(s_stats, UI_FONT_S, 0xe8eaed);
         lv_obj_set_width(s_stats_v, 150);
         lv_obj_set_style_text_align(s_stats_v, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_line_space(s_stats_v, 5, 0);
@@ -1700,7 +1700,7 @@ static void apply_clock_size(int sz, int pos)
     s_clock_pos = pos;
     if (sz != s_clock_sz) {
         s_clock_sz = sz;
-        lv_obj_set_style_text_font(s_saver_clock, big ? &lv_font_montserrat_48 : &lv_font_montserrat_28, 0);
+        lv_obj_set_style_text_font(s_saver_clock, big ? UI_FONT_XL : UI_FONT_L, 0);
         lv_obj_set_style_text_align(s_saver_clock, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_transform_scale(s_saver_clock, sz == 3 ? 384 : 256, 0);  // 3 = large: the 48 px font at 150%
     }
@@ -1846,7 +1846,7 @@ static void chip_update(const ui_cfg_t *u, int pos, int dy, int clk_h)
         s_chip_pct = pct;
         lv_obj_set_style_text_color(s_cal_chip, lv_color_hex(dim_rgb(CAL_CHIP_RGB, pct)), 0);
     }
-    const int off = clk_h / 2 + CAL_CHIP_GAP + lv_font_get_line_height(&lv_font_montserrat_14) / 2;
+    const int off = clk_h / 2 + CAL_CHIP_GAP + lv_font_get_line_height(UI_FONT_S) / 2;
     const int y = pos == UI_CLOCK_BOTTOM ? dy - off : dy + off;
     if (y != s_chip_y) {
         s_chip_y = y;
@@ -1874,7 +1874,7 @@ static void clock_canvas_update(const char *txt, int sz, int pos)
     canvas_clock_t n = {0};
     n.on = true;
     strlcpy(n.txt, txt, sizeof(n.txt));
-    n.font = sz >= 2 ? &lv_font_montserrat_48 : &lv_font_montserrat_28;
+    n.font = sz >= 2 ? UI_FONT_XL : UI_FONT_L;
     n.rgb = dim_rgb(SAVER_CLOCK_RGB, face_pct());
     lv_point_t ts;
     lv_text_get_size(&ts, n.txt, n.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
@@ -2022,7 +2022,7 @@ static void flights_create(lv_obj_t *scr)
     lv_obj_set_style_bg_opa(s_table, LV_OPA_TRANSP, LV_PART_ITEMS);
     lv_obj_set_style_border_width(s_table, 0, LV_PART_ITEMS);
     lv_obj_set_style_text_color(s_table, lv_color_white(), LV_PART_ITEMS);
-    lv_obj_set_style_text_font(s_table, &lv_font_montserrat_14, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(s_table, UI_FONT_S, LV_PART_ITEMS);
     lv_obj_set_style_pad_top(s_table, 8, LV_PART_ITEMS);
     lv_obj_set_style_pad_bottom(s_table, 8, LV_PART_ITEMS);
     lv_obj_set_style_bg_color(s_table, lv_color_hex(0x1c2128), LV_PART_ITEMS | LV_STATE_PRESSED);
@@ -2034,7 +2034,7 @@ static void flights_create(lv_obj_t *scr)
     lv_table_set_cell_value(s_table, 0, 3, "nm");
     lv_obj_add_event_cb(s_table, table_click, LV_EVENT_CLICKED, NULL);
 
-    s_status = mk_label(scr, &lv_font_montserrat_14, 0x8b929c);
+    s_status = mk_label(scr, UI_FONT_S, 0x8b929c);
     lv_obj_add_flag(s_status, LV_OBJ_FLAG_HIDDEN);  // shown only for a proximity alert or a failing feed
     lv_label_set_text(s_status, "");
     lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
@@ -2060,7 +2060,7 @@ static void flights_create(lv_obj_t *scr)
     s_chip_y = INT32_MIN;
     s_chip_on = false;
     s_chip_bounce_tr = false;
-    s_cal_chip = mk_label(scr, &lv_font_montserrat_14, CAL_CHIP_RGB);
+    s_cal_chip = mk_label(scr, UI_FONT_S, CAL_CHIP_RGB);
     lv_label_set_text(s_cal_chip, "");
     lv_label_set_long_mode(s_cal_chip, LV_LABEL_LONG_DOT);
     lv_obj_set_width(s_cal_chip, LV_SIZE_CONTENT);

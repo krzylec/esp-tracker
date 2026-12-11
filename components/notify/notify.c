@@ -2,6 +2,7 @@
 #include <string.h>
 #include "bsp/esp-bsp.h"
 #include "lvgl.h"
+#include "ui_theme.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -95,8 +96,8 @@ static void card_show(const item_t *it)
     lv_obj_remove_flag(s_card, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_card, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_card, card_click_cb, LV_EVENT_CLICKED, NULL);
-    s_title = card_label(&lv_font_montserrat_20, 0xffffff, 12);
-    s_text = card_label(&lv_font_montserrat_14, 0xb8bcc6, 46);
+    s_title = card_label(UI_FONT_M, 0xffffff, 12);
+    s_text = card_label(UI_FONT_S, 0xb8bcc6, 46);
     lv_label_set_text(s_title, it->title);
     lv_label_set_text(s_text, it->text);
     lv_obj_move_foreground(s_card);

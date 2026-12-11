@@ -4,6 +4,7 @@
 #include <time.h>
 #include "bsp/esp-bsp.h"
 #include "lvgl.h"
+#include "ui_theme.h"
 #include "nvs.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -246,9 +247,9 @@ static void ov_create(void)
     lv_obj_add_flag(s_ov, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_ov, ov_click_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(s_ov, ov_long_cb, LV_EVENT_LONG_PRESSED, NULL);
-    s_ov_title = ov_label(&lv_font_montserrat_48, 0xffffff, -50);
-    s_ov_text = ov_label(&lv_font_montserrat_28, 0xffe9c7, 20);
-    s_ov_hint = ov_label(&lv_font_montserrat_14, 0xf2d5a8, 110);
+    s_ov_title = ov_label(UI_FONT_XL, 0xffffff, -50);
+    s_ov_text = ov_label(UI_FONT_L, 0xffe9c7, 20);
+    s_ov_hint = ov_label(UI_FONT_S, 0xf2d5a8, 110);
     lv_label_set_text(s_ov_hint, "Tap: stop    Hold: snooze");
 }
 

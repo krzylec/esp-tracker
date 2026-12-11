@@ -231,20 +231,20 @@ static void draw_now_wind(lv_layer_t *l, const meteo_now_t *n, bool stale)
     meteo_fmt_wind(g, sizeof(g), n->gust_kmh10);
     if (n->gust_kmh10 > n->wind_kmh10) snprintf(row, sizeof(row), "%s  gust %s", w, g);
     else snprintf(row, sizeof(row), "%s", w);
-    const int tw = text_w(row, &lv_font_montserrat_20);
+    const int tw = text_w(row, UI_FONT_M);
     const int x0 = SCR_CX - (2 * ARROW_R + TEXT_GAP + tw) / 2;
     const uint32_t col = stale ? GREY : 0xffffff;
     arrow(l, x0 + ARROW_R, NOW_WIND_Y, ARROW_R, ((int)n->wind_dir + 180) % 360, stale ? GREY : ACCENT);  // pointing where it blows to
-    txt(l, row, x0 + 2 * ARROW_R + TEXT_GAP, SCR_CX + 200, NOW_WIND_Y, &lv_font_montserrat_20, col, LV_TEXT_ALIGN_LEFT);
+    txt(l, row, x0 + 2 * ARROW_R + TEXT_GAP, SCR_CX + 200, NOW_WIND_Y, UI_FONT_M, col, LV_TEXT_ALIGN_LEFT);
 }
 
 static void draw_now_temp_suffix(lv_layer_t *l, bool stale)
 {
     // the number is a label scaled 1.5x around its center; the ring and unit letter follow its right edge
-    const int half = text_w(lv_label_get_text(s_temp), &lv_font_montserrat_48) * TEMP_SCALE / 256 / 2;
+    const int half = text_w(lv_label_get_text(s_temp), UI_FONT_XL) * TEMP_SCALE / 256 / 2;
     const int rx = SCR_CX + half + 12;
     wx_degree_draw(l, rx, NOW_TEMP_Y - 20, 6, lv_color_hex(stale ? GREY : 0xffffff));
-    txt(l, meteo_temp_unit(), rx + 8, rx + 48, NOW_TEMP_Y - 12, &lv_font_montserrat_28, stale ? GREY : 0xffffff, LV_TEXT_ALIGN_LEFT);
+    txt(l, meteo_temp_unit(), rx + 8, rx + 48, NOW_TEMP_Y - 12, UI_FONT_L, stale ? GREY : 0xffffff, LV_TEXT_ALIGN_LEFT);
 }
 
 static void draw_now(lv_layer_t *l)
@@ -252,16 +252,16 @@ static void draw_now(lv_layer_t *l)
     const meteo_now_t *n = &s_d->now;
     const bool stale = meteo_is_stale(s_d);
     char b[64], t[16];
-    txt_c(l, meteo_code_text(n->code), NOW_DESC_Y, &lv_font_montserrat_20, 0xffffff);
+    txt_c(l, meteo_code_text(n->code), NOW_DESC_Y, UI_FONT_M, 0xffffff);
     wx_icon_draw(l, meteo_code_icon(n->code, n->is_day != 0), SCR_CX, NOW_ICON_Y, NOW_ICON_SIZE, stale ? STALE_ICON_PCT : 100);
     draw_now_temp_suffix(l, stale);
     meteo_fmt_temp(t, sizeof(t), n->feels_c10);
     snprintf(b, sizeof(b), "Feels like %s %s", t, meteo_temp_unit());
-    txt_c(l, b, NOW_FEELS_Y, &lv_font_montserrat_20, MUTED);
+    txt_c(l, b, NOW_FEELS_Y, UI_FONT_M, MUTED);
     draw_now_wind(l, n, stale);
     meteo_fmt_press(t, sizeof(t), n->press_hpa10);
     snprintf(b, sizeof(b), "Humidity %d%%   %s", n->rh, t);
-    txt_c(l, b, NOW_RH_Y, &lv_font_montserrat_20, MUTED);
+    txt_c(l, b, NOW_RH_Y, UI_FONT_M, MUTED);
     const int nd = s_d->n_days > METEO_DAYS ? METEO_DAYS : s_d->n_days;
     bool is_today;
     const int di = today_index(nd, (int64_t)time(NULL), &is_today);
@@ -270,10 +270,10 @@ static void draw_now(lv_layer_t *l)
         fmt_hm(rise, sizeof(rise), s_d->day[di].sunrise);
         fmt_hm(set, sizeof(set), s_d->day[di].sunset);
         snprintf(b, sizeof(b), "Sunrise %s   Sunset %s", rise, set);
-        txt_c(l, b, NOW_SUN_Y, &lv_font_montserrat_14, 0xffc83d);
+        txt_c(l, b, NOW_SUN_Y, UI_FONT_S, 0xffc83d);
     }
-    if (s_refreshing) txt_c(l, "Refreshing...", NOW_AGE_Y, &lv_font_montserrat_14, ACCENT);
-    else { age_text(b, sizeof(b)); txt_c(l, b, NOW_AGE_Y, &lv_font_montserrat_14, stale ? GREY : MUTED); }
+    if (s_refreshing) txt_c(l, "Refreshing...", NOW_AGE_Y, UI_FONT_S, ACCENT);
+    else { age_text(b, sizeof(b)); txt_c(l, b, NOW_AGE_Y, UI_FONT_S, stale ? GREY : MUTED); }
 }
 
 // ---------- page 2: Hours ----------
@@ -318,7 +318,7 @@ static void hours_labels(lv_layer_t *l, const meteo_hour_t *h, int n)
         if (!localtime_r(&tt, &tm) || tm.tm_hour % 3) continue;
         char b[4];
         snprintf(b, sizeof(b), "%02d", tm.tm_hour);
-        txt(l, b, hour_x(i, n) - 15, hour_x(i, n) + 15, CH_BASE + 16, &lv_font_montserrat_14, MUTED, LV_TEXT_ALIGN_CENTER);
+        txt(l, b, hour_x(i, n) - 15, hour_x(i, n) + 15, CH_BASE + 16, UI_FONT_S, MUTED, LV_TEXT_ALIGN_CENTER);
     }
 }
 
@@ -328,7 +328,7 @@ static void draw_hours(lv_layer_t *l)
     const int first = first_hour(total, (int64_t)time(NULL));
     const int n = total - first;
     const meteo_hour_t *h = &s_d->hour[first];
-    if (n < 2) { txt_c(l, "No hourly data", 233, &lv_font_montserrat_20, MUTED); return; }
+    if (n < 2) { txt_c(l, "No hourly data", 233, UI_FONT_M, MUTED); return; }
     int mn = INT16_MAX, mx = INT16_MIN;
     for (int i = 0; i < n; i++) {
         if (h[i].temp_c10 < mn) mn = h[i].temp_c10;
@@ -337,14 +337,14 @@ static void draw_hours(lv_layer_t *l)
     char lo[12], hi[12], b[48];
     meteo_fmt_temp(lo, sizeof(lo), mn);
     meteo_fmt_temp(hi, sizeof(hi), mx);
-    txt_c(l, "Next 24 hours", 70, &lv_font_montserrat_20, 0xffffff);
+    txt_c(l, "Next 24 hours", 70, UI_FONT_M, 0xffffff);
     snprintf(b, sizeof(b), "Min %s   Max %s %s", lo, hi, meteo_temp_unit());
-    txt_c(l, b, 104, &lv_font_montserrat_14, WARM);
+    txt_c(l, b, 104, UI_FONT_S, WARM);
     if (mx - mn < CH_MIN_SPAN10) mx = mn + CH_MIN_SPAN10;
     hours_bars(l, h, n);
     hours_line(l, h, n, mn, mx);
     hours_labels(l, h, n);
-    txt_c(l, "Bars: chance of rain", CH_BASE + 46, &lv_font_montserrat_14, RAIN_BLUE);
+    txt_c(l, "Bars: chance of rain", CH_BASE + 46, UI_FONT_S, RAIN_BLUE);
 }
 
 // ---------- page 3: Days ----------
@@ -362,7 +362,7 @@ static void draw_days(lv_layer_t *l)
     const int total = s_d->n_days > METEO_DAYS ? METEO_DAYS : s_d->n_days;
     bool is_today;
     const int first = today_index(total, (int64_t)time(NULL), &is_today);
-    if (first >= total) { txt_c(l, "No daily data", 233, &lv_font_montserrat_20, MUTED); return; }
+    if (first >= total) { txt_c(l, "No daily data", 233, UI_FONT_M, MUTED); return; }
     for (int i = first; i < total; i++) {
         const meteo_day_t *d = &s_d->day[i];
         const bool today = is_today && i == first;
@@ -372,11 +372,11 @@ static void draw_days(lv_layer_t *l)
         meteo_fmt_temp(lo, sizeof(lo), d->tmin_c10);
         meteo_fmt_temp(hi, sizeof(hi), d->tmax_c10);
         snprintf(rain, sizeof(rain), "%d%%", d->pop);
-        txt(l, name, 78, 145, y, &lv_font_montserrat_20, today ? ACCENT : 0xffffff, LV_TEXT_ALIGN_LEFT);
+        txt(l, name, 78, 145, y, UI_FONT_M, today ? ACCENT : 0xffffff, LV_TEXT_ALIGN_LEFT);
         wx_icon_draw(l, meteo_code_icon(d->code, true), 172, y, 28, 100);
-        txt(l, lo, 195, 245, y, &lv_font_montserrat_20, COOL, LV_TEXT_ALIGN_RIGHT);
-        txt(l, hi, 255, 305, y, &lv_font_montserrat_20, WARM, LV_TEXT_ALIGN_LEFT);
-        txt(l, rain, 330, 395, y, &lv_font_montserrat_20, d->pop >= 30 ? RAIN_BLUE : GREY, LV_TEXT_ALIGN_RIGHT);
+        txt(l, lo, 195, 245, y, UI_FONT_M, COOL, LV_TEXT_ALIGN_RIGHT);
+        txt(l, hi, 255, 305, y, UI_FONT_M, WARM, LV_TEXT_ALIGN_LEFT);
+        txt(l, rain, 330, 395, y, UI_FONT_M, d->pop >= 30 ? RAIN_BLUE : GREY, LV_TEXT_ALIGN_RIGHT);
     }
 }
 
@@ -409,21 +409,21 @@ static void draw_rain(lv_layer_t *l)
     const int off = rain_offset((int64_t)time(NULL));
     uint16_t peak = 0;
     for (int i = off; i < METEO_RAIN15; i++) if (s_d->rain.mm10[i] > peak) peak = s_d->rain.mm10[i];
-    txt_c(l, "Rain, next 2 hours", 70, &lv_font_montserrat_20, 0xffffff);
+    txt_c(l, "Rain, next 2 hours", 70, UI_FONT_M, 0xffffff);
     const int total = METEO_RAIN15 * (RAIN_BAR_W + RAIN_BAR_GAP) - RAIN_BAR_GAP, x0 = SCR_CX - total / 2;
-    if (off >= METEO_RAIN15) txt_c(l, "No rain data", 135, &lv_font_montserrat_20, MUTED);
-    else if (peak == 0) txt_c(l, "No rain expected", 135, &lv_font_montserrat_20, GOOD_GREEN);
+    if (off >= METEO_RAIN15) txt_c(l, "No rain data", 135, UI_FONT_M, MUTED);
+    else if (peak == 0) txt_c(l, "No rain expected", 135, UI_FONT_M, GOOD_GREEN);
     else {
         const int scale = peak < RAIN_MIN_SCALE_MM10 ? RAIN_MIN_SCALE_MM10 : peak;
         rain_bars(l, off, x0, scale);
         char b[40];
         snprintf(b, sizeof(b), "Scale: up to %d.%d mm per 15 min", scale / 10, scale % 10);
-        txt_c(l, b, RAIN_BASE_Y + 36, &lv_font_montserrat_14, MUTED);
+        txt_c(l, b, RAIN_BASE_Y + 36, UI_FONT_S, MUTED);
     }
     seg(l, x0, RAIN_BASE_Y + 3, x0 + total, RAIN_BASE_Y + 3, 1, 0x2a313b);
-    txt(l, "now", x0, x0 + 60, RAIN_BASE_Y + 16, &lv_font_montserrat_14, MUTED, LV_TEXT_ALIGN_LEFT);
+    txt(l, "now", x0, x0 + 60, RAIN_BASE_Y + 16, UI_FONT_S, MUTED, LV_TEXT_ALIGN_LEFT);
     const int x1h = x0 + 4 * (RAIN_BAR_W + RAIN_BAR_GAP) - RAIN_BAR_GAP / 2;
-    txt(l, "+1 h", x1h - 30, x1h + 30, RAIN_BASE_Y + 16, &lv_font_montserrat_14, MUTED, LV_TEXT_ALIGN_CENTER);
+    txt(l, "+1 h", x1h - 30, x1h + 30, RAIN_BASE_Y + 16, UI_FONT_S, MUTED, LV_TEXT_ALIGN_CENTER);
 }
 
 static int aqi_band(int aqi)
@@ -436,16 +436,16 @@ static int aqi_band(int aqi)
 static void draw_air(lv_layer_t *l)
 {
     if (s_d->aqi == METEO_AQI_NONE) {
-        txt_c(l, "Air quality is off", 270, &lv_font_montserrat_20, MUTED);
-        txt_c(l, "(Weather settings)", 298, &lv_font_montserrat_14, GREY);
+        txt_c(l, "Air quality is off", 270, UI_FONT_M, MUTED);
+        txt_c(l, "(Weather settings)", 298, UI_FONT_S, GREY);
         return;
     }
     const int band = aqi_band(s_d->aqi);
     char b[48];
-    txt_c(l, "Air quality (EAQI)", 240, &lv_font_montserrat_14, MUTED);
+    txt_c(l, "Air quality (EAQI)", 240, UI_FONT_S, MUTED);
     snprintf(b, sizeof(b), "%d", s_d->aqi);
-    txt(l, b, SCR_CX - 160, SCR_CX - 10, 285, &lv_font_montserrat_48, AQI_BANDS[band].col, LV_TEXT_ALIGN_RIGHT);
-    txt(l, AQI_BANDS[band].name, SCR_CX + 10, SCR_CX + 180, 285, &lv_font_montserrat_20, AQI_BANDS[band].col, LV_TEXT_ALIGN_LEFT);
+    txt(l, b, SCR_CX - 160, SCR_CX - 10, 285, UI_FONT_XL, AQI_BANDS[band].col, LV_TEXT_ALIGN_RIGHT);
+    txt(l, AQI_BANDS[band].name, SCR_CX + 10, SCR_CX + 180, 285, UI_FONT_M, AQI_BANDS[band].col, LV_TEXT_ALIGN_LEFT);
     for (int i = 0; i < AQI_BANDS_N; i++)
         fill_rect(l, AQI_BAR_X + i * AQI_SEG_W, AQI_BAR_Y, AQI_BAR_X + (i + 1) * AQI_SEG_W - 3, AQI_BAR_Y + 7, AQI_BANDS[i].col,
                   i == band ? LV_OPA_COVER : LV_OPA_40, 3);
@@ -454,7 +454,7 @@ static void draw_air(lv_layer_t *l)
              (lv_point_precise_t){mx + 5, AQI_BAR_Y - 10}, 0xffffff);
     if (s_d->pm25_10 || s_d->pm10_10) {
         snprintf(b, sizeof(b), "PM2.5 %u.%u   PM10 %u.%u ug/m3", s_d->pm25_10 / 10, s_d->pm25_10 % 10, s_d->pm10_10 / 10, s_d->pm10_10 % 10);
-        txt_c(l, b, 355, &lv_font_montserrat_14, MUTED);
+        txt_c(l, b, 355, UI_FONT_S, MUTED);
     }
 }
 
@@ -478,7 +478,7 @@ static void canvas_cb(lv_event_t *e)
         lv_draw_label_dsc_init(&d);
         d.text = s_d ? meteo_reason() : "No memory";
         d.text_local = 1;
-        d.font = &lv_font_montserrat_20;
+        d.font = UI_FONT_M;
         d.color = lv_color_hex(MUTED);
         d.align = LV_TEXT_ALIGN_CENTER;
         lv_area_t a = {SCR_CX - 150, 190, SCR_CX + 150, 280};
@@ -597,12 +597,12 @@ static void build_dots(lv_obj_t *scr)
 static void build_temp_label(lv_obj_t *page)
 {
     s_temp = lv_label_create(page);
-    lv_obj_set_style_text_font(s_temp, &lv_font_montserrat_48, 0);
+    lv_obj_set_style_text_font(s_temp, UI_FONT_XL, 0);
     lv_obj_set_style_text_color(s_temp, lv_color_white(), 0);
     lv_obj_set_style_text_align(s_temp, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_width(s_temp, TEMP_LABEL_W);
     lv_label_set_text(s_temp, "");
-    lv_obj_align(s_temp, LV_ALIGN_TOP_MID, 0, NOW_TEMP_Y - (int)lv_font_get_line_height(&lv_font_montserrat_48) / 2);
+    lv_obj_align(s_temp, LV_ALIGN_TOP_MID, 0, NOW_TEMP_Y - (int)lv_font_get_line_height(UI_FONT_XL) / 2);
     lv_obj_update_layout(s_temp);
     lv_obj_set_style_transform_pivot_x(s_temp, TEMP_LABEL_W / 2, 0);
     lv_obj_set_style_transform_pivot_y(s_temp, lv_obj_get_height(s_temp) / 2, 0);

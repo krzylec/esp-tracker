@@ -152,21 +152,21 @@ static void refresh(lv_timer_t *t)
 static void pc_create(lv_obj_t *scr)
 {
     pcmon_start();  // idempotent: normally already started at boot
-    s_title = mk_label(scr, &lv_font_montserrat_20, 0xffffff, -208, ui_chord_w(25, 20));
+    s_title = mk_label(scr, UI_FONT_M, 0xffffff, -208, ui_chord_w(25, 20));
     lv_obj_add_flag(s_title, LV_OBJ_FLAG_HIDDEN);  // the rings use the whole screen: no title
 
     s_arc_cpu = mk_arc(scr, 205, 0x3ddc84);
     s_arc_ram = mk_arc(scr, 177, 0x4dd0ff);
     s_arc_gpu = mk_arc(scr, 149, 0xb388ff);
 
-    s_host = mk_label(scr, &lv_font_montserrat_14, 0x8b929c, -100, 190);  // inside the rings, under the title
-    s_big_cap = mk_label(scr, &lv_font_montserrat_14, 0x8b929c, -64, 120);
+    s_host = mk_label(scr, UI_FONT_S, 0x8b929c, -100, 190);  // inside the rings, under the title
+    s_big_cap = mk_label(scr, UI_FONT_S, 0x8b929c, -64, 120);
     lv_label_set_text(s_big_cap, "CPU");
-    s_big = mk_label(scr, &lv_font_montserrat_48, 0xffffff, -28, 160);
-    s_l1 = mk_label(scr, &lv_font_montserrat_14, 0x4dd0ff, 18, 210);
-    s_l2 = mk_label(scr, &lv_font_montserrat_14, 0xb388ff, 40, 210);
-    s_l3 = mk_label(scr, &lv_font_montserrat_14, 0xe8eaed, 62, 200);
-    s_l4 = mk_label(scr, &lv_font_montserrat_14, 0x8b929c, 84, 190);
+    s_big = mk_label(scr, UI_FONT_XL, 0xffffff, -28, 160);
+    s_l1 = mk_label(scr, UI_FONT_S, 0x4dd0ff, 18, 210);
+    s_l2 = mk_label(scr, UI_FONT_S, 0xb388ff, 40, 210);
+    s_l3 = mk_label(scr, UI_FONT_S, 0xe8eaed, 62, 200);
+    s_l4 = mk_label(scr, UI_FONT_S, 0x8b929c, 84, 190);
 
     s_spark = lv_line_create(scr);
     lv_obj_set_style_line_width(s_spark, 2, 0);
@@ -176,11 +176,11 @@ static void pc_create(lv_obj_t *scr)
     for (int i = 0; i < NHIST; i++) { s_pts[i].x = i * 130 / (NHIST - 1); s_pts[i].y = 26; }
     lv_line_set_points(s_spark, s_pts, NHIST);
 
-    s_wait1 = mk_label(scr, &lv_font_montserrat_20, 0xe8eaed, -40, 260);
+    s_wait1 = mk_label(scr, UI_FONT_M, 0xe8eaed, -40, 260);
     lv_label_set_text(s_wait1, "Waiting for\nthe PC agent");
-    s_wait2 = mk_label(scr, &lv_font_montserrat_14, 0x3ddc84, 30, 300);
+    s_wait2 = mk_label(scr, UI_FONT_S, 0x3ddc84, 30, 300);
     lv_label_set_text(s_wait2, "python tools/pc_agent.py");
-    s_wait3 = mk_label(scr, &lv_font_montserrat_14, 0x8b929c, 70, 280);
+    s_wait3 = mk_label(scr, UI_FONT_S, 0x8b929c, 70, 280);
     lv_label_set_text(s_wait3, "Connect the USB cable to the PC\n(needs psutil and pyserial)");
 
     s_shown_live = -1;  // forces the first refresh to apply the visibility

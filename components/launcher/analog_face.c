@@ -1,5 +1,6 @@
 // Aviation-styled analog clock face: pure LVGL draw API, no objects, no heap, no draw state (see analog_face.h).
 #include "analog_face.h"
+#include "ui_theme.h"
 #include <math.h>
 #include <string.h>
 #include "esp_log.h"
@@ -184,7 +185,7 @@ static void dial_pilot_extra(lv_layer_t *l, const aface_t *f) {
 static void dial_cockpit_extra(lv_layer_t *l, const aface_t *f) {
     if (f->skip_cardinals) return;
     static const char *const NUM[4] = {"12", "3", "6", "9"};
-    const lv_font_t *font = f->r >= FONT_BIG_MIN_R ? &lv_font_montserrat_28 : &lv_font_montserrat_20;
+    const lv_font_t *font = f->r >= FONT_BIG_MIN_R ? UI_FONT_L : UI_FONT_M;
     int lh = lv_font_get_line_height(font);
     float rad = (float)f->r - (float)scaled(f, STYLES[AFACE_COCKPIT].card_len) - (float)scaled(f, 40) - (float)lh * 0.7f;
     for (int i = 0; i < 4; i++) {

@@ -13,6 +13,7 @@
 #include "meteo.h"
 #include "weather_icons.h"
 #include "flights_meteo.h"
+#include "ui_theme.h"
 
 #define TAG "radar"
 
@@ -38,8 +39,8 @@
 #define RING_STEP_DEG 10   // the wind direction is shown (and keyed) in 10 degree steps
 #define RING_STEPS (360 / RING_STEP_DEG)
 
-#define FONT_TEMP (&lv_font_montserrat_20)
-#define FONT_WIND (&lv_font_montserrat_14)
+#define FONT_TEMP (UI_FONT_M)
+#define FONT_WIND (UI_FONT_S)
 
 typedef struct {
     bool show, stale;

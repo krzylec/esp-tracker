@@ -93,7 +93,7 @@ static void calc_create(lv_obj_t *scr)
     lv_obj_set_width(s_disp, 240);
     lv_obj_set_style_text_align(s_disp, LV_TEXT_ALIGN_RIGHT, 0);
     lv_obj_set_style_text_color(s_disp, lv_color_white(), 0);
-    lv_obj_set_style_text_font(s_disp, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_font(s_disp, UI_FONT_L, 0);
     lv_label_set_long_mode(s_disp, LV_LABEL_LONG_CLIP);
     lv_obj_align(s_disp, LV_ALIGN_CENTER, 0, -172);
     show();
@@ -108,7 +108,7 @@ static void calc_create(lv_obj_t *scr)
     lv_obj_set_style_pad_gap(m, 6, 0);
     lv_obj_set_style_bg_color(m, lv_color_hex(0x1c2128), LV_PART_ITEMS);
     lv_obj_set_style_text_color(m, lv_color_white(), LV_PART_ITEMS);
-    lv_obj_set_style_text_font(m, &lv_font_montserrat_20, LV_PART_ITEMS);
+    lv_obj_set_style_text_font(m, UI_FONT_M, LV_PART_ITEMS);
     lv_obj_set_style_radius(m, 14, LV_PART_ITEMS);
     lv_obj_set_style_shadow_width(m, 0, LV_PART_ITEMS);
     lv_obj_set_style_bg_color(m, lv_color_hex(0x0a5fb4), LV_PART_ITEMS | LV_STATE_PRESSED);

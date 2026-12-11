@@ -130,7 +130,7 @@ static void setup_create(lv_obj_t *scr)
     s_qr_data[0] = 0;
     s_ok_ticks = 0;
     s_pulsing = false;
-    s_title = mk_label(scr, &lv_font_montserrat_20, 0xffffff, -208, 340);
+    s_title = mk_label(scr, UI_FONT_M, 0xffffff, -208, 340);
     s_pulse = lv_obj_create(scr);  // accent bar under the title, pulsed during step 2
     lv_obj_remove_style_all(s_pulse);
     lv_obj_set_size(s_pulse, 120, 5);
@@ -140,9 +140,9 @@ static void setup_create(lv_obj_t *scr)
     lv_obj_align(s_pulse, LV_ALIGN_CENTER, 0, -186);
     s_qr = app_make_qr(scr, QR_SIZE);
     lv_obj_align(s_qr, LV_ALIGN_CENTER, 0, -92);
-    s_hint = mk_label(scr, &lv_font_montserrat_14, 0xe8eaed, 28, 330);
-    s_creds = mk_label(scr, &lv_font_montserrat_20, 0x3ddc84, 100, 340);
-    s_foot = mk_label(scr, &lv_font_montserrat_14, 0x8b929c, 178, 300);
+    s_hint = mk_label(scr, UI_FONT_S, 0xe8eaed, 28, 330);
+    s_creds = mk_label(scr, UI_FONT_M, 0x3ddc84, 100, 340);
+    s_foot = mk_label(scr, UI_FONT_S, 0x8b929c, 178, 300);
     s_timer = lv_timer_create(refresh, 500, NULL);
     refresh(s_timer);
 }

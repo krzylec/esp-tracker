@@ -337,7 +337,7 @@ void zoom_create(lv_obj_t *scr, int radius_px)
     lv_obj_add_event_cb(s_zoom, zoom_touched, LV_EVENT_PRESSING, NULL);
     s_ucfg = fc;
     s_label = lv_label_create(scr);
-    lv_obj_set_style_text_font(s_label, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_label, UI_FONT_S, 0);
     lv_obj_set_style_text_color(s_label, lv_color_hex(0xdfeee5), 0);
     lv_obj_set_style_bg_color(s_label, lv_color_hex(0x0b1210), 0);
     lv_obj_set_style_bg_opa(s_label, LV_OPA_70, 0);

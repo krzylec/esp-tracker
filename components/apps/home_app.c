@@ -69,17 +69,17 @@ static void set_state_label(row_t *r, int on, int unav)
 {
     const char *t;
     uint32_t col;
-    const lv_font_t *f = &lv_font_montserrat_20;
+    const lv_font_t *f = UI_FONT_M;
     if (unav) {
-        t = "OFFLINE"; col = OFFLINE_COL; f = &lv_font_montserrat_14;
+        t = "OFFLINE"; col = OFFLINE_COL; f = UI_FONT_S;
     } else if (r->dom == D_SCENE) {
-        t = "RUN"; col = ACCENT; f = &lv_font_montserrat_14;
+        t = "RUN"; col = ACCENT; f = UI_FONT_S;
     } else if (r->dom == D_BUTTON) {
-        t = "PRESS"; col = ACCENT; f = &lv_font_montserrat_14;
+        t = "PRESS"; col = ACCENT; f = UI_FONT_S;
     } else if (r->dom == D_VACUUM) {
         t = on < 0 ? "?" : on ? "RUNNING" : "DOCKED/IDLE";
         col = on < 0 ? 0x6b7280 : on ? ACCENT : MUTED;
-        f = &lv_font_montserrat_14;
+        f = UI_FONT_S;
     } else {
         t = on < 0 ? "?" : on ? "ON" : "OFF";
         col = on < 0 ? 0x6b7280 : on ? ACCENT : MUTED;
@@ -218,16 +218,16 @@ static void build_rows(lv_obj_t *scr, const ha_cfg_view_t *cfg)
         lv_obj_add_event_cb(r->row, row_click, LV_EVENT_CLICKED, r);
 
         const char *nm = cfg->fav[i].name[0] ? cfg->fav[i].name : cfg->fav[i].id;
-        r->name = mk_lbl(r->row, nm, 0xe8eaed, &lv_font_montserrat_14);
+        r->name = mk_lbl(r->row, nm, 0xe8eaed, UI_FONT_S);
         lv_label_set_long_mode(r->name, LV_LABEL_LONG_DOT);
         lv_obj_set_width(r->name, 180);
         lv_obj_align(r->name, LV_ALIGN_TOP_LEFT, 16, 19);
-        r->state = mk_lbl(r->row, "?", 0x6b7280, &lv_font_montserrat_20);
+        r->state = mk_lbl(r->row, "?", 0x6b7280, UI_FONT_M);
         lv_obj_set_style_text_align(r->state, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_width(r->state, 90);
         lv_obj_align(r->state, LV_ALIGN_TOP_RIGHT, -14, 16);
 
-        r->slider_lbl = mk_lbl(r->row, level_name(r->dom), MUTED, &lv_font_montserrat_14);
+        r->slider_lbl = mk_lbl(r->row, level_name(r->dom), MUTED, UI_FONT_S);
         lv_obj_align(r->slider_lbl, LV_ALIGN_TOP_LEFT, 16, 38);
         lv_obj_add_flag(r->slider_lbl, LV_OBJ_FLAG_HIDDEN);
         r->slider = lv_slider_create(r->row);
@@ -253,9 +253,9 @@ static void home_create(lv_obj_t *scr)
     s_status_txt[0] = 0;
     s_qr_data[0] = 0;
 
-    lv_obj_t *t = mk_lbl(scr, "Home", 0xffffff, &lv_font_montserrat_20);
+    lv_obj_t *t = mk_lbl(scr, "Home", 0xffffff, UI_FONT_M);
     lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 22);
-    s_status = mk_lbl(scr, "", MUTED, &lv_font_montserrat_14);
+    s_status = mk_lbl(scr, "", MUTED, UI_FONT_S);
     lv_label_set_long_mode(s_status, LV_LABEL_LONG_DOT);
     lv_obj_set_width(s_status, 220);
     lv_obj_set_style_text_align(s_status, LV_TEXT_ALIGN_CENTER, 0);
@@ -265,7 +265,7 @@ static void home_create(lv_obj_t *scr)
     ha_cfg_get(&cfg);
     if (!ha_configured()) {
         int w = ui_chord_w(150, 10);
-        s_msg = mk_lbl(scr, "Set up Home Assistant in the web panel (Home tab)", 0xe8eaed, &lv_font_montserrat_14);
+        s_msg = mk_lbl(scr, "Set up Home Assistant in the web panel (Home tab)", 0xe8eaed, UI_FONT_S);
         lv_label_set_long_mode(s_msg, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(s_msg, w > 300 ? 300 : w);
         lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);
@@ -274,7 +274,7 @@ static void home_create(lv_obj_t *scr)
         lv_obj_align(s_qr, LV_ALIGN_TOP_MID, 0, 170);
         lv_obj_add_flag(s_qr, LV_OBJ_FLAG_HIDDEN);
     } else if (cfg.nfav == 0) {
-        s_msg = mk_lbl(scr, "Pick devices in the web panel (Home tab)", 0xe8eaed, &lv_font_montserrat_14);
+        s_msg = mk_lbl(scr, "Pick devices in the web panel (Home tab)", 0xe8eaed, UI_FONT_S);
         lv_label_set_long_mode(s_msg, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(s_msg, 260);
         lv_obj_set_style_text_align(s_msg, LV_TEXT_ALIGN_CENTER, 0);

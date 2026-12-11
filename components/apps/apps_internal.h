@@ -1,5 +1,6 @@
 #pragma once
 #include "launcher.h"
+#include "ui_theme.h"
 
 extern const app_t APP_FLIGHTS, APP_CALC, APP_TILT,APP_SETUP, APP_SETTINGS, APP_CLOCK, APP_HOME, APP_PC, APP_CALENDAR, APP_WEATHER;
 

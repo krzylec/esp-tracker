@@ -341,10 +341,10 @@ static void tilt_create(lv_obj_t *scr)
     s_coin = circle(scr, COIN_R, 0xffc247, 0, 0);
     s_ball = circle(scr, BALL_R, 0x4da3ff, 2, 0xffffff);
     place(s_ball, BALL_R, 0, 0);
-    s_score = label(scr, &lv_font_montserrat_20, 0xe8eaed, -185);
-    s_time = label(scr, &lv_font_montserrat_20, 0x8b929c, 185);
-    s_msg = label(scr, &lv_font_montserrat_28, 0xffffff, -60);
-    s_sub = label(scr, &lv_font_montserrat_20, 0x8b929c, 30);
+    s_score = label(scr, UI_FONT_M, 0xe8eaed, -185);
+    s_time = label(scr, UI_FONT_M, 0x8b929c, 185);
+    s_msg = label(scr, UI_FONT_L, 0xffffff, -60);
+    s_sub = label(scr, UI_FONT_M, 0x8b929c, 30);
     lv_obj_add_flag(scr, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(scr, tap_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_event_cb(scr, long_press_cb, LV_EVENT_LONG_PRESSED, NULL);
