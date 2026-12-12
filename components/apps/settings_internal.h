@@ -49,6 +49,7 @@ enum {  // actions (< NAV_BASE, low byte = action, rest = list index); ids >= NA
     A_METEO_CYCLE, A_METEO_NOW, SW_METEO, SL_METEO_RAIN,  // Weather page: A_METEO_CYCLE and SW_METEO carry the field index in the upper bits
     A_LANG,  // UI language (cycles through lang_t)
     SW_SEC_RADAR,  // analog second hand: radar sweep instead of the hand
+    A_DIGITAL_STYLE,  // digital clock style (cycles 0..2)
     // the two ranges below act on the look selected by g_set.ctx (LOOK_AWAKE / LOOK_SAVER)
     SW_LAYER0, SW_LAYER_LAST = SW_LAYER0 + VM_L_COUNT - 1,     // one switch per VM_L_* layer bit
     SW_ITEM0, SW_ITEM_LAST = SW_ITEM0 + RADAR_I_COUNT - 1,     // one switch per RADAR_I_* bit

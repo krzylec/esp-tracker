@@ -110,6 +110,12 @@ static void clock_tick(lv_timer_t *t)
     strftime(b, sizeof(b), u.clock_24h ? "%H:%M" : "%I:%M", &tm);
     const char *tp = (!u.clock_24h && b[0] == '0') ? b + 1 : b;
     if (strcmp(lv_label_get_text(s_time), tp)) lv_label_set_text(s_time, tp);
+    // digital clock style: 0 = default (white), 1 = neon (cyan/magenta), 2 = amber (orange VFD)
+    uint32_t time_col = 0xffffff, date_col = 0xa8f5c8;
+    if (u.digital_style == 1) { time_col = 0x00ffff; date_col = 0x00cccc; }
+    else if (u.digital_style == 2) { time_col = 0xff9f43; date_col = 0xcc7700; }
+    lv_obj_set_style_text_color(s_time, lv_color_hex(time_col), 0);
+    lv_obj_set_style_text_color(s_date, lv_color_hex(date_col), 0);
     char d[32];
     // 12 h mode: AM/PM goes in front of the date
     snprintf(d, sizeof(d), "%s%s%s %d %s", u.clock_24h ? "" : i18n_ampm(tm.tm_hour), u.clock_24h ? "" : "  ",

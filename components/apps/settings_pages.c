@@ -288,6 +288,7 @@ static void build_clock(void)
     row_switch(TR("24-hour clock", "Zegar 24-godzinny"), SW_24H, u.clock_24h);
     row_text(TR("Clock style", "Styl zegara"), u.clock_style ? TR("Analog", "Analogowy") : TR("Digital", "Cyfrowy"), A_STYLE);
     row_text(TR("Analog style", "Styl analogowy"), aface_style_label(u.analog_style), A_ANALOG_STYLE);
+    row_text(TR("Digital style", "Styl cyfrowy"), u.digital_style == 1 ? TR("Neon", "Neon") : u.digital_style == 2 ? TR("Amber", "Amber") : TR("Default", "Domyślny"), A_DIGITAL_STYLE);
     static const char *const PARTS[ANALOG_HIDE_COUNT][LANG_COUNT] = {
         I18N_PAIR("Minute marks", "Kreski minut"), I18N_PAIR("Hour indices", "Kreski godzin"),
         I18N_PAIR("Numerals", "Cyfry"), I18N_PAIR("Second hand", "Wskazówka sekund")};

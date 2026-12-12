@@ -11,6 +11,9 @@ typedef enum {
     AFACE_PILOT = 1,    // Flieger: sword hands with lume inlay, bold indices, plain orange second hand
     AFACE_COCKPIT = 2,  // instrument gauge: 60 minute marks, 12/3/6/9 numerals, narrow pointed white hands, orange second hand
     AFACE_DIVER = 3,    // luminous dive-watch hands and indices, subtle minute marks, orange second hand
+    AFACE_RAILWAY = 4,  // railway station clock: bold hour indices, thick hands, yellow accent
+    AFACE_MILITARY = 5, // military field watch: matte olive/green, simple hands, subtle marks
+    AFACE_MINIMAL = 6,  // minimal: only hour dots, single second hand, least ink
     AFACE_STYLE_COUNT
 } aface_style_t;
 

@@ -288,6 +288,7 @@ static bool act_device(int id)
     case A_RADAR_CLOCK_KIND: u.radar_clock_kind = (u.radar_clock_kind + 1) % RADAR_CLOCK_KIND_COUNT; put_u(&u); return true;
     case A_CLOCK_POS: u.clock_pos = (u.clock_pos + 1) % CLOCK_POS_COUNT; put_u(&u); return true;
     case A_RADAR_CLOCK_POS: u.radar_clock_pos = (u.radar_clock_pos + 1) % CLOCK_POS_COUNT; put_u(&u); return true;
+    case A_DIGITAL_STYLE: u.digital_style = (u.digital_style + 1) % 3; put_u(&u); return true;
     default: return false;
     }
 }
@@ -436,7 +437,7 @@ void set_do_action(int id)
     case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); meteo_flush(); esp_restart(); return;
     case A_METEO_CYCLE: set_meteo_cycle(arg); set_rebuild_async(); return;
     case A_METEO_NOW: meteo_refresh_now(); return;
-    case A_SOUND: sound_play_womp(); return;
+    case A_SOUND: sound_play_test(); return;
     case A_PCLEAN_NOW:
         (void)launcher_pixel_clean_now();  // refused only over the Wi-Fi setup screen, which Settings never is
         set_pop();  // the overlay starts on the next idle tick; back to the Pixel cleaning page meanwhile

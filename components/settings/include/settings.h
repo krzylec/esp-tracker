@@ -83,10 +83,12 @@ typedef struct {
     uint8_t lang;           // lang_t in i18n.h: 0 = English, 1 = Polish
     // analog second hand look (appended later: older blobs keep the hand)
     uint8_t analog_sec_radar;  // 1 = the second hand is a radar sweep that makes one turn a minute
+    // digital clock style (appended later: older blobs get the default white look)
+    uint8_t digital_style;  // 0 = default (white), 1 = neon (cyan/magenta), 2 = amber (orange VFD)
 } ui_cfg_t;
 
 // Numbers match aface_style_t in analog_face.h (settings must not depend on the launcher component).
-#define ANALOG_STYLE_COUNT 4
+#define ANALOG_STYLE_COUNT 7
 #define ANALOG_STYLE_DEF 1
 #define RADAR_CLOCK_DIGITAL 0
 #define RADAR_CLOCK_ANALOG 1

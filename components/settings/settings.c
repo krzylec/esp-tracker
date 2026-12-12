@@ -16,7 +16,7 @@
 
 // v3 added saver_s inside the former tail padding: the blob size must stay the same so v2 settings migrate
 _Static_assert(sizeof(settings_t) == 136, "settings_t size changed: add a real migration");
-_Static_assert(sizeof(ui_cfg_t) == 43, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
+_Static_assert(sizeof(ui_cfg_t) == 44, "ui_cfg_t size changed: append fields only and extend the length migration in settings_init");
 #define NS "tracker"
 #define KEY "cfg"
 #define UI_KEY "uicfg"
@@ -250,7 +250,7 @@ static void ui_defaults(ui_cfg_t *u)
                     .awake_clock_size = 2, .bounce_speed = UICFG_BOUNCE_SPEED_MAX,
                     .aircraft_over_clock = 1, .cal_chip = 1,
                     .analog_style = ANALOG_STYLE_DEF, .radar_clock_kind = RADAR_CLOCK_DIGITAL, .analog_hide = 0,
-                    .lang = LANG_EN, .analog_sec_radar = 0};
+                    .lang = LANG_EN, .analog_sec_radar = 0, .digital_style = 0};
 }
 
 void uicfg_defaults(ui_cfg_t *out) { ui_defaults(out); }
@@ -314,6 +314,7 @@ static void ui_sanitize(ui_cfg_t *u)
     u->analog_hide &= ANALOG_HIDE_MASK;
     if (u->lang >= LANG_COUNT) u->lang = LANG_EN;
     u->analog_sec_radar = !!u->analog_sec_radar;
+    if (u->digital_style > 2) u->digital_style = 0;
 }
 
 // setenv() and tzset() are not thread-safe against localtime() and each other, and uicfg_update runs on the HTTP and LVGL
@@ -531,10 +532,11 @@ esp_err_t settings_init(void)
                      L7 = offsetof(ui_cfg_t, clock_pos), L8 = offsetof(ui_cfg_t, bg_on),
                      L9 = offsetof(ui_cfg_t, awake_clock_size), L10 = offsetof(ui_cfg_t, aircraft_over_clock),
                      L11 = offsetof(ui_cfg_t, analog_style), L12 = offsetof(ui_cfg_t, analog_hide),
-                     L13 = offsetof(ui_cfg_t, lang), L14 = offsetof(ui_cfg_t, analog_sec_radar);
+                     L13 = offsetof(ui_cfg_t, lang), L14 = offsetof(ui_cfg_t, analog_sec_radar),
+                     L15 = offsetof(ui_cfg_t, digital_style);
         if (nvs_get_blob(h, UI_KEY, &u, &len) == ESP_OK &&
             (len == sizeof(u) || len == L0 || len == L1 || len == L2 || len == L3 || len == L4 || len == L5 || len == L6 || len == L7 || len == L8 ||
-             len == L9 || len == L10 || len == L11 || len == L12 || len == L13 || len == L14)) {
+             len == L9 || len == L10 || len == L11 || len == L12 || len == L13 || len == L14 || len == L15)) {
             if (len == L0) { u.saver_clock_size = s_ui.saver_clock_size; u.volume = s_ui.volume; }  // fields appended later get defaults
             if (len <= L1) u.fit_inset = s_ui.fit_inset;
             if (len <= L2) { u.fit_dx = 0; u.fit_dy = 0; }
@@ -557,6 +559,7 @@ esp_err_t settings_init(void)
             if (len <= L12) u.analog_hide = s_ui.analog_hide;
             if (len <= L13) u.lang = s_ui.lang;
             if (len <= L14) u.analog_sec_radar = s_ui.analog_sec_radar;
+            if (len <= L15) u.digital_style = s_ui.digital_style;
             ui_sanitize(&u);
             s_ui = u;
         }

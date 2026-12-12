@@ -88,9 +88,32 @@ static const style_t STYLES[AFACE_STYLE_COUNT] = {
         .hm_draw = draw_sword, .sec_draw = draw_baton, .lume = 0x62ffd5,
         .hub_r = 46, .hub_col = 0xf2f2f2, .dot_r = 14, .dot_col = 0x0b5548,
     },
+    [AFACE_RAILWAY] = {
+        .minute_marks = true, .mark_len = 30, .mark_w = 8,
+        .idx_len = 160, .idx_w = 48, .card_len = 160, .card_w = 48,
+        .idx_col = 0xf0e68c, .mark_col = 0xb8a840,
+        .hand = {{500, 60, 50, 0xf0e68c}, {780, 40, 50, 0xf0e68c}, {860, 12, 140, 0xffd700}},
+        .hm_draw = draw_sword, .sec_draw = draw_baton, .lume = 0xfff8dc,
+        .hub_r = 48, .hub_col = 0xf0e68c, .dot_r = 16, .dot_col = 0x8b7d1a,
+    },
+    [AFACE_MILITARY] = {
+        .minute_marks = true, .mark_len = 20, .mark_w = 6,
+        .idx_len = 110, .idx_w = 24, .card_len = 110, .card_w = 24,
+        .idx_col = 0x8f9b7a, .mark_col = 0x6b7a5a,
+        .hand = {{480, 20, 40, 0x8f9b7a}, {760, 14, 40, 0x8f9b7a}, {840, 6, 160, 0x6b8e23}},
+        .hm_draw = draw_baton, .sec_draw = draw_baton,
+        .hub_r = 40, .hub_col = 0x6b7a5a, .dot_r = 10, .dot_col = 0x3a4528,
+    },
+    [AFACE_MINIMAL] = {
+        .minute_marks = false, .idx_len = 20, .idx_w = 4, .card_len = 30, .card_w = 6,
+        .idx_col = 0x555555, .mark_col = 0x555555,
+        .hand = {{300, 10, 20, 0x777777}, {500, 8, 20, 0x777777}, {880, 3, 0, 0x888888}},
+        .hm_draw = draw_baton, .sec_draw = draw_baton,
+        .hub_r = 10, .hub_col = 0x444444,
+    },
 };
 
-static const char *const STYLE_NAMES[AFACE_STYLE_COUNT] = {"Simple", "Pilot", "Cockpit", "Diver"};
+static const char *const STYLE_NAMES[AFACE_STYLE_COUNT] = {"Simple", "Pilot", "Cockpit", "Diver", "Railway", "Military", "Minimal"};
 
 static const style_t *style_of(const aface_t *f) { return &STYLES[f->style < AFACE_STYLE_COUNT ? f->style : AFACE_SIMPLE]; }
 
@@ -324,7 +347,8 @@ const char *aface_style_name(int style) { return STYLE_NAMES[style >= 0 && style
 
 static const char *const STYLE_LABELS[AFACE_STYLE_COUNT][LANG_COUNT] = {
     I18N_PAIR("Simple", "Prosty"), I18N_PAIR("Pilot", "Pilot"), I18N_PAIR("Cockpit", "Kokpit"),
-    I18N_PAIR("Diver", "Nurek")};
+    I18N_PAIR("Diver", "Nurek"), I18N_PAIR("Railway", "Kolejowy"), I18N_PAIR("Military", "Militarny"),
+    I18N_PAIR("Minimal", "Minimalny")};
 
 const char *aface_style_label(int style) { return i18n_pick(STYLE_LABELS[style >= 0 && style < AFACE_STYLE_COUNT ? style : AFACE_SIMPLE]); }
 

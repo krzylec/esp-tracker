@@ -331,6 +331,14 @@ static void clock_update(const struct tm *tm, bool ok)
         if (u.clock_24h) strftime(b, sizeof(b), "%H:%M", tm);
         else { strftime(b, sizeof(b), "%I:%M", tm); if (b[0] == '0') memmove(b, b + 1, strlen(b)); }
         set_text(s_time, b);
+        // digital clock style: 0 = default (white), 1 = neon (cyan/magenta), 2 = amber (orange VFD)
+        uint32_t time_col = 0xffffff, sec_col = ACCENT, date_col = MUTED, zone_col = 0x6b7280;
+        if (u.digital_style == 1) { time_col = 0x00ffff; sec_col = 0xff00ff; date_col = 0x00cccc; zone_col = 0x8800aa; }
+        else if (u.digital_style == 2) { time_col = 0xff9f43; sec_col = 0xffb86b; date_col = 0xcc7700; zone_col = 0x995500; }
+        lv_obj_set_style_text_color(s_time, lv_color_hex(time_col), 0);
+        lv_obj_set_style_text_color(s_sec, lv_color_hex(sec_col), 0);
+        lv_obj_set_style_text_color(s_date, lv_color_hex(date_col), 0);
+        lv_obj_set_style_text_color(s_zone, lv_color_hex(zone_col), 0);
         // saver clock size: small = normal, medium = 1.5x, large = 2x (scaled in place)
         int sz = u.saver_clock_size;
         int sc = (s_saver && sz == 2) ? 384 : (s_saver && sz == 3) ? 512 : 256;

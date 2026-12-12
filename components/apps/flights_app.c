@@ -1718,6 +1718,7 @@ static lv_timer_t *s_clock_timer;
 static int s_clock_sz = -1;  // size applied to the label (ui_cfg_t.saver_clock_size)
 static int s_clock_pos = -1; // position applied to the label (ui_cfg_t.radar_clock_pos)
 static int s_clock_pct = -1; // brightness applied to the label (ui_cfg_t.saver_detail)
+static int s_clock_style = -1; // digital_style applied to the label (ui_cfg_t.digital_style)
 #define SAVER_CLOCK_RGB 0x9aa3ad
 #define SAVER_CLOCK_TOP_DY (-150)         // label center above the screen center; the bottom position mirrors it
 #define SAVER_CLOCK_TOP_DY_LARGE (-135)   // large size (taller label)
@@ -1923,13 +1924,17 @@ static void clock_hide(void)
 }
 
 // canvas mode: build the new draw state, and render only when something about it changed (text, font, colour, place)
-static void clock_canvas_update(const char *txt, int sz, int pos)
+static void clock_canvas_update(const char *txt, int sz, int pos, int style)
 {
     canvas_clock_t n = {0};
     n.on = true;
     strlcpy(n.txt, txt, sizeof(n.txt));
     n.font = sz >= 2 ? UI_FONT_XL : UI_FONT_L;
-    n.rgb = dim_rgb(SAVER_CLOCK_RGB, face_pct());
+    // digital clock style: 0 = default (white), 1 = neon (cyan), 2 = amber (orange VFD)
+    uint32_t rgb = SAVER_CLOCK_RGB;
+    if (style == 1) rgb = 0x00ffff;
+    else if (style == 2) rgb = 0xff9f43;
+    n.rgb = dim_rgb(rgb, face_pct());
     lv_point_t ts;
     lv_text_get_size(&ts, n.txt, n.font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
     n.w = ts.x;
@@ -1938,9 +1943,10 @@ static void clock_canvas_update(const char *txt, int sz, int pos)
     n.cx = UI_CENTER + s_clk_ox;
     n.cy = s_clk_base_cy + s_clk_oy;
     if (s_clk.on && s_clk.font == n.font && s_clk.rgb == n.rgb && s_clk.cx == n.cx && s_clk.cy == n.cy && s_clk.w == n.w &&
-        s_clk.h == n.h && !strcmp(s_clk.txt, n.txt))
+        s_clk.h == n.h && !strcmp(s_clk.txt, n.txt) && s_clock_style == style)
         return;
     s_clk = n;
+    s_clock_style = style;
     if (!s_show_list) flights_render_radar();
 }
 
@@ -1980,16 +1986,20 @@ static void saver_clock_tick(lv_timer_t *t)
         ESP_LOGI("radar", "bounce clock speed %d%% -> %d%%", s_bnc.speed_pct, ui_bounce_clamp_pct(u.bounce_speed));
         ui_bounce_set_speed(&s_bnc, u.bounce_speed);
     }
-    if (s_clock_pct != face_pct()) {
+    if (s_clock_pct != face_pct() || s_clock_style != u.digital_style) {
         s_clock_pct = face_pct();
-        lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(dim_rgb(SAVER_CLOCK_RGB, s_clock_pct)), 0);
+        s_clock_style = u.digital_style;
+        uint32_t rgb = SAVER_CLOCK_RGB;
+        if (u.digital_style == 1) rgb = 0x00ffff;
+        else if (u.digital_style == 2) rgb = 0xff9f43;
+        lv_obj_set_style_text_color(s_saver_clock, lv_color_hex(dim_rgb(rgb, s_clock_pct)), 0);
     }
     char b[16];
     strftime(b, sizeof(b), u.clock_24h ? "%H:%M" : "%I:%M", &tm);
     const char *p = (!u.clock_24h && b[0] == '0') ? b + 1 : b;
     if (over) {
         lv_obj_add_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);
-        clock_canvas_update(p, sz, u.radar_clock_pos);
+        clock_canvas_update(p, sz, u.radar_clock_pos, u.digital_style);
     } else {
         if (strcmp(lv_label_get_text(s_saver_clock), p)) lv_label_set_text(s_saver_clock, p);
         lv_obj_remove_flag(s_saver_clock, LV_OBJ_FLAG_HIDDEN);

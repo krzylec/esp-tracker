@@ -1205,6 +1205,7 @@ static cJSON *ui_to_json(void)
     cJSON_AddNumberToObject(o, "radar_clock_kind", u.radar_clock_kind);
     cJSON_AddNumberToObject(o, "analog_hide", u.analog_hide);
     cJSON_AddNumberToObject(o, "analog_sec_radar", u.analog_sec_radar);
+    cJSON_AddNumberToObject(o, "digital_style", u.digital_style);
     cJSON_AddNumberToObject(o, "lang", u.lang);
     cJSON_AddNumberToObject(o, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
@@ -1228,10 +1229,11 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
 {
     if (!num_in_range(j, "awake_clock_size", 0, 3)) return "awake_clock_size: 0 to 3";
     if (!num_in_range(j, "bounce_speed", UICFG_BOUNCE_SPEED_MIN, UICFG_BOUNCE_SPEED_MAX)) return "bounce_speed: 10 to 150";
-    if (!num_in_range(j, "analog_style", 0, ANALOG_STYLE_COUNT - 1)) return "analog_style: 0 to 3";
+    if (!num_in_range(j, "analog_style", 0, ANALOG_STYLE_COUNT - 1)) return "analog_style: 0 to 6";
     if (!num_in_range(j, "radar_clock_kind", 0, RADAR_CLOCK_KIND_COUNT - 1)) return "radar_clock_kind: 0 to 2";
     if (!num_in_range(j, "analog_hide", 0, ANALOG_HIDE_MASK)) return "analog_hide: 0 to 15";
     if (!num_in_range(j, "analog_sec_radar", 0, 1)) return "analog_sec_radar: 0 or 1";
+    if (!num_in_range(j, "digital_style", 0, 2)) return "digital_style: 0 to 2";
     if (!num_in_range(j, "lang", 0, LANG_COUNT - 1)) return "lang: 0 (English) or 1 (Polish)";
     ui_cfg_t u = *up;
     NUMI(j, "tz", u.tz);
@@ -1273,6 +1275,7 @@ static const char *ui_apply_json(cJSON *j, ui_cfg_t *up)
     NUMI(j, "radar_clock_kind", u.radar_clock_kind);
     NUMI(j, "analog_hide", u.analog_hide);
     NUMI(j, "analog_sec_radar", u.analog_sec_radar);
+    NUMI(j, "digital_style", u.digital_style);
     NUMI(j, "lang", u.lang);
     NUMI(j, "bg_on", u.bg_on);
     for (int i = 0; i < BG_SLOTS; i++) {
@@ -2725,10 +2728,23 @@ static esp_err_t sound_test_post_h(httpd_req_t *req)
 {
     AUTH();
     const bool avail = sound_available();
-    if (avail) sound_play_womp();
+    int id = SOUND_TEST;  // no "id" query: the full test sequence
+    char q[24], v[8];
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK && httpd_query_key_value(q, "id", v, sizeof(v)) == ESP_OK) id = atoi(v);
+    if (id < 0 || id >= SOUND_COUNT) return bg_reject(req, "id: 0 to 5");
+    const bool started = avail && sound_play((sound_id_t)id);
+    uint32_t played = 0, failed = 0;
+    sound_get_stats(&played, &failed);
+    const char *err = sound_last_error();
     cJSON *o = cJSON_CreateObject();
     cJSON_AddBoolToObject(o, "ok", true);
     cJSON_AddBoolToObject(o, "available", avail);
+    cJSON_AddBoolToObject(o, "started", started);  // false: another sound is still playing
+    cJSON_AddNumberToObject(o, "played", played);
+    cJSON_AddNumberToObject(o, "failed", failed);
+    if (err) cJSON_AddStringToObject(o, "last_error", err);
+    ESP_LOGI(TAG, "sound test: available=%d started=%d played=%u failed=%u err=%s", avail, started, (unsigned)played, (unsigned)failed,
+             err ? err : "-");
     return send_json(req, o);
 }
 
