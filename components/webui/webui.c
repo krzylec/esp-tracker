@@ -2034,6 +2034,7 @@ static const struct {
     size_t off;       // offsetof into meteo_cfg_t (every field is a uint8_t)
     bool is_bool;
     int lo, hi;       // numbers only
+    bool invert;      // bools only: the byte is an "off" switch, JSON true = byte 0 (widget_flags, whose only bit is METEO_WF_NO_BIG_FIRST)
 } METEO_FIELDS[] = {
     {"enabled", offsetof(meteo_cfg_t, enabled), true, 0, 1},
     {"refresh_min", offsetof(meteo_cfg_t, refresh_min), false, METEO_REFRESH_MIN, METEO_REFRESH_MAX},
@@ -2049,6 +2050,7 @@ static const struct {
     {"widget_size", offsetof(meteo_cfg_t, widget_size), false, METEO_WSIZE_MIN, METEO_WSIZE_MAX},
     {"widget_bright", offsetof(meteo_cfg_t, widget_bright), false, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX},
     {"widget_pos", offsetof(meteo_cfg_t, widget_pos), false, 0, METEO_WPOS_COUNT - 1},
+    {"widget_big_first", offsetof(meteo_cfg_t, widget_flags), true, 0, 1, true},
     {"wx_icon1", offsetof(meteo_cfg_t, wx_icon[0]), false, 0, METEO_WI_COUNT - 1},
     {"wx_icon2", offsetof(meteo_cfg_t, wx_icon[1]), false, 0, METEO_WI_COUNT - 1},
     {"wx_icon3", offsetof(meteo_cfg_t, wx_icon[2]), false, 0, METEO_WI_COUNT - 1},
@@ -2065,7 +2067,7 @@ static cJSON *meteo_cfg_json(void)
     cJSON *o = cJSON_CreateObject();
     for (size_t i = 0; i < sizeof(METEO_FIELDS) / sizeof(METEO_FIELDS[0]); i++) {
         const uint8_t v = *((const uint8_t *)&c + METEO_FIELDS[i].off);
-        if (METEO_FIELDS[i].is_bool) cJSON_AddBoolToObject(o, METEO_FIELDS[i].key, v != 0);
+        if (METEO_FIELDS[i].is_bool) cJSON_AddBoolToObject(o, METEO_FIELDS[i].key, (v != 0) != METEO_FIELDS[i].invert);
         else cJSON_AddNumberToObject(o, METEO_FIELDS[i].key, v);
     }
     cJSON_AddNumberToObject(o, METEO_SCALE_KEY, METEO_SCALE_VER_JSON);   // backups name the scale of widget_size
@@ -2115,7 +2117,7 @@ static esp_err_t meteo_apply_json_why(cJSON *j, bool v1_scale, char *why, size_t
             }
             val = meteo_scale_migrate((uint8_t)v->valuedouble);
         } else if (METEO_FIELDS[i].is_bool && cJSON_IsBool(v)) {
-            val = cJSON_IsTrue(v);
+            val = cJSON_IsTrue(v) != METEO_FIELDS[i].invert;
         } else if (!METEO_FIELDS[i].is_bool && cJSON_IsNumber(v) && v->valuedouble >= METEO_FIELDS[i].lo && v->valuedouble <= METEO_FIELDS[i].hi) {
             val = (int)v->valuedouble;
         } else {
@@ -2136,6 +2138,9 @@ static esp_err_t meteo_apply_json(cJSON *j)  // backup restore
         ESP_LOGW("webui", "weather restore refused: %s must be %d", METEO_SCALE_KEY, METEO_SCALE_VER_JSON);
         return ESP_ERR_INVALID_ARG;
     }
+    // Options added after a backup was made: the restore sets their old behaviour instead of keeping what the board has now.
+    if (!cJSON_GetObjectItem(j, "widget_pos")) cJSON_AddNumberToObject(j, "widget_pos", METEO_WPOS_AUTO);
+    if (!cJSON_GetObjectItem(j, "widget_big_first")) cJSON_AddBoolToObject(j, "widget_big_first", true);
     const esp_err_t e = meteo_apply_json_why(j, ver == NULL, why, sizeof(why));
     if (e != ESP_OK) ESP_LOGW("webui", "weather restore refused: %s", why);
     return e;

@@ -49,7 +49,7 @@ typedef enum { SK_WEATHER, SK_ARROW, SK_GLYPH } sw_kind_t;
 
 typedef struct {
     sw_kind_t kind;
-    bool big;           // the temperature: big font and icon
+    bool big;           // slot 1 with "enlarge first": big font and full icon (set by collect_strip, not by the type)
     bool deg;           // the value is a temperature: ring and unit letter follow the number
     wx_glyph_t glyph;
     meteo_icon_t icon;
@@ -160,7 +160,6 @@ static void sw_init(sw_t *s, sw_kind_t kind, bool deg)
 static bool sw_temp(sw_t *s, const meteo_data_t *d)
 {
     sw_init(s, SK_WEATHER, true);
-    s->big = true;
     s->icon = meteo_code_icon(d->now.code, d->now.is_day != 0);
     meteo_fmt_temp(s->txt, sizeof(s->txt), d->now.temp_c10);
     return true;
@@ -304,6 +303,7 @@ static int collect_strip(sw_t *sw, const meteo_data_t *d, const meteo_cfg_t *c, 
         const uint8_t id = c->wx_icon[i];
         if (id == METEO_WI_NONE || id >= METEO_WI_COUNT || !SW_BUILD[id]) continue;
         if (SW_BUILD[id](&sw[n], d)) {
+            sw[n].big = i == 0 && !(c->widget_flags & METEO_WF_NO_BIG_FIRST);   // tied to slot 1: if it has no data nobody is big
             n++;
         } else if (dropped) {
             (*dropped)++;
@@ -349,14 +349,14 @@ static const char *wxw_pos_name(int pos)
 }
 
 // Logged only when the outcome differs from the previous build (a new snapshot with the same layout stays silent).
-static void log_layout(unsigned asked, int pos)
+static void log_layout(unsigned asked, int pos, bool big_first)
 {
-    static int last[7] = {-1};
-    const int now[7] = {s_m.pct, (int)asked, s_sw_n, s_dropped, s_w, s_h, pos};
+    static int last[8] = {-1};
+    const int now[8] = {s_m.pct, (int)asked, s_sw_n, s_dropped, s_w, s_h, pos, big_first};
     if (memcmp(last, now, sizeof(now)) == 0) return;
     memcpy(last, now, sizeof(now));
-    ESP_LOGI(TAG, "weather widget layout: scale %d%% (asked %u%%, max fit %d%%), %d strip widget(s), %d skipped, %dx%d px, position %s",
-             s_m.pct, asked, s_max_fit, s_sw_n, s_dropped, s_w, s_h, wxw_pos_name(pos));
+    ESP_LOGI(TAG, "weather widget layout: scale %d%% (asked %u%%, max fit %d%%), %d strip widget(s), %d skipped, %dx%d px, position %s, enlarge first %s",
+             s_m.pct, asked, s_max_fit, s_sw_n, s_dropped, s_w, s_h, wxw_pos_name(pos), big_first ? "on" : "off");
 }
 
 // Largest |dy| (above or below the center) at which the strip row (s_w wide, s_h high) still fits the round glass.
@@ -375,7 +375,7 @@ void wxw_build(const meteo_data_t *d, const meteo_cfg_t *c)
     fit_scale(effective_pct(c->widget_size, s_max_fit), s_sw, s_sw_n, &s_m);
     s_w = at_least(s_sw_n ? (s_m.main_w < strip_limit() ? s_m.main_w : strip_limit()) : 0, 1);
     s_h = at_least(s_sw_n ? s_m.main_h : 0, 1);
-    log_layout(c->widget_size, c->widget_pos);
+    log_layout(c->widget_size, c->widget_pos, !(c->widget_flags & METEO_WF_NO_BIG_FIRST));
 }
 
 bool wxw_empty(void) { return s_sw_n == 0; }

@@ -22,6 +22,7 @@ typedef struct {
 typedef struct {
     const char *label[LANG_COUNT];
     size_t off;
+    bool invert;                 // the byte is an "off" switch (METEO_WF_NO_BIG_FIRST): shown on when it is 0
 } switch_def_t;
 
 static const uint8_t REFRESH_VALUES[] = {10, 15, 20, 30, 60};
@@ -64,7 +65,7 @@ static const cycle_def_t CYCLES[] = {
 #define CYCLE_POS CYCLE_ICON_END
 _Static_assert(CYCLE_N == CYCLE_POS + 1, "keep in step with CYCLES[]");
 
-enum { SWF_ENABLED, SWF_SAVER, SWF_WIND_RING, SWF_RAIN_ALERT, SWF_AQI, SWF_RADAR };  // indexes into SWITCHES (carried by SW_METEO)
+enum { SWF_ENABLED, SWF_SAVER, SWF_WIND_RING, SWF_RAIN_ALERT, SWF_AQI, SWF_RADAR, SWF_BIG_FIRST };  // indexes into SWITCHES (carried by SW_METEO)
 static const switch_def_t SWITCHES[] = {
     [SWF_ENABLED] = {I18N_PAIR("Weather", "Pogoda"), offsetof(meteo_cfg_t, enabled)},
     [SWF_SAVER] = {I18N_PAIR("In the screensaver", "W wygaszaczu"), offsetof(meteo_cfg_t, radar_widget_saver)},
@@ -72,6 +73,7 @@ static const switch_def_t SWITCHES[] = {
     [SWF_RAIN_ALERT] = {I18N_PAIR("Rain alert", "Ostrzeżenie o deszczu"), offsetof(meteo_cfg_t, rain_alert)},
     [SWF_AQI] = {I18N_PAIR("Air quality", "Jakość powietrza"), offsetof(meteo_cfg_t, aqi_on)},
     [SWF_RADAR] = {I18N_PAIR("Widget on the radar", "Widżet na radarze"), offsetof(meteo_cfg_t, radar_widget)},
+    [SWF_BIG_FIRST] = {I18N_PAIR("Enlarge first", "Powiększ pierwszy"), offsetof(meteo_cfg_t, widget_flags), true},
 };
 #define SWITCH_N ((int)N_OF(SWITCHES))
 
@@ -119,9 +121,10 @@ void set_meteo_switch(int idx, bool on)
     if (idx < 0 || idx >= SWITCH_N) return;
     meteo_cfg_t c;
     meteo_cfg_get(&c);
-    *field(&c, SWITCHES[idx].off) = on ? 1 : 0;
+    *field(&c, SWITCHES[idx].off) = (on != SWITCHES[idx].invert) ? 1 : 0;
     commit(&c);
-    if (idx == SWF_ENABLED || idx == SWF_RAIN_ALERT || idx == SWF_RADAR) set_rebuild_async();  // shows or hides the rows that depend on it
+    // shows or hides the rows that depend on it; the big-first switch moves the size cap
+    if (idx == SWF_ENABLED || idx == SWF_RAIN_ALERT || idx == SWF_RADAR || idx == SWF_BIG_FIRST) set_rebuild_async();
 }
 
 void set_meteo_rain(int mm10)
@@ -177,7 +180,7 @@ static void cycle_row(meteo_cfg_t *c, int i)
 
 static void switch_row(meteo_cfg_t *c, int sw)
 {
-    row_switch(i18n_pick(SWITCHES[sw].label), SW_METEO | (sw << 8), *field(c, SWITCHES[sw].off) != 0);
+    row_switch(i18n_pick(SWITCHES[sw].label), SW_METEO | (sw << 8), (*field(c, SWITCHES[sw].off) != 0) != SWITCHES[sw].invert);
 }
 
 // The strip stops growing once it fills the glass, so the slider ends there; the stored value stays as the user set it.
@@ -208,6 +211,7 @@ void set_page_meteo_widget(void)
         row_slider(TR("Brightness", "Jasność"), SL_METEO_BRIGHT, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX, c.widget_bright);
         for (int i = CYCLE_ICON_FIRST; i < CYCLE_ICON_END; i++) cycle_row(&c, i);
         cycle_row(&c, CYCLE_POS);
+        switch_row(&c, SWF_BIG_FIRST);
         switch_row(&c, SWF_SAVER);
     }
     switch_row(&c, SWF_WIND_RING);

@@ -25,6 +25,9 @@ enum { METEO_WI_NONE, METEO_WI_TEMP, METEO_WI_WIND, METEO_WI_HUMIDITY, METEO_WI_
 #define METEO_REFRESH_MAX 60
 #define METEO_REFRESH_DEF 15
 // Widget scale, per-cent of the base size. Scale v2 (since 0.65): 100 is the old 150 % maximum, v1 values are old * 100 / 150.
+// meteo_cfg_t.widget_flags: bits are "off" switches so that a zero byte (every older blob) keeps the default behaviour
+#define METEO_WF_NO_BIG_FIRST 0x01   // set = all strip widgets look alike; clear = the widget in slot 1 is drawn big
+#define METEO_WF_MASK 0x01
 #define METEO_SCALE_V2 0xA5   // marker in meteo_cfg_t.scale_ver, far from any old wx_line id
 #define METEO_WSIZE_V1_MIN 40   // range of the old scale (stored blobs, old backups)
 #define METEO_WSIZE_V1_MAX 150
@@ -57,7 +60,7 @@ typedef struct {
     uint8_t widget_size;         // radar widget scale in per-cent, METEO_WSIZE_MIN..MAX, default METEO_WSIZE_DEF
     uint8_t wx_icon[METEO_ICON_SLOTS];  // strip widgets with an icon, METEO_WI_* (0 = empty), default {temperature, -, -}
     uint8_t scale_ver;           // was wx_line[0] (ids 0..N, never METEO_SCALE_V2): METEO_SCALE_V2 = widget_size is in the v2 scale
-    uint8_t reserved_line;       // was wx_line[1]; always 0
+    uint8_t widget_flags;        // METEO_WF_* bits (was wx_line[1], zero in every older blob = defaults)
     uint8_t widget_bright;       // radar widget brightness in per-cent of the radar face, METEO_WBRIGHT_MIN..MAX, default 100
     uint8_t widget_pos;          // METEO_WPOS_*, default AUTO (was reserved2: older blobs hold 0 = AUTO)
 } meteo_cfg_t;

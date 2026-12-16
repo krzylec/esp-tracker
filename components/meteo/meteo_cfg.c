@@ -78,7 +78,7 @@ static void sanitize(meteo_cfg_t *c)
     }
     // the marker belongs to the code: values from NVS were migrated before this, API / UI copies carry it from meteo_cfg_get
     c->scale_ver = METEO_SCALE_V2;
-    c->reserved_line = 0;
+    c->widget_flags &= METEO_WF_MASK;
 }
 
 static void write_now(void)
@@ -117,6 +117,7 @@ static void load_config(void)
         // A blob that holds widget_size but not the v2 marker (old wx_line bytes, or too short to have the field) is in the v1 scale.
         const bool v1_scale = len > offsetof(meteo_cfg_t, widget_size) && (len <= offsetof(meteo_cfg_t, scale_ver) || tmp.scale_ver != METEO_SCALE_V2);
         if (v1_scale) {
+            tmp.widget_flags = 0;   // the byte held an old wx_line id before the marker existed
             const uint8_t old_pct = tmp.widget_size;
             if (old_pct >= METEO_WSIZE_V1_MIN && old_pct <= METEO_WSIZE_V1_MAX) {   // anything else is corrupt: sanitize() resets it
                 tmp.widget_size = meteo_scale_migrate(old_pct);
