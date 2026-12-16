@@ -1950,6 +1950,25 @@ static void clock_canvas_update(const char *txt, int sz, int pos, int style)
     if (!s_show_list) flights_render_radar();
 }
 
+// Bottom edge (px below the screen center) of the fixed-position clock block for the weather widget: the clock box plus the meeting
+// chip, which hangs below the clock except at the bottom position (it sits above it there). Uses the chip state of the last tick.
+static int clock_block_bottom(int sz, int pos)
+{
+    int bottom = clock_dy(sz, pos) + clock_half_h(sz);
+    if (s_chip_on && pos != UI_CLOCK_BOTTOM) bottom += CAL_CHIP_GAP + lv_font_get_line_height(UI_FONT_S);
+    return bottom;
+}
+
+// Weather widget step. Runs after the chip update, so the block it anchors to is the one on screen now. It moves out of the way of the
+// bottom digital clock; it is hidden with the list view and in the night-hidden saver.
+static void weather_step(const ui_cfg_t *u, bool digital, bool bounce, int sz)
+{
+    flights_meteo_set_clock_block(digital && !bounce, clock_block_bottom(sz, u->radar_clock_pos));
+    if (flights_meteo_tick(s_in_saver, face_pct(), s_show_list || (s_in_saver && s_sv_hide_text),
+                           digital && u->radar_clock_pos == UI_CLOCK_BOTTOM) && !s_show_list)
+        flights_render_radar();
+}
+
 static void saver_clock_tick(lv_timer_t *t)
 {
     struct tm tm;
@@ -1967,11 +1986,7 @@ static void saver_clock_tick(lv_timer_t *t)
         flights_render_radar();
     // analog only: no digital clock, no bounce, and no chip (it is positioned relative to the digital clock)
     const bool digital = size != 0 && !night_off && have_time && u.radar_clock_kind != RADAR_CLOCK_ANALOG;
-    // weather widget: moves out of the way of the bottom digital clock; hidden with the list view and in the night-hidden saver
-    if (flights_meteo_tick(s_in_saver, face_pct(), s_show_list || (s_in_saver && s_sv_hide_text),
-                           digital && u.radar_clock_pos == UI_CLOCK_BOTTOM) && !s_show_list)
-        flights_render_radar();
-    if (!digital) { clock_hide(); return; }
+    if (!digital) { clock_hide(); weather_step(&u, false, bounce, size); return; }
     const bool over = u.aircraft_over_clock && s_cbuf && s_bg && s_dyn;  // no canvas: the label stays
     if (over != s_clk_over) {
         ESP_LOGI("radar", "radar clock %s", over ? "drawn into the canvas (aircraft over it)" : "back to the label");
@@ -2007,6 +2022,7 @@ static void saver_clock_tick(lv_timer_t *t)
     // the chip stays a label above the canvas (it is small), also in canvas mode
     chip_update(&u, u.radar_clock_pos, u.radar_clock_pos == CLOCK_POS_BOUNCE ? 0 : clock_dy(sz, u.radar_clock_pos),
                 2 * clock_half_h(sz));
+    weather_step(&u, true, bounce, sz);
     bounce_sync(bounce, u.bounce_speed);
 }
 

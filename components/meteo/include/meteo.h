@@ -24,13 +24,19 @@ enum { METEO_WI_NONE, METEO_WI_TEMP, METEO_WI_WIND, METEO_WI_HUMIDITY, METEO_WI_
 #define METEO_REFRESH_MIN 10
 #define METEO_REFRESH_MAX 60
 #define METEO_REFRESH_DEF 15
-#define METEO_WSIZE_MIN 40
+// Widget scale, per-cent of the base size. Scale v2 (since 0.65): 100 is the old 150 % maximum, v1 values are old * 100 / 150.
+#define METEO_SCALE_V2 0xA5   // marker in meteo_cfg_t.scale_ver, far from any old wx_line id
+#define METEO_WSIZE_V1_MIN 40   // range of the old scale (stored blobs, old backups)
+#define METEO_WSIZE_V1_MAX 150
+#define METEO_WSIZE_MIN 50
 #define METEO_WSIZE_MAX 150
 #define METEO_WSIZE_DEF 100
 #define METEO_WBRIGHT_MIN 20
 #define METEO_WBRIGHT_MAX 100
 #define METEO_WBRIGHT_DEF 100
-#define METEO_RAIN_MM10_MIN 1    // 0.1 mm per 15 min
+// radar widget position: AUTO = opposite to the clock, UNDER_DATE = right below the clock block, TOP / BOTTOM = fixed rows
+enum { METEO_WPOS_AUTO, METEO_WPOS_UNDER_DATE, METEO_WPOS_TOP, METEO_WPOS_BOTTOM, METEO_WPOS_COUNT };
+#define METEO_RAIN_MM10_MIN 1   // 0.1 mm per 15 min
 #define METEO_RAIN_MM10_MAX 50    // 5.0 mm
 #define METEO_RAIN_MM10_DEF 2
 
@@ -50,11 +56,15 @@ typedef struct {
     // appended in v2 (an older 12-byte blob keeps the defaults for these)
     uint8_t widget_size;         // radar widget scale in per-cent, METEO_WSIZE_MIN..MAX, default METEO_WSIZE_DEF
     uint8_t wx_icon[METEO_ICON_SLOTS];  // strip widgets with an icon, METEO_WI_* (0 = empty), default {temperature, -, -}
-    uint8_t reserved_lines[2];   // was wx_line (text lines below the strip); removed in 0.64.2, always 0
+    uint8_t scale_ver;           // was wx_line[0] (ids 0..N, never METEO_SCALE_V2): METEO_SCALE_V2 = widget_size is in the v2 scale
+    uint8_t reserved_line;       // was wx_line[1]; always 0
     uint8_t widget_bright;       // radar widget brightness in per-cent of the radar face, METEO_WBRIGHT_MIN..MAX, default 100
-    uint8_t reserved2;           // keeps the size even; always 0
+    uint8_t widget_pos;          // METEO_WPOS_*, default AUTO (was reserved2: older blobs hold 0 = AUTO)
 } meteo_cfg_t;
 _Static_assert(sizeof(meteo_cfg_t) == 20, "meteo_cfg_t is stored as an NVS blob: append fields at the end only");
+
+/** Pure: widget_size of the v1 scale (old maximum 150) converted to the v2 scale (old 150 = 100), clamped to METEO_WSIZE_MIN..MAX. */
+uint8_t meteo_scale_migrate(uint8_t old_pct);
 
 /** Factory values (nothing is saved). */
 void meteo_cfg_defaults(meteo_cfg_t *out);

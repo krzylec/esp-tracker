@@ -26,7 +26,7 @@
 #include "alarm.h"
 #include "calfeed.h"
 #include "meteo.h"
-#include "flights_meteo_priv.h"   // wxw_effective_pct / wxw_last_max_fit_pct (read-only panel hints)
+#include "flights_meteo_priv.h"   // wxw_fit_report (read-only panel hints: size cap)
 #include "notify.h"
 #include "weather.h"
 #include "sound.h"
@@ -2048,10 +2048,15 @@ static const struct {
     {"aqi_on", offsetof(meteo_cfg_t, aqi_on), true, 0, 1},
     {"widget_size", offsetof(meteo_cfg_t, widget_size), false, METEO_WSIZE_MIN, METEO_WSIZE_MAX},
     {"widget_bright", offsetof(meteo_cfg_t, widget_bright), false, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX},
+    {"widget_pos", offsetof(meteo_cfg_t, widget_pos), false, 0, METEO_WPOS_COUNT - 1},
     {"wx_icon1", offsetof(meteo_cfg_t, wx_icon[0]), false, 0, METEO_WI_COUNT - 1},
     {"wx_icon2", offsetof(meteo_cfg_t, wx_icon[1]), false, 0, METEO_WI_COUNT - 1},
     {"wx_icon3", offsetof(meteo_cfg_t, wx_icon[2]), false, 0, METEO_WI_COUNT - 1},
 };
+
+// widget_size changed its scale (v2: the old 150 % maximum is 100 %). A restore without this key carries the old scale and is converted.
+#define METEO_SCALE_KEY "widget_scale_ver"
+#define METEO_SCALE_VER_JSON 2
 
 static cJSON *meteo_cfg_json(void)
 {
@@ -2063,6 +2068,7 @@ static cJSON *meteo_cfg_json(void)
         if (METEO_FIELDS[i].is_bool) cJSON_AddBoolToObject(o, METEO_FIELDS[i].key, v != 0);
         else cJSON_AddNumberToObject(o, METEO_FIELDS[i].key, v);
     }
+    cJSON_AddNumberToObject(o, METEO_SCALE_KEY, METEO_SCALE_VER_JSON);   // backups name the scale of widget_size
     return o;
 }
 
@@ -2092,7 +2098,8 @@ static cJSON *meteo_status_json(void)
 
 // Absent key keeps the value; a present one must have the right type and range (nothing is applied otherwise).
 // The refusal text goes into the caller's buffer: the HTTP and the HTTPS server each run these handlers on their own task.
-static esp_err_t meteo_apply_json_why(cJSON *j, char *why, size_t why_n)
+// v1_scale: widget_size is in the old scale (restore of a backup without widget_scale_ver) and is converted.
+static esp_err_t meteo_apply_json_why(cJSON *j, bool v1_scale, char *why, size_t why_n)
 {
     meteo_cfg_t c;
     meteo_cfg_get(&c);
@@ -2101,7 +2108,13 @@ static esp_err_t meteo_apply_json_why(cJSON *j, char *why, size_t why_n)
         const cJSON *v = cJSON_GetObjectItem(j, METEO_FIELDS[i].key);
         if (!v) continue;
         int val;
-        if (METEO_FIELDS[i].is_bool && cJSON_IsBool(v)) {
+        if (v1_scale && METEO_FIELDS[i].off == offsetof(meteo_cfg_t, widget_size)) {
+            if (!cJSON_IsNumber(v) || v->valuedouble < METEO_WSIZE_V1_MIN || v->valuedouble > METEO_WSIZE_V1_MAX) {
+                snprintf(why, why_n, "%s: %d to %d", METEO_FIELDS[i].key, METEO_WSIZE_V1_MIN, METEO_WSIZE_V1_MAX);
+                return ESP_ERR_INVALID_ARG;
+            }
+            val = meteo_scale_migrate((uint8_t)v->valuedouble);
+        } else if (METEO_FIELDS[i].is_bool && cJSON_IsBool(v)) {
             val = cJSON_IsTrue(v);
         } else if (!METEO_FIELDS[i].is_bool && cJSON_IsNumber(v) && v->valuedouble >= METEO_FIELDS[i].lo && v->valuedouble <= METEO_FIELDS[i].hi) {
             val = (int)v->valuedouble;
@@ -2118,18 +2131,37 @@ static esp_err_t meteo_apply_json_why(cJSON *j, char *why, size_t why_n)
 static esp_err_t meteo_apply_json(cJSON *j)  // backup restore
 {
     char why[64];
-    return meteo_apply_json_why(j, why, sizeof(why));
+    const cJSON *ver = cJSON_GetObjectItem(j, METEO_SCALE_KEY);
+    if (ver && (!cJSON_IsNumber(ver) || (int)ver->valuedouble != METEO_SCALE_VER_JSON)) {
+        ESP_LOGW("webui", "weather restore refused: %s must be %d", METEO_SCALE_KEY, METEO_SCALE_VER_JSON);
+        return ESP_ERR_INVALID_ARG;
+    }
+    const esp_err_t e = meteo_apply_json_why(j, ver == NULL, why, sizeof(why));
+    if (e != ESP_OK) ESP_LOGW("webui", "weather restore refused: %s", why);
+    return e;
 }
 
 static esp_err_t meteo_send_state(httpd_req_t *req)
 {
     cJSON *o = meteo_cfg_json();
-    // read-only, outside METEO_FIELDS: neither POST nor backup/restore touch them (max fit refers to the last radar layout build)
-    const int eff = wxw_effective_pct();
-    if (eff > 0) {   // absent until the radar has built a layout from real data
-        cJSON_AddNumberToObject(o, "widget_size_max", wxw_last_max_fit_pct());
-        cJSON_AddNumberToObject(o, "widget_size_eff", eff);
+    // read-only, outside METEO_FIELDS: neither POST nor backup/restore touch them. Computed now for the saved config and the current
+    // data (text metrics need the LVGL lock), so a changed widget selection shows its cap at once, with or without the radar open.
+    // Absent when there is no valid data or the display is busy.
+    meteo_data_t *d = heap_caps_malloc(sizeof(*d), MALLOC_CAP_SPIRAM);   // ~1 KB: not on the httpd task stack
+    if (d && meteo_get(d) && d->valid) {
+        meteo_cfg_t c;
+        meteo_cfg_get(&c);
+        int max_fit = 0, eff = 0;
+        if (bsp_display_lock(1000) == ESP_OK) {
+            wxw_fit_report(d, &c, &max_fit, &eff);
+            bsp_display_unlock();
+            cJSON_AddNumberToObject(o, "widget_size_max", max_fit);
+            cJSON_AddNumberToObject(o, "widget_size_eff", eff);
+        } else {
+            ESP_LOGW("webui", "weather size cap not computed: display busy");
+        }
     }
+    heap_caps_free(d);
     cJSON_AddItemToObject(o, "status", meteo_status_json());
     char why[48];
     meteo_reason_copy(why, sizeof(why));  // httpd thread: meteo_reason() is LVGL-only
@@ -2149,7 +2181,7 @@ static esp_err_t meteo_post_h(httpd_req_t *req)
     cJSON *j = read_json(req);
     if (!j) return ESP_OK;  // read_json has answered
     char why[64];
-    const esp_err_t r = meteo_apply_json_why(j, why, sizeof(why));
+    const esp_err_t r = meteo_apply_json_why(j, false, why, sizeof(why));
     cJSON_Delete(j);
     if (why[0]) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, why);
     if (r != ESP_OK) return send_save_err(req, r, "weather settings");

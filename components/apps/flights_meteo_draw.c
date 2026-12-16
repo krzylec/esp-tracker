@@ -11,19 +11,20 @@
 
 #define TAG "radar"
 
-// base metrics at 100 %
-#define B_ICON 42
-#define B_GAP 8              // icon to its text
-#define B_DEG_R 6            // degree ring radius
-#define B_DEG_RAISE 14       // degree ring center above the text center (it sits at the top of the digits)
-#define B_ARROW_R 17         // wind arrow: tip distance from its center
-#define B_ARROW_BACK_R 13    // distance of the two base corners
-#define B_MAIN_H 56
-#define B_MAIN_W 367
-#define B_ITEM_GAP 20
+// base metrics at 100 %. Scale v2 (METEO_SCALE_V2): 100 % is what used to be the 150 % maximum, so every px base is the old one x 1.5
+// and metrics_make(pct) gives the same picture as the old metrics_make(pct * 1.5).
+#define B_ICON 63
+#define B_GAP 12             // icon to its text
+#define B_DEG_R 9            // degree ring radius
+#define B_DEG_RAISE 21       // degree ring center above the text center (it sits at the top of the digits)
+#define B_ARROW_R 26         // wind arrow: tip distance from its center
+#define B_ARROW_BACK_R 20    // distance of the two base corners
+#define B_MAIN_H 84
+#define B_MAIN_W 551
+#define B_ITEM_GAP 30
 #define ARROW_BACK_DEG 140   // angle of the base corners from the tip direction
 #define SECONDARY_PCT 75     // icons of the non-temperature strip widgets, per-cent of the temperature icon
-#define SCALE_STEP 5
+#define SCALE_STEP 5         // in v2 units: about 7.5 points of the old scale
 #define GLASS_R 233          // radius of the round glass in px
 #define EDGE_MARGIN 8        // keep this much between a row end and the glass edge
 #define MAX_SPREAD_GAPS 4    // strip widgets spread over the row, but never further apart than this many item gaps
@@ -34,8 +35,7 @@
 typedef struct { int max_pct; const lv_font_t *temp, *wind; } font_step_t;
 // fonts come in fixed sizes: the widget picks the nearest one for the scale instead of stretching glyphs
 static const font_step_t FONT_STEPS[] = {
-    {52, UI_FONT_M, UI_FONT_S},
-    {99, UI_FONT_L, UI_FONT_M},
+    {66, UI_FONT_L, UI_FONT_M},   // old threshold 99 / 1.5; the old first step (52 -> 34) lies below METEO_WSIZE_MIN
     {1000, UI_FONT_XL, UI_FONT_L},
 };
 
@@ -72,9 +72,7 @@ static metrics_t s_m;
 static sw_t s_sw[METEO_ICON_SLOTS];
 static int s_sw_n;
 static int s_w, s_h, s_dropped;
-// Published once per build for other tasks (the web panel): s_m itself changes while the fit loop runs.
-static volatile int s_max_fit = METEO_WSIZE_MAX;   // largest scale at which the strip fits, as of the last build
-static volatile int s_eff_pct;                      // scale the last build used, 0 before the first build
+static int s_max_fit = METEO_WSIZE_MAX;   // largest scale at which the strip fits, as of the last build (for the layout log)
 
 // ---------- helpers ----------
 uint32_t wxw_scale_rgb(uint32_t c, int pct)
@@ -333,18 +331,40 @@ int wxw_max_fit_pct(const meteo_data_t *d, const meteo_cfg_t *c)
     return fit_scale(METEO_WSIZE_MAX, sw, n, &m);
 }
 
-int wxw_effective_pct(void) { return s_eff_pct; }
-int wxw_last_max_fit_pct(void) { return s_max_fit; }
+// The scale that is shown: the asked one, or the largest that fits when the asked one does not. Both come from the same 5 % ladder
+// (fit_scale steps down from the top), so a slider at the cap shows eff == max. A smaller scale always fits when a larger one does.
+static int effective_pct(int asked, int max_fit) { return asked < max_fit ? asked : max_fit; }
+
+void wxw_fit_report(const meteo_data_t *d, const meteo_cfg_t *c, int *max_fit, int *eff)
+{
+    *max_fit = wxw_max_fit_pct(d, c);
+    *eff = effective_pct(c->widget_size, *max_fit);
+}
+
+static const char *wxw_pos_name(int pos)
+{
+    static const char *const NAMES[METEO_WPOS_COUNT] = {
+        [METEO_WPOS_AUTO] = "auto", [METEO_WPOS_UNDER_DATE] = "under clock", [METEO_WPOS_TOP] = "top", [METEO_WPOS_BOTTOM] = "bottom"};
+    return pos >= 0 && pos < METEO_WPOS_COUNT ? NAMES[pos] : "?";
+}
 
 // Logged only when the outcome differs from the previous build (a new snapshot with the same layout stays silent).
-static void log_layout(unsigned asked)
+static void log_layout(unsigned asked, int pos)
 {
-    static int last[6] = {-1};
-    const int now[6] = {s_m.pct, (int)asked, s_sw_n, s_dropped, s_w, s_h};
+    static int last[7] = {-1};
+    const int now[7] = {s_m.pct, (int)asked, s_sw_n, s_dropped, s_w, s_h, pos};
     if (memcmp(last, now, sizeof(now)) == 0) return;
     memcpy(last, now, sizeof(now));
-    ESP_LOGI(TAG, "weather widget layout: scale %d%% (asked %u%%, max fit %d%%), %d strip widget(s), %d skipped, %dx%d px",
-             s_m.pct, asked, s_max_fit, s_sw_n, s_dropped, s_w, s_h);
+    ESP_LOGI(TAG, "weather widget layout: scale %d%% (asked %u%%, max fit %d%%), %d strip widget(s), %d skipped, %dx%d px, position %s",
+             s_m.pct, asked, s_max_fit, s_sw_n, s_dropped, s_w, s_h, wxw_pos_name(pos));
+}
+
+// Largest |dy| (above or below the center) at which the strip row (s_w wide, s_h high) still fits the round glass.
+int wxw_dy_limit(void)
+{
+    int d = GLASS_R;
+    while (d > 0 && row_limit(d + s_h / 2) < s_w) d--;
+    return d;
 }
 
 void wxw_build(const meteo_data_t *d, const meteo_cfg_t *c)
@@ -352,11 +372,10 @@ void wxw_build(const meteo_data_t *d, const meteo_cfg_t *c)
     s_dropped = 0;
     s_sw_n = collect_strip(s_sw, d, c, &s_dropped);
     s_max_fit = wxw_max_fit_pct(d, c);
-    fit_scale(c->widget_size, s_sw, s_sw_n, &s_m);
+    fit_scale(effective_pct(c->widget_size, s_max_fit), s_sw, s_sw_n, &s_m);
     s_w = at_least(s_sw_n ? (s_m.main_w < strip_limit() ? s_m.main_w : strip_limit()) : 0, 1);
     s_h = at_least(s_sw_n ? s_m.main_h : 0, 1);
-    s_eff_pct = s_m.pct;
-    log_layout(c->widget_size);
+    log_layout(c->widget_size, c->widget_pos);
 }
 
 bool wxw_empty(void) { return s_sw_n == 0; }

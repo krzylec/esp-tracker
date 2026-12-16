@@ -6,6 +6,8 @@
 //     on the vertical axis), the vertical ring labels (x >= center + 7), the analog dial indices (they live in the outer 15 % of the
 //     radius) and of the top / center clock and its meeting chip;
 //   * the bottom digital clock (and the chip above it) occupies that row, so the widget moves to the mirrored upper part;
+//   * the user may pick the position (meteo_cfg_t.widget_pos): AUTO is the rule above, TOP / BOTTOM fix the row, UNDER_DATE hangs the
+//     strip right below the clock block and is clamped to the round glass;
 //   * the bouncing clock may drift over the widget: it is a moving overlay by design and the widget is small.
 #include <math.h>
 #include <string.h>
@@ -19,6 +21,7 @@
 #define TAG "radar"
 
 #define PCT_MAX 200
+#define UNDER_CLOCK_GAP 4  // UNDER_DATE: px between the clock block and the strip
 #define RING_GAP 3         // ring arrow: base distance inside the edge ring
 #define RING_LEN 12
 #define RING_HALF_W 5
@@ -26,7 +29,8 @@
 #define RING_STEPS (360 / RING_STEP_DEG)
 
 typedef struct {
-    bool show, stale, below;
+    bool show, stale;
+    int dy;           // center of the object above (-) / below (+) the screen center
     uint8_t mode;     // METEO_WIDGET_*
     int pct;
     uint32_t gen;
@@ -41,6 +45,8 @@ static bool s_pl;              // the language the texts were built in
 static uint32_t s_build;       // counts layout rebuilds: the object repaints and re-places itself when it moves
 static bool s_have;            // the snapshot is usable (weather on, data valid)
 static int s_ring;             // 0 = no arrow, otherwise direction step + 1
+static bool s_clock_vis;       // the radar published the bottom edge of its digital clock block
+static int s_clock_bottom_dy;  // that edge, px below the screen center
 
 static void draw_cb(lv_event_t *e)
 {
@@ -77,15 +83,40 @@ static const char *hide_reason(const meteo_cfg_t *c, bool in_saver, bool hidden)
 static bool view_same(const view_t *a, const view_t *b)
 {
     return a->show == b->show && a->stale == b->stale && a->mode == b->mode && a->pct == b->pct &&
-           a->below == b->below && a->gen == b->gen;
+           a->dy == b->dy && a->gen == b->gen;
 }
 
-// Object size follows the layout; the center sits WXW_DY above or below the screen center.
-static void place_obj(bool below)
+// Object size follows the layout; the center sits at dy from the screen center.
+static void place_obj(int dy)
 {
-    const int dy = below ? WXW_DY : -WXW_DY;
     lv_obj_set_size(s_obj, wxw_width(), wxw_height());
     lv_obj_align(s_obj, LV_ALIGN_CENTER, 0, dy);
+}
+
+void flights_meteo_set_clock_block(bool visible, int bottom_dy)
+{
+    s_clock_vis = visible;
+    s_clock_bottom_dy = bottom_dy;
+}
+
+// Row center for the chosen position. UNDER_DATE hangs below the real bottom edge of the clock block (the radar publishes it) and is
+// limited by the round glass. With no fixed-position digital clock, or with the clock at the bottom (no room under it), it acts as AUTO.
+static int pick_dy(uint8_t pos, bool clock_bottom)
+{
+    switch (pos) {
+    case METEO_WPOS_TOP: return -WXW_DY;
+    case METEO_WPOS_BOTTOM: return WXW_DY;
+    case METEO_WPOS_UNDER_DATE:
+        if (s_clock_vis && !clock_bottom) {
+            // never above the clock block (dy >= want); the glass only allows |dy| <= lim. Both cannot hold: act as AUTO
+            const int want = s_clock_bottom_dy + UNDER_CLOCK_GAP + wxw_height() / 2, lim = wxw_dy_limit();
+            const int dy = want < -lim ? -lim : want;
+            if (dy <= lim) return dy;
+        }
+        break;
+    default: break;
+    }
+    return clock_bottom ? -WXW_DY : WXW_DY;
 }
 
 static void apply_view(const view_t *n, const char *why)
@@ -95,7 +126,7 @@ static void apply_view(const view_t *n, const char *why)
         ESP_LOGI(TAG, "weather widget %s (mode %u%s%s)", n->show ? "shown" : "hidden", (unsigned)n->mode, why ? ", " : "", why ? why : "");
     s_v = *n;
     if (n->show) {
-        place_obj(n->below);
+        place_obj(n->dy);
         lv_obj_remove_flag(s_obj, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(s_obj, LV_OBJ_FLAG_HIDDEN);
@@ -133,7 +164,7 @@ bool flights_meteo_tick(bool in_saver, int pct, bool hidden, bool clock_bottom)
     meteo_cfg_get(&c);
     load_data(&c);
     const char *why = hide_reason(&c, in_saver, hidden);
-    const view_t n = {.show = why == NULL, .stale = s_have && meteo_is_stale(s_data), .below = !clock_bottom, .mode = c.radar_widget,
+    const view_t n = {.show = why == NULL, .stale = s_have && meteo_is_stale(s_data), .dy = pick_dy(c.widget_pos, clock_bottom), .mode = c.radar_widget,
                       .pct = bright_pct(pct, c.widget_bright), .gen = s_build};
     apply_view(&n, why);
     return update_ring(&c);
@@ -177,6 +208,7 @@ void flights_meteo_destroy(void)
     s_obj = NULL;  // dies with the screen
     s_have = false;
     s_ring = 0;
+    s_clock_vis = false;
     heap_caps_free(s_data);
     s_data = NULL;
 }

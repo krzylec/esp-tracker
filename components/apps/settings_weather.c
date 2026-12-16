@@ -41,6 +41,10 @@ static const char *const ICON_NAMES[METEO_WI_COUNT][LANG_COUNT] = {
     [METEO_WI_FEELS] = I18N_PAIR("Feels like", "Odczuwalna"), [METEO_WI_UV] = I18N_PAIR("UV index", "Indeks UV"),
     [METEO_WI_AQI] = I18N_PAIR("Air quality", "Jakość powietrza"), [METEO_WI_CLOUD] = I18N_PAIR("Cloud cover", "Zachmurzenie")};
 
+static const char *const POS_NAMES[METEO_WPOS_COUNT][LANG_COUNT] = {
+    [METEO_WPOS_AUTO] = I18N_PAIR("Auto", "Auto"), [METEO_WPOS_UNDER_DATE] = I18N_PAIR("Under clock", "Pod zegarem"),
+    [METEO_WPOS_TOP] = I18N_PAIR("Top", "Góra"), [METEO_WPOS_BOTTOM] = I18N_PAIR("Bottom", "Dół")};
+
 #define N_OF(a) ((uint8_t)(sizeof(a) / sizeof((a)[0])))
 // the row index travels in the action id (A_METEO_CYCLE), so it indexes this table in set_meteo_cycle()
 static const cycle_def_t CYCLES[] = {
@@ -51,12 +55,14 @@ static const cycle_def_t CYCLES[] = {
     {I18N_PAIR("Icon 1", "Ikona 1"), offsetof(meteo_cfg_t, wx_icon[0]), ICON_NAMES, NULL, METEO_WI_COUNT},
     {I18N_PAIR("Icon 2", "Ikona 2"), offsetof(meteo_cfg_t, wx_icon[1]), ICON_NAMES, NULL, METEO_WI_COUNT},
     {I18N_PAIR("Icon 3", "Ikona 3"), offsetof(meteo_cfg_t, wx_icon[2]), ICON_NAMES, NULL, METEO_WI_COUNT},
+    {I18N_PAIR("Position", "Pozycja"), offsetof(meteo_cfg_t, widget_pos), POS_NAMES, NULL, METEO_WPOS_COUNT},
 };
 #define CYCLE_N ((int)N_OF(CYCLES))
-#define CYCLE_UNITS_END 4      // rows 0..3 are on the Weather page, the slot rows after them on the Radar widgets page
+#define CYCLE_UNITS_END 4      // rows 0..3 are on the Weather page, the rest on the Radar widgets page
 #define CYCLE_ICON_FIRST 4
-_Static_assert(CYCLE_N == CYCLE_ICON_FIRST + METEO_ICON_SLOTS,
-               "keep in step with CYCLES[]");
+#define CYCLE_ICON_END (CYCLE_ICON_FIRST + METEO_ICON_SLOTS)   // the icon rows are [FIRST, END)
+#define CYCLE_POS CYCLE_ICON_END
+_Static_assert(CYCLE_N == CYCLE_POS + 1, "keep in step with CYCLES[]");
 
 enum { SWF_ENABLED, SWF_SAVER, SWF_WIND_RING, SWF_RAIN_ALERT, SWF_AQI, SWF_RADAR };  // indexes into SWITCHES (carried by SW_METEO)
 static const switch_def_t SWITCHES[] = {
@@ -87,8 +93,8 @@ static int choice_index(const cycle_def_t *d, uint8_t v)
 // (the config sanitizer would blank a duplicate, so the tap would look dead).
 static bool used_by_sibling(meteo_cfg_t *c, int idx, uint8_t v)
 {
-    if (idx < CYCLE_ICON_FIRST || v == 0) return false;
-    for (int k = CYCLE_ICON_FIRST; k < CYCLE_N; k++) if (k != idx && *field(c, CYCLES[k].off) == v) return true;
+    if (idx < CYCLE_ICON_FIRST || idx >= CYCLE_ICON_END || v == 0) return false;
+    for (int k = CYCLE_ICON_FIRST; k < CYCLE_ICON_END; k++) if (k != idx && *field(c, CYCLES[k].off) == v) return true;
     return false;
 }
 
@@ -182,7 +188,11 @@ static void size_row(const meteo_cfg_t *c)
     if (meteo_get(&d) && d.valid) cap = wxw_max_fit_pct(&d, c);
     const int shown = c->widget_size > cap ? cap : c->widget_size;
     row_slider(TR("Size", "Rozmiar"), SL_METEO_SIZE, METEO_WSIZE_MIN, cap, shown);
-    if (c->widget_size > cap) row_info(TR("Max for this selection", "Maks. dla tego wyboru"), UI_COL_MUTED);
+    if (c->widget_size > cap) {
+        char b[48];
+        snprintf(b, sizeof(b), TR("Max for chosen widgets: %d%%", "Maks. dla wybranych widgetów: %d%%"), cap);
+        row_info(b, UI_COL_MUTED);
+    }
 }
 
 // What the radar shows: the widget on / off, its size, the icon strip (3 slots), the screensaver and the
@@ -196,7 +206,8 @@ void set_page_meteo_widget(void)
     if (c.radar_widget != METEO_WIDGET_OFF) {
         size_row(&c);
         row_slider(TR("Brightness", "Jasność"), SL_METEO_BRIGHT, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX, c.widget_bright);
-        for (int i = CYCLE_ICON_FIRST; i < CYCLE_N; i++) cycle_row(&c, i);
+        for (int i = CYCLE_ICON_FIRST; i < CYCLE_ICON_END; i++) cycle_row(&c, i);
+        cycle_row(&c, CYCLE_POS);
         switch_row(&c, SWF_SAVER);
     }
     switch_row(&c, SWF_WIND_RING);

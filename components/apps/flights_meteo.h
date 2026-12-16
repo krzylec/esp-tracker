@@ -17,6 +17,11 @@ void flights_meteo_destroy(void);
  *  Returns true when the static layer must be rebuilt (the wind arrow on the ring appeared, vanished or turned). */
 bool flights_meteo_tick(bool in_saver, int pct, bool hidden, bool clock_bottom);
 
+/** Once a second, before the tick: whether a fixed-position digital clock block is on screen and where its bottom edge is
+ *  (px below the screen center, meeting chip included). The widget position "under the date" hangs below it. Not visible (analog,
+ *  bouncing or no clock), or the clock at the bottom position (flights_meteo_tick's clock_bottom): it behaves like AUTO. */
+void flights_meteo_set_clock_block(bool visible, int bottom_dy);
+
 /** Part of the static-layer key: 0 = no wind arrow, otherwise the wind direction in 10 degree steps (+1). */
 uint32_t flights_meteo_key(void);
 

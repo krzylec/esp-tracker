@@ -307,8 +307,10 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <details open><summary data-i18n="radar.radar_widgets">Radar widgets</summary>
     <label data-i18n="radar.radar_widget">Radar widget</label>
     <select id="mt_radar_widget"><option data-i18n="c.off" value="0">Off</option><option data-i18n="v.on" value="1">On</option></select>
-    <label><span data-i18n="radar.widget_size">Size</span>: <b id="mt_widget_size_v"></b> % <small id="mt_widget_size_eff" class="muted"></small></label><input id="mt_widget_size" type="range" min="40" max="150" step="5">
+    <label><span data-i18n="radar.widget_size">Size</span>: <b id="mt_widget_size_v"></b> % <small id="mt_widget_size_eff" class="muted"></small></label><input id="mt_widget_size" type="range" min="50" max="150" step="5">
     <label><span data-i18n="radar.widget_bright">Brightness</span>: <b id="mt_widget_bright_v"></b> %</label><input id="mt_widget_bright" type="range" min="20" max="100" step="5">
+    <label data-i18n="radar.widget_pos">Position</label>
+    <select id="mt_widget_pos"><option data-i18n="wpos.auto" value="0">Auto</option><option data-i18n="wpos.under_date" value="1">Under clock</option><option data-i18n="wpos.top" value="2">Top</option><option data-i18n="wpos.bottom" value="3">Bottom</option></select>
     <p class="mut" data-i18n="radar.widget_strip">Top strip: up to 3 widgets with an icon</p>
     <div class="row"><select id="mt_wx_icon1"></select><select id="mt_wx_icon2"></select><select id="mt_wx_icon3"></select></div>
     <label class="chk"><input type="checkbox" id="mt_radar_widget_saver"> <span data-i18n="radar.also_in_the_screensaver">Also in the screensaver</span></label>
@@ -1120,8 +1122,13 @@ const I18N={pl:{
 'radar.rain_threshold_mm_per':'Próg deszczu (mm na 15 minut, od 0,1 do 5,0)',
 'radar.radar_widgets':'Widżety radaru',
 'radar.widget_size':'Rozmiar',
-'mt.size_effective':'efektywnie: {0}% (maks. dla tego wyboru: {1}%)',
+'mt.size_effective':'Na ekranie: {0}% (maks. dla tych widgetów: {1}%)',
 'radar.widget_bright':'Jasność',
+'radar.widget_pos':'Pozycja',
+'wpos.auto':'Auto',
+'wpos.under_date':'Pod zegarem',
+'wpos.top':'Góra',
+'wpos.bottom':'Dół',
 'mt.widget_twice':'Każdy widżet można wybrać tylko raz',
 'radar.widget_strip':'Górny pasek: do 3 widżetów z ikoną',
 'radar.rainviewer_com_free_for':'(rainviewer.com), bezpłatne do użytku osobistego; urządzenie pobiera kilka małych kafelków co 10 minut, gdy nakładka jest włączona.',
@@ -1722,7 +1729,7 @@ $('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stri
 $('cal_wipe').onclick=async()=>{if(!confirm(t('cal.disable_calendar_sync_and','Disable calendar sync and delete the saved links and all calendar data from the board?')))return;
   try{await api('/api/cal/wipe',{...J,body:'{}'});toast(t('cal.calendar_data_deleted','Calendar data deleted'));loadCal()}catch(e){toast(errText(e,t('v.delete_failed','Delete failed')),true)}};
 // ---- weather (Open-Meteo): settings under /api/meteo, current values under /api/meteo/data ----
-const MT_BOOLS=['enabled','radar_widget_saver','wind_ring','rain_alert','aqi_on'],MT_SELECTS=['unit_temp','unit_wind','unit_press','radar_widget','wx_icon1','wx_icon2','wx_icon3'];
+const MT_BOOLS=['enabled','radar_widget_saver','wind_ring','rain_alert','aqi_on'],MT_SELECTS=['unit_temp','unit_wind','unit_press','radar_widget','widget_pos','wx_icon1','wx_icon2','wx_icon3'];
 // strip pool, in the order of METEO_WI_* on the board (0 = empty)
 const MT_WI=[['-','-'],['Temperature','Temperatura'],['Wind','Wiatr'],['Humidity','Wilgotność'],['Pressure','Ciśnienie'],['Rain chance','Szansa deszczu'],['Feels like','Odczuwalna'],['UV index','Indeks UV'],['Air quality','Jakość powietrza'],['Cloud cover','Zachmurzenie']];
 let mtPoolLang='';
@@ -1742,11 +1749,11 @@ function mtShowNow(d,c){const n=d.now;if(!d.valid||!n){$('mt_now').textContent=d
   $('mt_now').innerHTML='<b>'+esc(tc(n.temp_c10)+tu)+'</b> · '+esc(n.text||(t('mt.code','code {0}',n.code)))+(d.stale?' <span class="bad">'+t('mt.old_data','(old data)')+'</span>':'')+t('mt.wind_from_humidity','<br>Wind {0} from {1}° · humidity {2} % · {3}',esc((W[1]<1?wv.toFixed(1):Math.round(wv))+' '+W[0]),esc(n.wind_dir),esc(n.rh),esc(p))}
 async function loadMeteo(){try{const c=await api('/api/meteo');mtFillPools();c.radar_widget=c.radar_widget?1:0;
   MT_BOOLS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).checked=!!c[k]});
-  MT_SELECTS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).value=String(c[k])});
+  MT_SELECTS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).value=String(c[k]??0)});
   if(document.activeElement!==$('mt_refresh'))$('mt_refresh').value=c.refresh_min;
   $('mt_widget_size').max=c.widget_size_max||150;
   if(document.activeElement!==$('mt_widget_size')){$('mt_widget_size').value=c.widget_size;$('mt_widget_size_v').textContent=$('mt_widget_size').value;mtSizeMoved=false}
-  $('mt_widget_size_eff').textContent=!c.widget_size_eff?'':t('mt.size_effective','effective: {0}% (max for this selection: {1}%)',c.widget_size_eff,c.widget_size_max);
+  $('mt_widget_size_eff').textContent=!c.widget_size_eff?'':t('mt.size_effective','On screen: {0}% (max for these widgets: {1}%)',c.widget_size_eff,c.widget_size_max);
   if(document.activeElement!==$('mt_widget_bright')){$('mt_widget_bright').value=c.widget_bright;$('mt_widget_bright_v').textContent=c.widget_bright}
   if(document.activeElement!==$('mt_rain_mm'))$('mt_rain_mm').value=(c.rain_alert_mm10/10).toFixed(1);
   mtStatus(c);mtShowNow(await api('/api/meteo/data'),c)}catch(e){$('mt_status').textContent=t('e.cannot_reach_the_board','Cannot reach the board')}}

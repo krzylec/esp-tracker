@@ -39,10 +39,17 @@ void meteo_cfg_defaults(meteo_cfg_t *out)
     *out = (meteo_cfg_t){.enabled = 1, .refresh_min = METEO_REFRESH_DEF, .unit_temp = METEO_TEMP_C, .unit_wind = METEO_WIND_KMH,
                          .unit_press = METEO_PRESS_HPA, .radar_widget = METEO_WIDGET_TEMP, .radar_widget_saver = 0, .wind_ring = 1,
                          .rain_alert = 1, .rain_alert_mm10 = METEO_RAIN_MM10_DEF, .aqi_on = 0, .reserved = 0,
-                         .widget_size = METEO_WSIZE_DEF, .wx_icon = {METEO_WI_TEMP}, .widget_bright = METEO_WBRIGHT_DEF};
+                         .widget_size = METEO_WSIZE_DEF, .wx_icon = {METEO_WI_TEMP}, .widget_bright = METEO_WBRIGHT_DEF, .widget_pos = METEO_WPOS_AUTO,
+                         .scale_ver = METEO_SCALE_V2};
 }
 
 static uint8_t clamp_u8(uint8_t v, uint8_t lo, uint8_t hi, uint8_t def) { return v < lo || v > hi ? def : v; }
+
+uint8_t meteo_scale_migrate(uint8_t old_pct)
+{
+    const int v = (old_pct * 100 + 75) / 150;   // rounded
+    return (uint8_t)(v < METEO_WSIZE_MIN ? METEO_WSIZE_MIN : v > METEO_WSIZE_MAX ? METEO_WSIZE_MAX : v);
+}
 
 // Single place that makes any config (NVS, API, UI) valid.
 static void sanitize(meteo_cfg_t *c)
@@ -63,13 +70,15 @@ static void sanitize(meteo_cfg_t *c)
     c->reserved = 0;
     c->widget_size = clamp_u8(c->widget_size, METEO_WSIZE_MIN, METEO_WSIZE_MAX, d.widget_size);
     c->widget_bright = clamp_u8(c->widget_bright, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX, d.widget_bright);
-    c->reserved2 = 0;
+    c->widget_pos = clamp_u8(c->widget_pos, 0, METEO_WPOS_COUNT - 1, d.widget_pos);
     for (int i = 0; i < METEO_ICON_SLOTS; i++) {
         c->wx_icon[i] = clamp_u8(c->wx_icon[i], 0, METEO_WI_COUNT - 1, METEO_WI_NONE);
         for (int j = 0; j < i; j++)
             if (c->wx_icon[i] && c->wx_icon[i] == c->wx_icon[j]) c->wx_icon[i] = METEO_WI_NONE;  // one widget once
     }
-    memset(c->reserved_lines, 0, sizeof(c->reserved_lines));
+    // the marker belongs to the code: values from NVS were migrated before this, API / UI copies carry it from meteo_cfg_get
+    c->scale_ver = METEO_SCALE_V2;
+    c->reserved_line = 0;
 }
 
 static void write_now(void)
@@ -105,8 +114,23 @@ static void load_config(void)
             tmp.wx_icon[0] = tmp.radar_widget != METEO_WIDGET_OFF ? METEO_WI_TEMP : METEO_WI_NONE;
             tmp.wx_icon[1] = tmp.radar_widget == METEO_WIDGET_TEMP_WIND ? METEO_WI_WIND : METEO_WI_NONE;
         }
+        // A blob that holds widget_size but not the v2 marker (old wx_line bytes, or too short to have the field) is in the v1 scale.
+        const bool v1_scale = len > offsetof(meteo_cfg_t, widget_size) && (len <= offsetof(meteo_cfg_t, scale_ver) || tmp.scale_ver != METEO_SCALE_V2);
+        if (v1_scale) {
+            const uint8_t old_pct = tmp.widget_size;
+            if (old_pct >= METEO_WSIZE_V1_MIN && old_pct <= METEO_WSIZE_V1_MAX) {   // anything else is corrupt: sanitize() resets it
+                tmp.widget_size = meteo_scale_migrate(old_pct);
+                ESP_LOGI(TAG, "meteo: scale migrated old=%u new=%u", (unsigned)old_pct, (unsigned)tmp.widget_size);
+            }
+        }
         sanitize(&tmp);
         s_cfg = tmp;
+        if (v1_scale) {
+            // saved through the normal deferred write (esp_timer task); meteo_flush() writes it too if the timer fails
+            s_pending = true;
+            const esp_err_t e = esp_timer_start_once(s_wtimer, WRITE_DELAY_US);
+            if (e != ESP_OK) ESP_LOGE(TAG, "migrated config write not armed, stays pending until flush: %s", esp_err_to_name(e));
+        }
     }
     nvs_close(h);
 }
