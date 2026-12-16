@@ -1,7 +1,7 @@
 // Weather on the radar: the widget object (state, placement, visibility) and the wind arrow on the edge ring.
-// The content of the widget (layout, scale, extra widgets, drawing) lives in flights_meteo_draw.c.
+// The content of the widget (layout, scale, drawing) lives in flights_meteo_draw.c.
 //
-// Placement of the widget (one object: the main row plus up to two rows of extra widgets growing toward the glass edge):
+// Placement of the widget (one object: the strip row):
 //   * normally in the lower part of the glass, WXW_DY below the screen center: that row is free of the compass letters (S sits
 //     on the vertical axis), the vertical ring labels (x >= center + 7), the analog dial indices (they live in the outer 15 % of the
 //     radius) and of the top / center clock and its meeting chip;
@@ -26,7 +26,7 @@
 #define RING_STEPS (360 / RING_STEP_DEG)
 
 typedef struct {
-    bool show, stale, extras_below;
+    bool show, stale, below;
     uint8_t mode;     // METEO_WIDGET_*
     int pct;
     uint32_t gen;
@@ -46,7 +46,7 @@ static void draw_cb(lv_event_t *e)
 {
     lv_area_t a;
     lv_obj_get_coords(lv_event_get_target_obj(e), &a);
-    wxw_draw(lv_event_get_layer(e), &a, s_v.extras_below, s_v.stale, s_v.pct);
+    wxw_draw(lv_event_get_layer(e), &a, s_v.stale, s_v.pct);
 }
 
 // New snapshot or config: meteo_generation() moves on both, so this runs at most every refresh period
@@ -77,16 +77,15 @@ static const char *hide_reason(const meteo_cfg_t *c, bool in_saver, bool hidden)
 static bool view_same(const view_t *a, const view_t *b)
 {
     return a->show == b->show && a->stale == b->stale && a->mode == b->mode && a->pct == b->pct &&
-           a->extras_below == b->extras_below && a->gen == b->gen;
+           a->below == b->below && a->gen == b->gen;
 }
 
-// Object size and center follow the layout: the extra rows grow toward the glass edge, so the center moves by half of their height.
-static void place_obj(bool extras_below)
+// Object size follows the layout; the center sits WXW_DY above or below the screen center.
+static void place_obj(bool below)
 {
-    const int dy = extras_below ? WXW_DY : -WXW_DY;
-    const int shift = wxw_extra_height() / 2;
+    const int dy = below ? WXW_DY : -WXW_DY;
     lv_obj_set_size(s_obj, wxw_width(), wxw_height());
-    lv_obj_align(s_obj, LV_ALIGN_CENTER, 0, extras_below ? dy + shift : dy - shift);
+    lv_obj_align(s_obj, LV_ALIGN_CENTER, 0, dy);
 }
 
 static void apply_view(const view_t *n, const char *why)
@@ -96,7 +95,7 @@ static void apply_view(const view_t *n, const char *why)
         ESP_LOGI(TAG, "weather widget %s (mode %u%s%s)", n->show ? "shown" : "hidden", (unsigned)n->mode, why ? ", " : "", why ? why : "");
     s_v = *n;
     if (n->show) {
-        place_obj(n->extras_below);
+        place_obj(n->below);
         lv_obj_remove_flag(s_obj, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(s_obj, LV_OBJ_FLAG_HIDDEN);
@@ -134,7 +133,7 @@ bool flights_meteo_tick(bool in_saver, int pct, bool hidden, bool clock_bottom)
     meteo_cfg_get(&c);
     load_data(&c);
     const char *why = hide_reason(&c, in_saver, hidden);
-    const view_t n = {.show = why == NULL, .stale = s_have && meteo_is_stale(s_data), .extras_below = !clock_bottom, .mode = c.radar_widget,
+    const view_t n = {.show = why == NULL, .stale = s_have && meteo_is_stale(s_data), .below = !clock_bottom, .mode = c.radar_widget,
                       .pct = bright_pct(pct, c.widget_bright), .gen = s_build};
     apply_view(&n, why);
     return update_ring(&c);

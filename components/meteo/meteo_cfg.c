@@ -69,11 +69,7 @@ static void sanitize(meteo_cfg_t *c)
         for (int j = 0; j < i; j++)
             if (c->wx_icon[i] && c->wx_icon[i] == c->wx_icon[j]) c->wx_icon[i] = METEO_WI_NONE;  // one widget once
     }
-    for (int i = 0; i < METEO_LINE_SLOTS; i++) {
-        c->wx_line[i] = clamp_u8(c->wx_line[i], 0, METEO_WL_COUNT - 1, METEO_WL_NONE);
-        for (int j = 0; j < i; j++)
-            if (c->wx_line[i] && c->wx_line[i] == c->wx_line[j]) c->wx_line[i] = METEO_WL_NONE;
-    }
+    memset(c->reserved_lines, 0, sizeof(c->reserved_lines));
 }
 
 static void write_now(void)

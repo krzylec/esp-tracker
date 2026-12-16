@@ -2051,8 +2051,6 @@ static const struct {
     {"wx_icon1", offsetof(meteo_cfg_t, wx_icon[0]), false, 0, METEO_WI_COUNT - 1},
     {"wx_icon2", offsetof(meteo_cfg_t, wx_icon[1]), false, 0, METEO_WI_COUNT - 1},
     {"wx_icon3", offsetof(meteo_cfg_t, wx_icon[2]), false, 0, METEO_WI_COUNT - 1},
-    {"wx_line1", offsetof(meteo_cfg_t, wx_line[0]), false, 0, METEO_WL_COUNT - 1},
-    {"wx_line2", offsetof(meteo_cfg_t, wx_line[1]), false, 0, METEO_WL_COUNT - 1},
 };
 
 static cJSON *meteo_cfg_json(void)

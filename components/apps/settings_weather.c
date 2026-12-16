@@ -40,11 +40,6 @@ static const char *const ICON_NAMES[METEO_WI_COUNT][LANG_COUNT] = {
     [METEO_WI_PRESSURE] = I18N_PAIR("Pressure", "Ciśnienie"), [METEO_WI_RAIN_CHANCE] = I18N_PAIR("Rain chance", "Szansa deszczu"),
     [METEO_WI_FEELS] = I18N_PAIR("Feels like", "Odczuwalna"), [METEO_WI_UV] = I18N_PAIR("UV index", "Indeks UV"),
     [METEO_WI_AQI] = I18N_PAIR("Air quality", "Jakość powietrza"), [METEO_WI_CLOUD] = I18N_PAIR("Cloud cover", "Zachmurzenie")};
-static const char *const LINE_NAMES[METEO_WL_COUNT][LANG_COUNT] = {
-    [METEO_WL_NONE] = I18N_PAIR("-", "-"), [METEO_WL_RAIN2H] = I18N_PAIR("Rain in 2 h", "Deszcz w 2 h"),
-    [METEO_WL_SUN] = I18N_PAIR("Sunrise, sunset", "Wschód, zachód"), [METEO_WL_FEELS_GUST] = I18N_PAIR("Feels like, gusts", "Odczuwalna, porywy"),
-    [METEO_WL_TODAY] = I18N_PAIR("Today", "Dziś"), [METEO_WL_AIR] = I18N_PAIR("Air quality", "Jakość powietrza"),
-    [METEO_WL_UV_CLOUD] = I18N_PAIR("UV, clouds", "UV, chmury"), [METEO_WL_PRESS_HUM] = I18N_PAIR("Pressure, humidity", "Ciśnienie, wilgotność")};
 
 #define N_OF(a) ((uint8_t)(sizeof(a) / sizeof((a)[0])))
 // the row index travels in the action id (A_METEO_CYCLE), so it indexes this table in set_meteo_cycle()
@@ -56,14 +51,11 @@ static const cycle_def_t CYCLES[] = {
     {I18N_PAIR("Icon 1", "Ikona 1"), offsetof(meteo_cfg_t, wx_icon[0]), ICON_NAMES, NULL, METEO_WI_COUNT},
     {I18N_PAIR("Icon 2", "Ikona 2"), offsetof(meteo_cfg_t, wx_icon[1]), ICON_NAMES, NULL, METEO_WI_COUNT},
     {I18N_PAIR("Icon 3", "Ikona 3"), offsetof(meteo_cfg_t, wx_icon[2]), ICON_NAMES, NULL, METEO_WI_COUNT},
-    {I18N_PAIR("Line 1", "Linia 1"), offsetof(meteo_cfg_t, wx_line[0]), LINE_NAMES, NULL, METEO_WL_COUNT},
-    {I18N_PAIR("Line 2", "Linia 2"), offsetof(meteo_cfg_t, wx_line[1]), LINE_NAMES, NULL, METEO_WL_COUNT},
 };
 #define CYCLE_N ((int)N_OF(CYCLES))
 #define CYCLE_UNITS_END 4      // rows 0..3 are on the Weather page, the slot rows after them on the Radar widgets page
 #define CYCLE_ICON_FIRST 4
-#define CYCLE_LINE_FIRST 7
-_Static_assert(CYCLE_N == CYCLE_LINE_FIRST + METEO_LINE_SLOTS && CYCLE_LINE_FIRST == CYCLE_ICON_FIRST + METEO_ICON_SLOTS,
+_Static_assert(CYCLE_N == CYCLE_ICON_FIRST + METEO_ICON_SLOTS,
                "keep in step with CYCLES[]");
 
 enum { SWF_ENABLED, SWF_SAVER, SWF_WIND_RING, SWF_RAIN_ALERT, SWF_AQI, SWF_RADAR };  // indexes into SWITCHES (carried by SW_METEO)
@@ -91,15 +83,12 @@ static int choice_index(const cycle_def_t *d, uint8_t v)
     return 0;  // a value the table does not know: shown as the first choice, the next tap moves on
 }
 
-// A strip widget or a text line may be chosen once: the slot rows of one group skip what another slot already shows
+// A strip widget may be chosen once: the icon rows skip what another slot already shows
 // (the config sanitizer would blank a duplicate, so the tap would look dead).
 static bool used_by_sibling(meteo_cfg_t *c, int idx, uint8_t v)
 {
-    int first = -1, n = 0;
-    if (idx >= CYCLE_ICON_FIRST && idx < CYCLE_LINE_FIRST) { first = CYCLE_ICON_FIRST; n = METEO_ICON_SLOTS; }
-    else if (idx >= CYCLE_LINE_FIRST) { first = CYCLE_LINE_FIRST; n = METEO_LINE_SLOTS; }
-    if (first < 0 || v == 0) return false;
-    for (int k = first; k < first + n; k++) if (k != idx && *field(c, CYCLES[k].off) == v) return true;
+    if (idx < CYCLE_ICON_FIRST || v == 0) return false;
+    for (int k = CYCLE_ICON_FIRST; k < CYCLE_N; k++) if (k != idx && *field(c, CYCLES[k].off) == v) return true;
     return false;
 }
 
@@ -196,7 +185,7 @@ static void size_row(const meteo_cfg_t *c)
     if (c->widget_size > cap) row_info(TR("Max for this selection", "Maks. dla tego wyboru"), UI_COL_MUTED);
 }
 
-// What the radar shows: the widget on / off, its size, the icon strip (3 slots), the text lines (2 slots), the screensaver and the
+// What the radar shows: the widget on / off, its size, the icon strip (3 slots), the screensaver and the
 // wind arrow on the edge ring.
 void set_page_meteo_widget(void)
 {

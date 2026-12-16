@@ -311,8 +311,6 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <label><span data-i18n="radar.widget_bright">Brightness</span>: <b id="mt_widget_bright_v"></b> %</label><input id="mt_widget_bright" type="range" min="20" max="100" step="5">
     <p class="mut" data-i18n="radar.widget_strip">Top strip: up to 3 widgets with an icon</p>
     <div class="row"><select id="mt_wx_icon1"></select><select id="mt_wx_icon2"></select><select id="mt_wx_icon3"></select></div>
-    <p class="mut" data-i18n="radar.widget_lines">Below it: up to 2 lines of text with a name (lines that do not fit the round screen are skipped)</p>
-    <div class="row"><select id="mt_wx_line1"></select><select id="mt_wx_line2"></select></div>
     <label class="chk"><input type="checkbox" id="mt_radar_widget_saver"> <span data-i18n="radar.also_in_the_screensaver">Also in the screensaver</span></label>
     <label class="chk"><input type="checkbox" id="mt_wind_ring"> <span data-i18n="radar.wind_arrow_on_the">Wind arrow on the radar edge</span></label>
     </details>
@@ -1126,7 +1124,6 @@ const I18N={pl:{
 'radar.widget_bright':'Jasność',
 'mt.widget_twice':'Każdy widżet można wybrać tylko raz',
 'radar.widget_strip':'Górny pasek: do 3 widżetów z ikoną',
-'radar.widget_lines':'Pod nim: do 2 linii tekstu z nazwą (linie, które nie mieszczą się na okrągłym ekranie, są pomijane)',
 'radar.rainviewer_com_free_for':'(rainviewer.com), bezpłatne do użytku osobistego; urządzenie pobiera kilka małych kafelków co 10 minut, gdy nakładka jest włączona.',
 'radar.refresh_interval':'Odstęp odświeżania:',
 'radar.refresh_now':'Odśwież teraz',
@@ -1725,13 +1722,12 @@ $('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stri
 $('cal_wipe').onclick=async()=>{if(!confirm(t('cal.disable_calendar_sync_and','Disable calendar sync and delete the saved links and all calendar data from the board?')))return;
   try{await api('/api/cal/wipe',{...J,body:'{}'});toast(t('cal.calendar_data_deleted','Calendar data deleted'));loadCal()}catch(e){toast(errText(e,t('v.delete_failed','Delete failed')),true)}};
 // ---- weather (Open-Meteo): settings under /api/meteo, current values under /api/meteo/data ----
-const MT_BOOLS=['enabled','radar_widget_saver','wind_ring','rain_alert','aqi_on'],MT_SELECTS=['unit_temp','unit_wind','unit_press','radar_widget','wx_icon1','wx_icon2','wx_icon3','wx_line1','wx_line2'];
-// strip and line pools, in the order of METEO_WI_* / METEO_WL_* on the board (0 = empty)
-const MT_WI=[['-','-'],['Temperature','Temperatura'],['Wind','Wiatr'],['Humidity','Wilgotność'],['Pressure','Ciśnienie'],['Rain chance','Szansa deszczu'],['Feels like','Odczuwalna'],['UV index','Indeks UV'],['Air quality','Jakość powietrza'],['Cloud cover','Zachmurzenie']],
-  MT_WL=[['-','-'],['Rain in 2 h','Deszcz w 2 h'],['Sunrise, sunset','Wschód, zachód'],['Feels like, gusts','Odczuwalna, porywy'],['Today','Dziś'],['Air quality','Jakość powietrza'],['UV, clouds','UV, chmury'],['Pressure, humidity','Ciśnienie, wilgotność']];
+const MT_BOOLS=['enabled','radar_widget_saver','wind_ring','rain_alert','aqi_on'],MT_SELECTS=['unit_temp','unit_wind','unit_press','radar_widget','wx_icon1','wx_icon2','wx_icon3'];
+// strip pool, in the order of METEO_WI_* on the board (0 = empty)
+const MT_WI=[['-','-'],['Temperature','Temperatura'],['Wind','Wiatr'],['Humidity','Wilgotność'],['Pressure','Ciśnienie'],['Rain chance','Szansa deszczu'],['Feels like','Odczuwalna'],['UV index','Indeks UV'],['Air quality','Jakość powietrza'],['Cloud cover','Zachmurzenie']];
 let mtPoolLang='';
 function mtFillPools(){if(mtPoolLang===lang)return;mtPoolLang=lang;const pl=lang==='pl';const fill=(id,pool)=>{const s=$(id),v=s.value;s.innerHTML=pool.map((n,i)=>'<option value="'+i+'">'+esc(n[pl?1:0])+'</option>').join('');s.value=v||'0'};
-  ['wx_icon1','wx_icon2','wx_icon3'].forEach(k=>fill('mt_'+k,MT_WI));['wx_line1','wx_line2'].forEach(k=>fill('mt_'+k,MT_WL))}
+  ['wx_icon1','wx_icon2','wx_icon3'].forEach(k=>fill('mt_'+k,MT_WI))}
 function mtAge(ts){if(!ts)return t('v.never','never');const a=Math.round(Date.now()/1000-ts);  // browser clock: a skewed PC shows an odd age, nothing else
   return a<0||a>86400*30?new Date(ts*1000).toLocaleString():a<90?t('c.s_ago','{0} s ago',a):t('c.min_ago','{0} min ago',Math.round(a/60))}
 function mtStatus(c){const s=c.status||{};let h=t('mt.last_update','Last update: <b>{0}</b>',esc(mtAge(s.last_ok)));
@@ -1759,7 +1755,7 @@ async function meteoSave(){
   if(!(ref>=10&&ref<=60))throw new Error(t('mt.refresh_10_to_60','Refresh: 10 to 60 minutes'));
   if(!(mm>=1&&mm<=50))throw new Error(t('mt.rain_threshold_0_1','Rain threshold: 0.1 to 5.0 mm'));
   const dup=a=>a.some((v,i)=>+v&&a.indexOf(v)!==i);
-  if(dup(['mt_wx_icon1','mt_wx_icon2','mt_wx_icon3'].map(k=>$(k).value))||dup(['mt_wx_line1','mt_wx_line2'].map(k=>$(k).value)))throw new Error(t('mt.widget_twice','Each widget can be chosen only once'));
+  if(dup(['mt_wx_icon1','mt_wx_icon2','mt_wx_icon3'].map(k=>$(k).value)))throw new Error(t('mt.widget_twice','Each widget can be chosen only once'));
   const b={refresh_min:ref,rain_alert_mm10:mm,widget_bright:+$('mt_widget_bright').value};
   if(mtSizeMoved){b.widget_size=+$('mt_widget_size').value;mtSizeMoved=false}  // untouched slider: the stored size (possibly above the cap) stays
   MT_BOOLS.forEach(k=>b[k]=$('mt_'+k).checked);MT_SELECTS.forEach(k=>b[k]=+$('mt_'+k).value);
