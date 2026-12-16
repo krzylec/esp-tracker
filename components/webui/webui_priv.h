@@ -40,3 +40,9 @@ job_state_t webui_job_state(job_kind_t k, esp_err_t *result);
 /** Copy of the last Wi-Fi scan (count) and of the last Home Assistant search (count, or -1 and the reason in err). */
 int webui_job_wifi_results(wifi_scan_entry_t *out, int max);
 int webui_job_ha_results(ha_fav_t *out, int max, char *err, size_t err_len);
+
+// Radio (webui_radio.c): station list + player state as JSON, and applying a station list from the panel or a backup.
+#include "cJSON.h"
+cJSON *webui_radio_stations_json(void);
+cJSON *webui_radio_json(bool with_stations);  // /api/status gets the state only
+esp_err_t webui_radio_apply_json(cJSON *j);

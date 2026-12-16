@@ -63,6 +63,7 @@ placeholders in these shots.
   and ~4,500 airports from Natural Earth and OurAirports. City and airport names are drawn by the firmware as vector labels
   (bigger font for big cities), no text baked into images. Layers, line brightness and width are adjustable.
 - **Satellite photo (option):** full-colour Esri imagery tiles, downloaded once for your area, cached as JPEG in flash and decoded on demand.
+- **Weather widget:** an icon strip of up to 3 widgets (temperature, wind, humidity, pressure, rain chance, feels-like, UV, air quality, cloud cover) and up to 2 named text lines (rain in 2 h, sunrise / sunset, gusts, today, air, UV, pressure), size 40-150 % and brightness 20-100 %, set in the panel or on the device (Settings, Weather, Radar widgets).
 - **Weather overlay:** RainViewer rain radar on top of the map, with opacity, optional animation and a **colour choice** (original palette,
   gray, or any colour). It can also show on the **screensaver** as a dim, simplified newest frame.
 
@@ -77,6 +78,7 @@ placeholders in these shots.
 - **Calendar:** reads your iCal links (Google, Outlook), shows today / tomorrow and pops toast notifications before events (a second, optional reminder and quiet hours).
 - **Home Assistant:** lights, fans, switches, vacuum and scenes with favourites on the home app.
 - **PC monitor:** CPU, RAM, GPU and network gauges fed by a small agent over USB.
+- **Radio:** internet radio (MP3 over HTTP / Icecast), up to six stations edited in the panel, volume shared with the settings.
 - **Calculator** and a tilt game.
 
 ### Web panel and connectivity

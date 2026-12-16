@@ -47,6 +47,9 @@ static atomic_llong s_fail_until_us;         // no new init attempt before this 
 static atomic_bool s_playing;                // test-and-set: one sound at a time, so esp_codec_dev_open is never doubled
 static atomic_uint s_played, s_failed;       // diagnostics
 static atomic_bool s_stack_logged;
+static atomic_bool s_claimed;                // the radio owns the codec (s_playing stays set for the whole time)
+static atomic_int s_pending = -1;            // sound requested while the codec was claimed; started on release
+static void (*s_preempt)(void);
 static _Atomic(const char *) s_last_error;  // static string of the last failure, shown by the panel sound test
 
 // Initializes the codec on first use. Blocking (I2C/I2S setup): never call it from the LVGL thread; the play task does.
@@ -151,7 +154,14 @@ static void play_task(void *arg)
 
 static bool start(sound_id_t kind)
 {
-    if (atomic_exchange(&s_playing, true)) return false;  // a sound is playing (or starting)
+    if (atomic_exchange(&s_playing, true)) {  // a sound is playing (or starting), or the radio owns the codec
+        if (atomic_load(&s_claimed) && s_preempt) {
+            atomic_store(&s_pending, (int)kind);
+            s_preempt();
+            return true;  // accepted: it plays once the owner has let go
+        }
+        return false;
+    }
     // internal-RAM stack (xTaskCreate): the task only synthesizes and writes I2S, no flash access
     if (xTaskCreate(play_task, "sound", PLAY_TASK_STACK, (void *)(intptr_t)kind, 3, NULL) != pdPASS) {
         atomic_store(&s_playing, false);
@@ -168,3 +178,26 @@ bool sound_play(sound_id_t id) { return id >= 0 && id < SOUND_COUNT && start(id)
 bool sound_play_test(void) { return start(SOUND_TEST); }
 bool sound_is_playing(void) { return atomic_load(&s_playing); }
 const char *sound_last_error(void) { return atomic_load(&s_last_error); }
+
+esp_codec_dev_handle_t sound_codec_claim(void)
+{
+    if (atomic_exchange(&s_playing, true)) return NULL;
+    if (ensure_dev() != ESP_OK) {
+        atomic_store(&s_playing, false);
+        return NULL;
+    }
+    atomic_store(&s_pending, -1);
+    atomic_store(&s_claimed, true);
+    return s_dev;
+}
+
+void sound_codec_release(void)
+{
+    atomic_store(&s_claimed, false);
+    atomic_store(&s_playing, false);
+    const int pend = atomic_exchange(&s_pending, -1);
+    if (pend >= 0) start((sound_id_t)pend);
+}
+
+void sound_set_preempt(void (*stop_request)(void)) { s_preempt = stop_request; }
+bool sound_codec_claimed(void) { return atomic_load(&s_claimed); }

@@ -28,6 +28,7 @@
 #include "notify.h"
 #include "weather.h"
 #include "sound.h"
+#include "radio.h"
 #include "pcmon.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -457,6 +458,7 @@ static esp_err_t status_get_h(httpd_req_t *req)
     cJSON_AddBoolToObject(pc, "running", pc_running);
     cJSON_AddNumberToObject(pc, "last_start", pc_start);
     cJSON_AddStringToObject(pc, "last_reason", pc_reason);
+    cJSON_AddItemToObject(o, "radio", webui_radio_json(false));  // player state and counters (underruns, decode errors, reconnects, last error)
     bg_diag_t bd;
     bg_image_diag(&bd);
     cJSON *bgj = cJSON_AddObjectToObject(o, "bg");  // background pictures: per slot ok / reason / size, GIF rate achieved, counters
@@ -1590,6 +1592,7 @@ static esp_err_t ota_post_h(httpd_req_t *req)
         httpd_resp_set_status(req, "409 Conflict");
         return httpd_resp_send(req, "Update already running", HTTPD_RESP_USE_STRLEN);
     }
+    radio_stop();  // the stream, decoder and 96 KB buffer compete with the upload for CPU, bandwidth and internal RAM
     flights_set_paused(true);  // the board reboots after a good upload; after a failed one the radar resumes below
     meteo_set_paused(true);
     esp_err_t r = ota_post_inner(req);
@@ -2031,6 +2034,13 @@ static const struct {
     {"rain_alert", offsetof(meteo_cfg_t, rain_alert), true, 0, 1},
     {"rain_alert_mm10", offsetof(meteo_cfg_t, rain_alert_mm10), false, METEO_RAIN_MM10_MIN, METEO_RAIN_MM10_MAX},
     {"aqi_on", offsetof(meteo_cfg_t, aqi_on), true, 0, 1},
+    {"widget_size", offsetof(meteo_cfg_t, widget_size), false, METEO_WSIZE_MIN, METEO_WSIZE_MAX},
+    {"widget_bright", offsetof(meteo_cfg_t, widget_bright), false, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX},
+    {"wx_icon1", offsetof(meteo_cfg_t, wx_icon[0]), false, 0, METEO_WI_COUNT - 1},
+    {"wx_icon2", offsetof(meteo_cfg_t, wx_icon[1]), false, 0, METEO_WI_COUNT - 1},
+    {"wx_icon3", offsetof(meteo_cfg_t, wx_icon[2]), false, 0, METEO_WI_COUNT - 1},
+    {"wx_line1", offsetof(meteo_cfg_t, wx_line[0]), false, 0, METEO_WL_COUNT - 1},
+    {"wx_line2", offsetof(meteo_cfg_t, wx_line[1]), false, 0, METEO_WL_COUNT - 1},
 };
 
 static cJSON *meteo_cfg_json(void)
@@ -2489,6 +2499,9 @@ static esp_err_t backup_get_h(httpd_req_t *req)
     cJSON_DeleteItemFromObject(hj, "token_set");
     cJSON_DeleteItemFromObject(hj, "status");
     cJSON_AddItemToObject(o, "ha", hj);
+    cJSON *rj = cJSON_CreateObject();
+    cJSON_AddItemToObject(rj, "stations", webui_radio_stations_json());
+    cJSON_AddItemToObject(o, "radio", rj);
     httpd_resp_set_hdr(req, "Content-Disposition", "attachment; filename=\"esp-tracker-backup.json\"");
     return send_json(req, o);
 }
@@ -2563,6 +2576,7 @@ static const struct {
     {"alarms", "alarms", alarms_apply_json},    {"calendar", "calendar", cal_apply_json},  // no url_N in a backup: stored addresses stay
     {"meteo", "weather", meteo_apply_json},
     {"ha", "home assistant", restore_ha},
+    {"radio", "radio stations", webui_radio_apply_json},
 };
 
 // Answer: {"ok":bool (something applied, nothing failed), "applied":[names], "failed":[{part, err}]}
@@ -2748,7 +2762,37 @@ static esp_err_t sound_test_post_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
+// Station list (POST {"stations":[...]}), start ({"play":N}) and stop ({"stop":true}) in one endpoint; the answer is the player state.
+static esp_err_t radio_get_h(httpd_req_t *req)
+{
+    AUTH();
+    return send_json(req, webui_radio_json(true));
+}
+
+static esp_err_t radio_post_h(httpd_req_t *req)
+{
+    AUTH();
+    cJSON *j = read_json(req);
+    if (!j) return ESP_OK;  // read_json has answered
+    esp_err_t r = ESP_OK;
+    bool bad_index = false;
+    if (cJSON_IsArray(cJSON_GetObjectItem(j, "stations"))) r = webui_radio_apply_json(j);
+    cJSON *play = cJSON_GetObjectItem(j, "play");
+    if (r == ESP_OK && cJSON_IsNumber(play)) {
+        r = radio_play(play->valueint);
+        bad_index = r == ESP_ERR_INVALID_ARG;
+    }
+    if (r == ESP_OK && cJSON_IsTrue(cJSON_GetObjectItem(j, "stop"))) radio_stop();
+    cJSON_Delete(j);
+    if (bad_index) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "station index out of range");
+    if (r == ESP_ERR_INVALID_ARG) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "1 to 6 stations, URL like http://host/stream.mp3 (HTTP, MP3)");
+    if (r != ESP_OK) return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "radio failed");
+    return send_json(req, webui_radio_json(true));
+}
+
 static const httpd_uri_t URIS[] = {
+    {.uri = "/api/radio", .method = HTTP_GET, .handler = radio_get_h},
+    {.uri = "/api/radio", .method = HTTP_POST, .handler = radio_post_h},
     {.uri = "/api/restart", .method = HTTP_POST, .handler = restart_post_h},
     {.uri = "/api/sound/test", .method = HTTP_POST, .handler = sound_test_post_h},
     {.uri = "/api/status", .method = HTTP_GET, .handler = status_get_h},

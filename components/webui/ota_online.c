@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include "radio.h"
 #include "ota_online.h"
 #include "ota_core.h"
 #include "ota_pubkey.h"
@@ -709,6 +710,7 @@ esp_err_t ota_online_install(void)
         free(job);
         return ESP_ERR_INVALID_STATE;
     }
+    radio_stop();  // no stream during the download: CPU, bandwidth and internal RAM go to the update
     set_state(OTA_ONLINE_DOWNLOADING, 0);
     if (xTaskCreate(install_task, "ota_install", INSTALL_STACK, job, INSTALL_PRIO, NULL) != pdPASS) {
         free(job);

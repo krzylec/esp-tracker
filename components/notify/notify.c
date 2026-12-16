@@ -151,7 +151,7 @@ static void tick_cb(lv_timer_t *t)
     if (!queue_take(&it)) return;
     if (it.wake) launcher_wake();
     card_show(&it);
-    if (sound_available()) sound_beep();
+    if (sound_available() && !sound_codec_claimed()) sound_beep();  // a toast must not cut the radio off; alarms still do
 }
 
 void notify_push(const char *title, const char *text, bool wake)

@@ -521,6 +521,7 @@ static const page_def_t PAGES[P_COUNT] = {
     [P_MAPLAYERS] = {I18N_PAIR("Map layers", "Warstwy mapy"), set_page_maplayers},
     [P_LAYERB] = {I18N_PAIR("Layer brightness", "Jasność warstw"), set_page_layerbright},
     [P_METEO] = {I18N_PAIR("Weather", "Pogoda"), set_page_meteo},
+    [P_METEO_WIDGET] = {I18N_PAIR("Radar widgets", "Widżety radaru"), set_page_meteo_widget},
 };
 
 void set_build(page_t p)

@@ -139,6 +139,8 @@ static void slider_commit(int id, int v)
         if (id == SL_CAL_LEAD) set_rebuild_async();  // the second reminder's range follows this value
     }
     else if (id == SL_METEO_RAIN) set_meteo_rain(v);
+    else if (id == SL_METEO_SIZE) set_meteo_size(v);
+    else if (id == SL_METEO_BRIGHT) set_meteo_bright(v);
     else if (id == SL_SWEEP_S) { flight_cfg_t f = set_cf(); *flights_look(&f, g_set.ctx == LOOK_SAVER).sweep_s = (uint8_t)v; put_f(&f); }
     else if (id == SL_RADIUS) { settings_t s = set_cs(); s.radius_nm = v; put_s(&s); }
     else if (id == SL_REFRESH) { settings_t s = set_cs(); s.refresh_s = v; put_s(&s); }

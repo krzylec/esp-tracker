@@ -9,6 +9,7 @@ void apps_register_all(void)
     launcher_register(&APP_CALENDAR);
     launcher_register(&APP_WEATHER);
     launcher_register(&APP_HOME);
+    launcher_register(&APP_RADIO);
     launcher_register(&APP_PC);     // tile appears once the PC agent has sent data
     launcher_register(&APP_SETTINGS);
     launcher_register(&APP_CALC);

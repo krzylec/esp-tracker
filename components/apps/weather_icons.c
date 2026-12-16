@@ -207,6 +207,68 @@ void wx_icon_draw(lv_layer_t *l, meteo_icon_t icon, int cx, int cy, int size, ui
     ICONS[icon](l, cx, cy, size, pct);
 }
 
+// ---------- glyphs of the radar strip ----------
+#define COL_THERMO 0xff7a6b
+#define COL_GAUGE 0xb8c4d0
+#define COL_AIR 0x69db7c
+
+static void arc_ring(lv_layer_t *l, int cx, int cy, int r, int w, int a0, int a1, bool round, lv_color_t c)
+{
+    lv_draw_arc_dsc_t d;
+    lv_draw_arc_dsc_init(&d);
+    d.center = (lv_point_t){cx, cy};
+    d.radius = (uint16_t)r;
+    d.width = (uint16_t)w;
+    d.start_angle = (lv_value_precise_t)a0;
+    d.end_angle = (lv_value_precise_t)a1;
+    d.rounded = round ? 1 : 0;
+    d.color = c;
+    lv_draw_arc(l, &d);
+}
+
+static void glyph_drop(lv_layer_t *l, int cx, int cy, int s, uint8_t pct)
+{
+    const lv_color_t c = dim(COL_RAIN, pct);
+    disc(l, cx, cy + pc(s, 12), pc(s, 24), c);
+    tri(l, cx, cy - pc(s, 42), cx - pc(s, 21), cy + pc(s, 4), cx + pc(s, 21), cy + pc(s, 4), c);
+}
+
+static void glyph_gauge(lv_layer_t *l, int cx, int cy, int s, uint8_t pct)
+{
+    const lv_color_t c = dim(COL_GAUGE, pct);
+    arc_ring(l, cx, cy, pc(s, 44), pc(s, 11), 135, 45, true, c);  // open at the bottom
+    line(l, cx, cy, cx + pc(s, 20), cy - pc(s, 24), pc(s, 10), dim(COL_SUN, pct));
+    disc(l, cx, cy, pc(s, 8), c);
+}
+
+static void glyph_thermo(lv_layer_t *l, int cx, int cy, int s, uint8_t pct)
+{
+    const lv_color_t c = dim(COL_THERMO, pct);
+    line(l, cx, cy - pc(s, 34), cx, cy + pc(s, 12), pc(s, 17), c);
+    disc(l, cx, cy + pc(s, 26), pc(s, 21), c);
+}
+
+static void glyph_air(lv_layer_t *l, int cx, int cy, int s, uint8_t pct)
+{
+    const lv_color_t c = dim(COL_AIR, pct);
+    arc_ring(l, cx, cy, pc(s, 42), pc(s, 11), 0, 360, false, c);
+    disc(l, cx, cy, pc(s, 15), c);
+}
+
+static void glyph_sun(lv_layer_t *l, int cx, int cy, int s, uint8_t pct) { sun_part(l, cx, cy, s, dim(COL_SUN, pct)); }
+static void glyph_cloud(lv_layer_t *l, int cx, int cy, int s, uint8_t pct) { cloud_part(l, cx, cy, pc(s, 105), dim(COL_CLOUD, pct)); }
+
+static const icon_fn_t GLYPHS[WX_GLYPH_COUNT] = {
+    [WX_GLYPH_DROP] = glyph_drop, [WX_GLYPH_GAUGE] = glyph_gauge, [WX_GLYPH_THERMO] = glyph_thermo,
+    [WX_GLYPH_SUN] = glyph_sun, [WX_GLYPH_AIR] = glyph_air, [WX_GLYPH_CLOUD] = glyph_cloud,
+};
+
+void wx_glyph_draw(lv_layer_t *l, wx_glyph_t g, int cx, int cy, int size, uint8_t pct)
+{
+    if (!l || (unsigned)g >= WX_GLYPH_COUNT || size < 8) return;
+    GLYPHS[g](l, cx, cy, size, pct);
+}
+
 void wx_degree_draw(lv_layer_t *l, int x, int y, int r, lv_color_t c)
 {
     if (!l || r < 2) return;

@@ -304,10 +304,18 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <div class="row"><div><label data-i18n="radar.temperature">Temperature</label><select id="mt_unit_temp"><option value="0">°C</option><option value="1">°F</option></select></div>
     <div><label data-i18n="radar.wind">Wind</label><select id="mt_unit_wind"><option value="0">km/h</option><option value="1">m/s</option><option value="2">kt</option><option value="3">mph</option></select></div>
     <div><label data-i18n="radar.pressure">Pressure</label><select id="mt_unit_press"><option value="0">hPa</option><option value="1">inHg</option></select></div></div>
+    <details open><summary data-i18n="radar.radar_widgets">Radar widgets</summary>
     <label data-i18n="radar.radar_widget">Radar widget</label>
-    <select id="mt_radar_widget"><option data-i18n="c.off" value="0">Off</option><option data-i18n="radar.temperature" value="1">Temperature</option><option data-i18n="radar.temperature_wind" value="2">Temperature + wind</option></select>
+    <select id="mt_radar_widget"><option data-i18n="c.off" value="0">Off</option><option data-i18n="v.on" value="1">On</option></select>
+    <label><span data-i18n="radar.widget_size">Size</span>: <b id="mt_widget_size_v"></b> %</label><input id="mt_widget_size" type="range" min="40" max="150" step="5">
+    <label><span data-i18n="radar.widget_bright">Brightness</span>: <b id="mt_widget_bright_v"></b> %</label><input id="mt_widget_bright" type="range" min="20" max="100" step="5">
+    <p class="mut" data-i18n="radar.widget_strip">Top strip: up to 3 widgets with an icon</p>
+    <div class="row"><select id="mt_wx_icon1"></select><select id="mt_wx_icon2"></select><select id="mt_wx_icon3"></select></div>
+    <p class="mut" data-i18n="radar.widget_lines">Below it: up to 2 lines of text with a name (lines that do not fit the round screen are skipped)</p>
+    <div class="row"><select id="mt_wx_line1"></select><select id="mt_wx_line2"></select></div>
     <label class="chk"><input type="checkbox" id="mt_radar_widget_saver"> <span data-i18n="radar.also_in_the_screensaver">Also in the screensaver</span></label>
     <label class="chk"><input type="checkbox" id="mt_wind_ring"> <span data-i18n="radar.wind_arrow_on_the">Wind arrow on the radar edge</span></label>
+    </details>
     <label class="chk"><input type="checkbox" id="mt_rain_alert"> <span data-i18n="radar.rain_alert_notification_when">Rain alert (notification when rain starts within an hour)</span></label>
     <label data-i18n="radar.rain_threshold_mm_per">Rain threshold (mm per 15 minutes, 0.1 to 5.0)</label><input id="mt_rain_mm" type="number" min="0.1" max="5" step="0.1">
     <label class="chk"><input type="checkbox" id="mt_aqi_on"> <span data-i18n="radar.air_quality">Air quality</span></label>
@@ -505,6 +513,13 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
   <div data-i18n="net.press_find_devices_then" id="ha_lights" class="mut">Press Find devices, then tick up to 8 (lights, fans, switches, purifiers, vacuums, scenes...) and rename them.</div>
   <p data-i18n="net.xiaomi_devices_appear_with" class="mut">Xiaomi devices appear with long names: rename them (23 characters max).</p>
   <button data-i18n="net.save_devices" class="p" id="ha_savefav" style="display:none">Save devices</button>
+  </details>
+  <details id="rad_box"><summary data-i18n="net.internet_radio">Internet radio</summary>
+  <div data-i18n="c.loading" id="rad_status" class="mut" style="margin-bottom:8px">Loading…</div>
+  <div id="rad_list"></div>
+  <div class="row"><button data-i18n="net.add_station" class="s" id="rad_add">Add station</button><button data-i18n="net.stop" class="s" id="rad_stop">Stop</button></div>
+  <button data-i18n="net.save_stations" class="p" id="rad_save">Save stations</button>
+  <p data-i18n="net.radio_hint" class="mut">Up to 6 stations. Plain HTTP MP3 streams only (Icecast); https and AAC streams are not supported. Play from here or from the Radio app on the board.</p>
   </details>
   <details><summary data-i18n="net.calendar_notifications">Calendar notifications</summary>
   <div data-i18n="c.loading" id="cal_status" class="mut" style="margin-bottom:8px">Loading…</div>
@@ -874,6 +889,22 @@ const I18N={pl:{
 'gt.feed_filters':'Dane i filtry',
 'gt.map_look':'Mapa i wygląd',
 'ha.all':'wszystkie',
+'net.internet_radio':'Radio internetowe',
+'net.add_station':'Dodaj stację',
+'net.stop':'Stop',
+'net.save_stations':'Zapisz stacje',
+'net.radio_hint':'Do 6 stacji. Tylko strumienie MP3 przez zwykłe HTTP (Icecast); https i AAC nie są obsługiwane. Odtwarzanie stąd lub z aplikacji Radio na płytce.',
+'rad.play':'Odtwórz',
+'rad.remove':'Usuń',
+'rad.stopped':'Zatrzymane',
+'rad.connecting':'Łączenie…',
+'rad.buffering':'Buforowanie {0}%',
+'rad.playing':'Gra',
+'rad.error':'Błąd',
+'rad.counters':'{0} KB, niedobory bufora {1}, błędy dekodera {2}, ponowne połączenia {3}',
+'rad.play_failed':'Nie udało się uruchomić stacji',
+'rad.up_to_6':'Do 6 stacji',
+'rad.need_one':'Dodaj co najmniej jedną stację z nazwą i adresem URL',
 'ha.could_not_list_devices':'Nie udało się pobrać listy urządzeń',
 'ha.could_not_reach_home':'Nie można połączyć z Home Assistant',
 'ha.devices_on_the_board':'Urządzenia na ekranie: {0}',
@@ -1089,6 +1120,12 @@ const I18N={pl:{
 'radar.radius_in_nm_1':'promień w nm (1-2500)',
 'radar.rain_alert_notification_when':'Ostrzeżenie o deszczu (powiadomienie, gdy deszcz zacznie padać w ciągu godziny)',
 'radar.rain_threshold_mm_per':'Próg deszczu (mm na 15 minut, od 0,1 do 5,0)',
+'radar.radar_widgets':'Widżety radaru',
+'radar.widget_size':'Rozmiar',
+'radar.widget_bright':'Jasność',
+'mt.widget_twice':'Każdy widżet można wybrać tylko raz',
+'radar.widget_strip':'Górny pasek: do 3 widżetów z ikoną',
+'radar.widget_lines':'Pod nim: do 2 linii tekstu z nazwą (linie, które nie mieszczą się na okrągłym ekranie, są pomijane)',
 'radar.rainviewer_com_free_for':'(rainviewer.com), bezpłatne do użytku osobistego; urządzenie pobiera kilka małych kafelków co 10 minut, gdy nakładka jest włączona.',
 'radar.refresh_interval':'Odstęp odświeżania:',
 'radar.refresh_now':'Odśwież teraz',
@@ -1335,7 +1372,7 @@ function loadTab(id){
   if(id==='disp'){loadRot();loadUi();loadFcfg();api('/api/settings').then(fill).catch(()=>{});if(window.loadBg)loadBg()}  // the screensaver map switches are flight config fields
   if(id==='clk'){loadUi();loadAlarms();loadStatus()}
   if(id==='menu')loadMenu();
-  if(id==='net'){loadStatus();loadSaved();loadHa();loadCal()}
+  if(id==='net'){loadStatus();loadSaved();loadHa();loadCal();loadRadio(true)}
   if(id==='sys'){loadFw();loadDiag()}}
 TABS.forEach(([k,n,ik])=>{const b=document.createElement('button');b.textContent=n;b.dataset.i18n=ik;b.onclick=()=>show(k);$('tabs').appendChild(b)});
 
@@ -1687,7 +1724,13 @@ $('cal_test').onclick=async()=>{try{await api('/api/notify',{...J,body:JSON.stri
 $('cal_wipe').onclick=async()=>{if(!confirm(t('cal.disable_calendar_sync_and','Disable calendar sync and delete the saved links and all calendar data from the board?')))return;
   try{await api('/api/cal/wipe',{...J,body:'{}'});toast(t('cal.calendar_data_deleted','Calendar data deleted'));loadCal()}catch(e){toast(errText(e,t('v.delete_failed','Delete failed')),true)}};
 // ---- weather (Open-Meteo): settings under /api/meteo, current values under /api/meteo/data ----
-const MT_BOOLS=['enabled','radar_widget_saver','wind_ring','rain_alert','aqi_on'],MT_SELECTS=['unit_temp','unit_wind','unit_press','radar_widget'];
+const MT_BOOLS=['enabled','radar_widget_saver','wind_ring','rain_alert','aqi_on'],MT_SELECTS=['unit_temp','unit_wind','unit_press','radar_widget','wx_icon1','wx_icon2','wx_icon3','wx_line1','wx_line2'];
+// strip and line pools, in the order of METEO_WI_* / METEO_WL_* on the board (0 = empty)
+const MT_WI=[['-','-'],['Temperature','Temperatura'],['Wind','Wiatr'],['Humidity','Wilgotność'],['Pressure','Ciśnienie'],['Rain chance','Szansa deszczu'],['Feels like','Odczuwalna'],['UV index','Indeks UV'],['Air quality','Jakość powietrza'],['Cloud cover','Zachmurzenie']],
+  MT_WL=[['-','-'],['Rain in 2 h','Deszcz w 2 h'],['Sunrise, sunset','Wschód, zachód'],['Feels like, gusts','Odczuwalna, porywy'],['Today','Dziś'],['Air quality','Jakość powietrza'],['UV, clouds','UV, chmury'],['Pressure, humidity','Ciśnienie, wilgotność']];
+let mtPoolLang='';
+function mtFillPools(){if(mtPoolLang===lang)return;mtPoolLang=lang;const pl=lang==='pl';const fill=(id,pool)=>{const s=$(id),v=s.value;s.innerHTML=pool.map((n,i)=>'<option value="'+i+'">'+esc(n[pl?1:0])+'</option>').join('');s.value=v||'0'};
+  ['wx_icon1','wx_icon2','wx_icon3'].forEach(k=>fill('mt_'+k,MT_WI));['wx_line1','wx_line2'].forEach(k=>fill('mt_'+k,MT_WL))}
 function mtAge(ts){if(!ts)return t('v.never','never');const a=Math.round(Date.now()/1000-ts);  // browser clock: a skewed PC shows an odd age, nothing else
   return a<0||a>86400*30?new Date(ts*1000).toLocaleString():a<90?t('c.s_ago','{0} s ago',a):t('c.min_ago','{0} min ago',Math.round(a/60))}
 function mtStatus(c){const s=c.status||{};let h=t('mt.last_update','Last update: <b>{0}</b>',esc(mtAge(s.last_ok)));
@@ -1700,19 +1743,25 @@ function mtShowNow(d,c){const n=d.now;if(!d.valid||!n){$('mt_now').textContent=d
   const W=[['km/h',1],['m/s',1/3.6],['kt',1/1.852],['mph',1/1.609344]][c.unit_wind]||['km/h',1];
   const wv=n.wind_kmh10/10*W[1],p=c.unit_press===1?(n.press_hpa10/10*0.02953).toFixed(2)+' inHg':Math.round(n.press_hpa10/10)+' hPa';
   $('mt_now').innerHTML='<b>'+esc(tc(n.temp_c10)+tu)+'</b> · '+esc(n.text||(t('mt.code','code {0}',n.code)))+(d.stale?' <span class="bad">'+t('mt.old_data','(old data)')+'</span>':'')+t('mt.wind_from_humidity','<br>Wind {0} from {1}° · humidity {2} % · {3}',esc((W[1]<1?wv.toFixed(1):Math.round(wv))+' '+W[0]),esc(n.wind_dir),esc(n.rh),esc(p))}
-async function loadMeteo(){try{const c=await api('/api/meteo');
+async function loadMeteo(){try{const c=await api('/api/meteo');mtFillPools();c.radar_widget=c.radar_widget?1:0;
   MT_BOOLS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).checked=!!c[k]});
   MT_SELECTS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).value=String(c[k])});
   if(document.activeElement!==$('mt_refresh'))$('mt_refresh').value=c.refresh_min;
+  if(document.activeElement!==$('mt_widget_size')){$('mt_widget_size').value=c.widget_size;$('mt_widget_size_v').textContent=c.widget_size}
+  if(document.activeElement!==$('mt_widget_bright')){$('mt_widget_bright').value=c.widget_bright;$('mt_widget_bright_v').textContent=c.widget_bright}
   if(document.activeElement!==$('mt_rain_mm'))$('mt_rain_mm').value=(c.rain_alert_mm10/10).toFixed(1);
   mtStatus(c);mtShowNow(await api('/api/meteo/data'),c)}catch(e){$('mt_status').textContent=t('e.cannot_reach_the_board','Cannot reach the board')}}
 async function meteoSave(){
   const ref=Math.round(+$('mt_refresh').value),mm=Math.round(+$('mt_rain_mm').value*10);
   if(!(ref>=10&&ref<=60))throw new Error(t('mt.refresh_10_to_60','Refresh: 10 to 60 minutes'));
   if(!(mm>=1&&mm<=50))throw new Error(t('mt.rain_threshold_0_1','Rain threshold: 0.1 to 5.0 mm'));
-  const b={refresh_min:ref,rain_alert_mm10:mm};
+  const dup=a=>a.some((v,i)=>+v&&a.indexOf(v)!==i);
+  if(dup(['mt_wx_icon1','mt_wx_icon2','mt_wx_icon3'].map(k=>$(k).value))||dup(['mt_wx_line1','mt_wx_line2'].map(k=>$(k).value)))throw new Error(t('mt.widget_twice','Each widget can be chosen only once'));
+  const b={refresh_min:ref,rain_alert_mm10:mm,widget_size:+$('mt_widget_size').value,widget_bright:+$('mt_widget_bright').value};
   MT_BOOLS.forEach(k=>b[k]=$('mt_'+k).checked);MT_SELECTS.forEach(k=>b[k]=+$('mt_'+k).value);
   mtStatus(await api('/api/meteo',{...J,body:JSON.stringify(b)}))}
+$('mt_widget_size').addEventListener('input',e=>{$('mt_widget_size_v').textContent=e.target.value});
+$('mt_widget_bright').addEventListener('input',e=>{$('mt_widget_bright_v').textContent=e.target.value});
 liveBind($('mt_box'),el=>/^mt_/.test(el.id)&&el.id!=='mt_refresh_btn'?['meteo',meteoSave]:null);
 $('mt_refresh_btn').onclick=async()=>{try{await api('/api/meteo/refresh',{...J,body:'{}'});toast(t('mt.refreshing','Refreshing…'));setTimeout(loadMeteo,4000)}catch(e){toast(errText(e,t('mt.refresh_failed','Refresh failed')),true)}};
 const haDomOf=id=>String(id).split('.')[0];
@@ -1746,10 +1795,28 @@ $('ha_savefav').onclick=async()=>{const fav=[];
   haList.forEach(l=>{const e=haSel.get(l.id);if(e&&fav.length<8)fav.push({id:l.id,name:(e.name||l.name||l.id).slice(0,23)})});
   haFav=fav;try{await haSave();toast(t('ha.saved_device_s','Saved {0} device(s)',fav.length))}catch(e){toast(t('v.save_failed','Save failed'))}};
 
+// ---- Internet radio ----
+let radSt=[];
+function radRows(){return radSt.map((s,i)=>`<div class="row" style="gap:6px;margin-bottom:6px"><input data-k="name" data-i="${i}" maxlength="23" value="${esc(s.name)}" style="flex:2;min-width:0"><input data-k="url" data-i="${i}" maxlength="127" value="${esc(s.url)}" autocapitalize="none" autocomplete="off" placeholder="http://host/stream.mp3" style="flex:4;min-width:0"><button class="s" data-play="${i}" title="${esc(t('rad.play','Play'))}">&#9654;</button><button class="s" data-del="${i}" title="${esc(t('rad.remove','Remove'))}">&#10005;</button></div>`).join('')}
+function radSync(){document.querySelectorAll('#rad_list input').forEach(e=>{radSt[+e.dataset.i][e.dataset.k]=e.value.trim()})}
+function radShow(c,rebuild){
+  const names={idle:t('rad.stopped','Stopped'),connecting:t('rad.connecting','Connecting…'),buffering:t('rad.buffering','Buffering {0}%',c.buffer_pct),playing:t('rad.playing','Playing')+': '+((c.stations[c.station]||{}).name||'')+' ('+c.bitrate_kbps+' kbps, '+(c.sample_rate/1000)+' kHz)',error:t('rad.error','Error')};
+  $('rad_status').innerHTML='<b class="'+(c.state==='error'?'bad':c.state==='playing'?'ok':'')+'">'+esc(names[c.state]||c.state)+'</b>'+(c.error?' '+esc(c.error):'')+(c.state!=='idle'?'<br><span class="mut">'+esc(t('rad.counters','{0} KB, underruns {1}, decode errors {2}, reconnects {3}',Math.round(c.bytes/1024),c.underruns,c.decode_errors,c.reconnects))+'</span>':'');
+  if(rebuild){radSt=c.stations.map(s=>({name:s.name,url:s.url}));$('rad_list').innerHTML=radRows()}}
+async function loadRadio(rebuild){try{const c=await api('/api/radio');radShow(c,rebuild||(!$('rad_list').contains(document.activeElement)&&!radSt.length))}catch(e){}}
+$('rad_list').onclick=async e=>{const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.del!==undefined){radSync();radSt.splice(+b.dataset.del,1);$('rad_list').innerHTML=radRows();return}
+  if(b.dataset.play!==undefined){try{radSync();const row=radSt[+b.dataset.play];await radSave();const idx=radSt.findIndex(s=>s.name===row.name&&s.url===row.url);if(idx<0)throw new Error(t("rad.need_one","Add at least one station with a name and a URL"));radShow(await api("/api/radio",{...J,body:JSON.stringify({play:idx})}),false)}catch(x){toast(errText(x,t('rad.play_failed','Could not start the station')),true)}}};
+$('rad_add').onclick=()=>{radSync();if(radSt.length>=6)return toast(t('rad.up_to_6','Up to 6 stations'),true);radSt.push({name:'',url:'http://'});$('rad_list').innerHTML=radRows()};
+async function radSave(){radSync();const st=radSt.filter(s=>s.name&&s.url);if(!st.length)throw new Error(t('rad.need_one','Add at least one station with a name and a URL'));
+  const c=await api('/api/radio',{...J,body:JSON.stringify({stations:st})});radShow(c,true)}
+$('rad_save').onclick=async()=>{try{await radSave();toast(t('v.saved','Saved'))}catch(e){toast(errText(e,t('v.save_failed','Save failed')),true)}};
+$('rad_stop').onclick=async()=>{try{radShow(await api('/api/radio',{...J,body:JSON.stringify({stop:true})}),false)}catch(e){toast(errText(e,t('v.failed','Failed')),true)}};
+
 let tick=0;
 setInterval(()=>{if(document.hidden)return;tick++;const on=k=>$('t-'+k).classList.contains('on');
   if(on('dash')){loadStatus();loadPc();loadRadarStats();if(tick%15===0){loadHist();loadDashCal()}}  // history has 30 s samples
-  if(on('net')){loadHa();if(tick%3===0)loadStatus()}
+  if(on('net')){loadHa();loadRadio(false);if(tick%3===0)loadStatus()}
   if(on('radar')){mapStatus();loadGps();loadFl()}
   if(on('sys')&&tick%2===0)loadDiag()},2000);
 

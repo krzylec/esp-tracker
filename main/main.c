@@ -21,6 +21,7 @@
 #include "pcmon.h"
 #include "meteo.h"
 #include "apps.h"
+#include "radio.h"
 #include "esp_ota_ops.h"
 #include "bootguard.h"
 #include "esp_timer.h"
@@ -88,6 +89,7 @@ void app_main(void)
     if (bl != ESP_OK) ESP_LOGW(TAG, "initial brightness not applied: %s (the launcher retries)", esp_err_to_name(bl));
     settings_set_listener(on_settings_changed);
 
+    radio_init();  // station list + speaker hook; the stream itself only starts from the radio app or the panel
     apps_register_all();
     launcher_start();
     bootguard_ui_up();

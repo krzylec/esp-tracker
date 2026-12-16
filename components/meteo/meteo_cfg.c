@@ -1,4 +1,5 @@
 // Weather config: NVS blob "meteocfg", sanitize, migration by blob length, deferred write (500 ms, esp_timer task = internal stack).
+#include <stddef.h>
 #include <string.h>
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -37,7 +38,8 @@ void meteo_cfg_defaults(meteo_cfg_t *out)
 {
     *out = (meteo_cfg_t){.enabled = 1, .refresh_min = METEO_REFRESH_DEF, .unit_temp = METEO_TEMP_C, .unit_wind = METEO_WIND_KMH,
                          .unit_press = METEO_PRESS_HPA, .radar_widget = METEO_WIDGET_TEMP, .radar_widget_saver = 0, .wind_ring = 1,
-                         .rain_alert = 1, .rain_alert_mm10 = METEO_RAIN_MM10_DEF, .aqi_on = 0, .reserved = 0};
+                         .rain_alert = 1, .rain_alert_mm10 = METEO_RAIN_MM10_DEF, .aqi_on = 0, .reserved = 0,
+                         .widget_size = METEO_WSIZE_DEF, .wx_icon = {METEO_WI_TEMP}, .widget_bright = METEO_WBRIGHT_DEF};
 }
 
 static uint8_t clamp_u8(uint8_t v, uint8_t lo, uint8_t hi, uint8_t def) { return v < lo || v > hi ? def : v; }
@@ -59,6 +61,19 @@ static void sanitize(meteo_cfg_t *c)
     c->rain_alert_mm10 = clamp_u8(c->rain_alert_mm10, METEO_RAIN_MM10_MIN, METEO_RAIN_MM10_MAX, d.rain_alert_mm10);
     c->aqi_on = c->aqi_on ? 1 : 0;
     c->reserved = 0;
+    c->widget_size = clamp_u8(c->widget_size, METEO_WSIZE_MIN, METEO_WSIZE_MAX, d.widget_size);
+    c->widget_bright = clamp_u8(c->widget_bright, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX, d.widget_bright);
+    c->reserved2 = 0;
+    for (int i = 0; i < METEO_ICON_SLOTS; i++) {
+        c->wx_icon[i] = clamp_u8(c->wx_icon[i], 0, METEO_WI_COUNT - 1, METEO_WI_NONE);
+        for (int j = 0; j < i; j++)
+            if (c->wx_icon[i] && c->wx_icon[i] == c->wx_icon[j]) c->wx_icon[i] = METEO_WI_NONE;  // one widget once
+    }
+    for (int i = 0; i < METEO_LINE_SLOTS; i++) {
+        c->wx_line[i] = clamp_u8(c->wx_line[i], 0, METEO_WL_COUNT - 1, METEO_WL_NONE);
+        for (int j = 0; j < i; j++)
+            if (c->wx_line[i] && c->wx_line[i] == c->wx_line[j]) c->wx_line[i] = METEO_WL_NONE;
+    }
 }
 
 static void write_now(void)
@@ -89,6 +104,11 @@ static void load_config(void)
     size_t len = sizeof(tmp);
     // A shorter (older) blob keeps the defaults for fields appended later; a longer one fails with INVALID_LENGTH and is ignored.
     if (nvs_get_blob(h, KEY, &tmp, &len) == ESP_OK && len >= CFG_V1_LEN && len <= sizeof(tmp)) {
+        if (len < offsetof(meteo_cfg_t, widget_size)) {
+            // v1 blob: the widget mode chose what the radar showed, the strip slots carry it now
+            tmp.wx_icon[0] = tmp.radar_widget != METEO_WIDGET_OFF ? METEO_WI_TEMP : METEO_WI_NONE;
+            tmp.wx_icon[1] = tmp.radar_widget == METEO_WIDGET_TEMP_WIND ? METEO_WI_WIND : METEO_WI_NONE;
+        }
         sanitize(&tmp);
         s_cfg = tmp;
     }

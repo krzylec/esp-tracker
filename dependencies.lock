@@ -1,4 +1,14 @@
 dependencies:
+  chmorgan/esp-libhelix-mp3:
+    component_hash: cbb76089dc2c5749f7b470e2e70aedc44c9da519e04eb9a67d4c7ec275229e53
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.1.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.0.3
   espressif/button:
     component_hash: 26345e8700d3c6435925f9a8f246d224f9c1b99f937c243fe400844eec514b4a
     dependencies:
@@ -380,9 +390,10 @@ dependencies:
       type: service
     version: 2.0.0
 direct_dependencies:
+- chmorgan/esp-libhelix-mp3
 - espressif/mdns
 - idf
 - waveshare/esp32_s3_touch_amoled_1_75
-manifest_hash: 9bbe03acc560b7c701f72dd7a34cabcbc4301f834b5d5669c5f5df5289a31ca2
+manifest_hash: 52c510a12e6d7b106c997fa7b1bfd3352aaaa85cafc98da389044db6e1c27884
 target: esp32s3
 version: 2.0.0

@@ -16,10 +16,24 @@ enum { METEO_WIND_KMH, METEO_WIND_MS, METEO_WIND_KT, METEO_WIND_MPH, METEO_WIND_
 enum { METEO_PRESS_HPA, METEO_PRESS_INHG, METEO_PRESS_COUNT };
 enum { METEO_WIDGET_OFF, METEO_WIDGET_TEMP, METEO_WIDGET_TEMP_WIND, METEO_WIDGET_COUNT };
 
+// Radar widget content: a strip of up to METEO_ICON_SLOTS widgets with an icon and METEO_LINE_SLOTS named text lines. Ids are stored.
+enum { METEO_WI_NONE, METEO_WI_TEMP, METEO_WI_WIND, METEO_WI_HUMIDITY, METEO_WI_PRESSURE, METEO_WI_RAIN_CHANCE, METEO_WI_FEELS,
+       METEO_WI_UV, METEO_WI_AQI, METEO_WI_CLOUD, METEO_WI_COUNT };
+enum { METEO_WL_NONE, METEO_WL_RAIN2H, METEO_WL_SUN, METEO_WL_FEELS_GUST, METEO_WL_TODAY, METEO_WL_AIR, METEO_WL_UV_CLOUD,
+       METEO_WL_PRESS_HUM, METEO_WL_COUNT };
+#define METEO_ICON_SLOTS 3
+#define METEO_LINE_SLOTS 2
+
 #define METEO_REFRESH_MIN 10
 #define METEO_REFRESH_MAX 60
 #define METEO_REFRESH_DEF 15
-#define METEO_RAIN_MM10_MIN 1     // 0.1 mm per 15 min
+#define METEO_WSIZE_MIN 40
+#define METEO_WSIZE_MAX 150
+#define METEO_WSIZE_DEF 100
+#define METEO_WBRIGHT_MIN 20
+#define METEO_WBRIGHT_MAX 100
+#define METEO_WBRIGHT_DEF 100
+#define METEO_RAIN_MM10_MIN 1    // 0.1 mm per 15 min
 #define METEO_RAIN_MM10_MAX 50    // 5.0 mm
 #define METEO_RAIN_MM10_DEF 2
 
@@ -36,8 +50,14 @@ typedef struct {
     uint8_t rain_alert_mm10;     // threshold per 15 min [0.1 mm], METEO_RAIN_MM10_MIN..MAX, default METEO_RAIN_MM10_DEF
     uint8_t aqi_on;              // 1 = also fetch air quality, default 0
     uint8_t reserved;            // keeps the size even; always 0
+    // appended in v2 (an older 12-byte blob keeps the defaults for these)
+    uint8_t widget_size;         // radar widget scale in per-cent, METEO_WSIZE_MIN..MAX, default METEO_WSIZE_DEF
+    uint8_t wx_icon[METEO_ICON_SLOTS];  // strip widgets with an icon, METEO_WI_* (0 = empty), default {temperature, -, -}
+    uint8_t wx_line[METEO_LINE_SLOTS];  // text lines below the strip, METEO_WL_* (0 = empty), default {-, -}
+    uint8_t widget_bright;       // radar widget brightness in per-cent of the radar face, METEO_WBRIGHT_MIN..MAX, default 100
+    uint8_t reserved2;           // keeps the size even; always 0
 } meteo_cfg_t;
-_Static_assert(sizeof(meteo_cfg_t) == 12, "meteo_cfg_t is stored as an NVS blob: append fields at the end only");
+_Static_assert(sizeof(meteo_cfg_t) == 20, "meteo_cfg_t is stored as an NVS blob: append fields at the end only");
 
 /** Factory values (nothing is saved). */
 void meteo_cfg_defaults(meteo_cfg_t *out);
