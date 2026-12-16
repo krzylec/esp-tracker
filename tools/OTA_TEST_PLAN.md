@@ -80,7 +80,7 @@ Old firmware cannot update itself. Flash 0.55.0 on A and B with the manual uploa
 | 6.3 | Firmware that starts but never marks itself valid (test build that hangs after boot) | bootloader rolls back to the previous version |
 | 6.4 | Low memory: install while `int_largest` is small | refuses with a message instead of crashing |
 
-## 7. Stability (release check from CLAUDE.md)
+## 7. Stability (release check)
 | # | Step | Pass |
 |---|---|---|
 | 7.1 | After an update and after a failed attempt: `int_free` at idle | stays above about 25 KB (panel marks it red) |

@@ -16,7 +16,7 @@ Update (firmware 0.39.5): do NOT raise `buffer_height` above 8. 16 rows (tried i
 
 Update (firmware 0.41.0): `bsp_display_brightness_set()` takes the LVGL adapter lock around the SPI command. Without it, the call from `app_main` right after `bsp_display_start()` could run while the LVGL task flushed the first frame; the panel IO is not thread-safe, the SPI transfer then never finished and the boot stayed on a white screen (the boot guard recorded `app_main` blocked in `panel_io_spi_tx_param`). This was the intermittent hang after a reset, not the draw buffer size.
 
-Update (rotation prototype, branch claude/elastic-dirac-b27544): rotation is done in software. The panel always stays at
+Update (rotation prototype): rotation is done in software. The panel always stays at
 MADCTL 0x00 with the stock window offset (6, 0); `bsp_display_rotation_set` only calls `lv_display_set_rotation`, and
 `bsp_rot_draw_bitmap` (registered with `esp_lv_adapter_set_draw_bitmap_callbacks`) rotates every flushed chunk into one extra
 buffer (one draw buffer in size, about 7.5 KB of internal DMA RAM, allocated once at boot). Touch keeps the rotation-0 flags;

@@ -6,7 +6,7 @@ Open: http://127.0.0.1:8099
 
 The page talks to this script (same origin), and the script forwards a fixed list of API calls to the boards.
 This avoids CORS and keeps the board addresses out of the page. It listens on 127.0.0.1 only and stores nothing.
-Only ONE session or person should drive a given board at a time (see CLAUDE.md).
+Only ONE session or person should drive a given board at a time.
 """
 import argparse
 import json
