@@ -71,10 +71,24 @@ void touch_inject_stats(uint32_t *ok, uint32_t *drop)
     if (drop) *drop = atomic_load(&s_drop);
 }
 
+// The API speaks logical coordinates (the picture as shown, like /api/screenshot). LVGL maps every indev point with
+// lv_display_rotate_point() before use, so the point handed to it must be the pre-rotation one: the inverse of that mapping
+// (lv_display.c, non-ccw indev, which this one is).
+static void to_indev_point(lv_display_t *disp, lv_point_t *p)
+{
+    const int32_t x = p->x, y = p->y;
+    const int32_t w = lv_display_get_horizontal_resolution(disp), h = lv_display_get_vertical_resolution(disp);
+    switch (lv_display_get_rotation(disp)) {
+    case LV_DISPLAY_ROTATION_90: p->x = y; p->y = h - x - 1; break;
+    case LV_DISPLAY_ROTATION_180: p->x = w - x - 1; p->y = h - y - 1; break;
+    case LV_DISPLAY_ROTATION_270: p->x = w - y - 1; p->y = x; break;
+    default: break;
+    }
+}
+
 // Runs on the LVGL thread: one queued event per read, and none while a TAP is still held, so taps never overlap.
 static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
     int64_t now = esp_timer_get_time();
     if (s_release_at_us) {
         if (now >= s_release_at_us) { s_pressed = false; s_release_at_us = 0; }
@@ -99,6 +113,8 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
     }
     data->point.x = s_x;
     data->point.y = s_y;
+    lv_display_t *disp = lv_indev_get_display(indev);
+    if (disp) to_indev_point(disp, &data->point);
     data->state = s_pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     data->continue_reading = !s_release_at_us && uxQueueMessagesWaiting(s_q) > 0;
 }
@@ -117,6 +133,8 @@ esp_err_t touch_inject_init(void)
     }
     lv_indev_set_type(in, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(in, read_cb);
-    lv_indev_set_display(in, lv_display_get_default());
+    lv_display_t *disp = lv_display_get_default();
+    lv_indev_set_display(in, disp);
+    if (disp) ESP_LOGD(TAG, "touch injection: logical points are un-rotated for display rotation %d", (int)lv_display_get_rotation(disp));
     return ESP_OK;
 }
