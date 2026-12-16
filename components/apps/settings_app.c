@@ -11,6 +11,7 @@
 #include "launcher.h"
 #include "maptiles.h"
 #include "meteo.h"
+#include "radio.h"
 #include "sound.h"
 #include "esp_system.h"
 
@@ -436,7 +437,7 @@ void set_do_action(int id)
     case A_BACK: set_pop(); return;
     case A_RADAR_MODE: g_set.ctx = g_set.ctx == LOOK_SAVER ? LOOK_AWAKE : LOOK_SAVER; set_rebuild_async(); return;
     case A_MAPDL: { int total = 0; maptiles_prefetch_here(&total); set_push(P_MAPDL); return; }
-    case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); meteo_flush(); esp_restart(); return;
+    case A_RESTART: settings_flush(); alarm_flush(); calfeed_flush(); meteo_flush(); radio_flush(); esp_restart(); return;
     case A_METEO_CYCLE: set_meteo_cycle(arg); set_rebuild_async(); return;
     case A_METEO_NOW: meteo_refresh_now(); return;
     case A_SOUND: sound_play_test(); return;

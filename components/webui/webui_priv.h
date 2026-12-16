@@ -41,6 +41,10 @@ job_state_t webui_job_state(job_kind_t k, esp_err_t *result);
 int webui_job_wifi_results(wifi_scan_entry_t *out, int max);
 int webui_job_ha_results(ha_fav_t *out, int max, char *err, size_t err_len);
 
+// Touch injection debug endpoint (webui_touch.c); webui.c does the origin and auth checks first.
+#include "esp_http_server.h"
+esp_err_t webui_touch_handle(httpd_req_t *req);
+
 // Radio (webui_radio.c): station list + player state as JSON, and applying a station list from the panel or a backup.
 #include "cJSON.h"
 cJSON *webui_radio_stations_json(void);

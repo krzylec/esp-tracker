@@ -43,3 +43,4 @@ build_release/
 # scratch files
 test_screenshot.*
 Modelfile_coder
+tests/out/

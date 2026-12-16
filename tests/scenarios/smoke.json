@@ -1,0 +1,17 @@
+[
+  {"op": "open", "i": -1},
+  {"op": "wait", "ms": 800},
+  {"op": "shot", "name": "home", "mask": [[150,195,170,80]], "tol": 0.5},
+  {"op": "open", "i": 0},
+  {"op": "wait", "ms": 1000},
+  {"op": "status", "min": {"int_free": 25000}},
+  {"op": "open", "i": 1},
+  {"op": "wait", "ms": 1000},
+  {"op": "status", "min": {"int_free": 25000}},
+  {"op": "open", "i": 2},
+  {"op": "wait", "ms": 1000},
+  {"op": "status", "min": {"int_free": 25000}},
+  {"op": "open", "i": -1},
+  {"op": "wait", "ms": 800},
+  {"op": "status", "min": {"int_free": 25000}}
+]

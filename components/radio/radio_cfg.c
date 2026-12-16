@@ -1,7 +1,9 @@
 // Radio station list: one NVS blob, validated on load and on every change (URLs come from the panel and from backups).
 #include <string.h>
-#include "radio.h"
+#include <stdatomic.h>
+#include "radio_internal.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "nvs_flash.h"
@@ -25,6 +27,9 @@ static const radio_station_t DEFAULTS[] = {
 
 static blob_t s_cfg;
 static SemaphoreHandle_t s_mx;
+static esp_timer_handle_t s_wtimer;  // deferred NVS write
+static atomic_uint s_nvs_writes, s_nvs_errors;
+#define WRITE_DELAY_US (1000 * 1000)
 
 // http://host[:port]/path with printable ASCII only: the player passes it to esp_http_client unchanged
 static bool url_valid(const char *u)
@@ -61,10 +66,56 @@ static void defaults(void)
     memcpy(s_cfg.st, DEFAULTS, sizeof(DEFAULTS));
 }
 
+// The mutex only guards the copy; the NVS write runs outside it so readers are never blocked by flash.
+static esp_err_t save_now(void)
+{
+    blob_t b;
+    xSemaphoreTake(s_mx, portMAX_DELAY);
+    b = s_cfg;
+    xSemaphoreGive(s_mx);
+    esp_err_t err = ESP_FAIL;
+    nvs_handle_t h;
+    if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
+        err = nvs_set_blob(h, KEY, &b, sizeof(b));
+        if (err == ESP_OK) err = nvs_commit(h);
+        nvs_close(h);
+    }
+    atomic_fetch_add(&s_nvs_writes, 1);
+    if (err != ESP_OK) {
+        atomic_fetch_add(&s_nvs_errors, 1);
+        ESP_LOGW(TAG, "saving the station list failed: %s", esp_err_to_name(err));
+    }
+    return err;
+}
+
+// Runs in the esp_timer task (internal stack, flash writes are fine there): never in the httpd thread, so a save cannot stall the audio.
+static void write_cb(void *arg)
+{
+    (void)arg;
+    save_now();
+}
+
+void radio_flush(void)
+{
+    if (!s_wtimer || !esp_timer_is_active(s_wtimer)) return;
+    esp_timer_stop(s_wtimer);
+    save_now();
+}
+
+void radio_cfg_nvs_stats(uint32_t *writes, uint32_t *errors)
+{
+    *writes = atomic_load(&s_nvs_writes);
+    *errors = atomic_load(&s_nvs_errors);
+}
+
 bool radio_cfg_load(void)
 {
     if (!s_mx) s_mx = xSemaphoreCreateMutex();
     if (!s_mx) return false;
+    if (!s_wtimer) {
+        const esp_timer_create_args_t a = {.callback = write_cb, .name = "radio_save"};
+        if (esp_timer_create(&a, &s_wtimer) != ESP_OK) return false;
+    }
     defaults();
     nvs_handle_t h;
     if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return true;
@@ -96,7 +147,7 @@ int radio_stations_get(radio_station_t *out)
 
 esp_err_t radio_stations_set(const radio_station_t *st, int n)
 {
-    if (!s_mx) return ESP_ERR_NO_MEM;
+    if (!s_mx || !s_wtimer) return ESP_ERR_NO_MEM;
     if (!st || n < 1 || n > RADIO_MAX_STATIONS) return ESP_ERR_INVALID_ARG;
     blob_t b = {.ver = BLOB_VER};
     for (int i = 0; i < n; i++) {
@@ -113,14 +164,9 @@ esp_err_t radio_stations_set(const radio_station_t *st, int n)
     xSemaphoreTake(s_mx, portMAX_DELAY);
     s_cfg = b;
     xSemaphoreGive(s_mx);
-    // The flash write runs outside the mutex, in the panel (httpd) thread, never on the LVGL thread.
-    esp_err_t err = ESP_FAIL;
-    nvs_handle_t h;
-    if (nvs_open(NS, NVS_READWRITE, &h) == ESP_OK) {
-        err = nvs_set_blob(h, KEY, &b, sizeof(b));
-        if (err == ESP_OK) err = nvs_commit(h);
-        nvs_close(h);
-    }
-    if (err != ESP_OK) ESP_LOGE(TAG, "saving the station list failed: %s", esp_err_to_name(err));
-    return err;
+    esp_timer_stop(s_wtimer);  // a newer edit re-arms the delay: a burst of edits costs one write
+    const esp_err_t err = esp_timer_start_once(s_wtimer, WRITE_DELAY_US);
+    if (err == ESP_OK) return ESP_OK;
+    ESP_LOGW(TAG, "deferred save not armed (%s), saving now", esp_err_to_name(err));
+    return save_now();  // RAM is already updated: never leave it unsaved
 }

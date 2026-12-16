@@ -1,4 +1,4 @@
-idf_component_register(SRCS "launcher.c" "menu.c" "pixel_clean.c" "ui_theme.c" "icons.c" "lv_mem_psram.c"
+idf_component_register(SRCS "launcher.c" "menu.c" "pixel_clean.c" "ui_theme.c" "icons.c" "lv_mem_psram.c" "touch_inject.c"
                             "bg_image.c" "bg_store.c" "bg_png.c" "bg_gif.c" "bg_comp.c" "analog_face.c"
                             "fonts/ui_font_pl_14.c" "fonts/ui_font_pl_20.c" "fonts/ui_font_pl_28.c" "fonts/ui_font_pl_48.c"
                        INCLUDE_DIRS "include"

@@ -44,6 +44,8 @@ cJSON *webui_radio_json(bool with_stations)
     cJSON_AddNumberToObject(o, "decode_errors", rs.decode_errors);
     cJSON_AddNumberToObject(o, "reconnects", rs.reconnects);
     cJSON_AddNumberToObject(o, "http_status", rs.http_status);
+    cJSON_AddNumberToObject(o, "radio_nvs_writes", rs.nvs_writes);
+    cJSON_AddNumberToObject(o, "radio_nvs_errors", rs.nvs_errors);
     return o;
 }
 

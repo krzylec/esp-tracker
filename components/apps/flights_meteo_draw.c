@@ -94,6 +94,9 @@ static sw_t s_sw[METEO_ICON_SLOTS];
 static int s_sw_n;
 static line_t s_ln[METEO_LINE_SLOTS];
 static int s_ln_n, s_main_h, s_w, s_h, s_dropped;
+// Published once per build for other tasks (the web panel): s_m itself changes while the fit loop runs.
+static volatile int s_max_fit = METEO_WSIZE_MAX;   // largest scale at which the strip fits, as of the last build
+static volatile int s_eff_pct;                      // scale the last build used, 0 before the first build
 
 // ---------- helpers ----------
 uint32_t wxw_scale_rgb(uint32_t c, int pct)
@@ -432,30 +435,54 @@ static void line_draw(const dctx_t *c, const line_t *ln, int cx, int cy)
 }
 
 // ---------- layout ----------
-static int strip_limit(void) { return row_limit(WXW_DY + s_m.main_h / 2); }
+static int strip_limit_of(const metrics_t *m) { return row_limit(WXW_DY + m->main_h / 2); }
+static int strip_limit(void) { return strip_limit_of(&s_m); }
 
-static bool strip_fits(void)
+static bool strip_fits(const sw_t *sw, int n, const metrics_t *m)
 {
     int need = 0;
-    for (int i = 0; i < s_sw_n; i++) need += s_sw[i].w + (i ? s_m.item_gap : 0);
-    return need <= strip_limit();
+    for (int i = 0; i < n; i++) need += sw[i].w + (i ? m->item_gap : 0);
+    return need <= strip_limit_of(m);
 }
 
-// Builds the chosen strip widgets that have data (in slot order); empty slots and missing data are skipped.
-static void collect_strip(const meteo_data_t *d, const meteo_cfg_t *c)
+// Builds the chosen strip widgets that have data (in slot order) into sw; empty slots and missing data are skipped.
+// Returns their count; *dropped (when given) counts the skipped ones, which are then logged too.
+static int collect_strip(sw_t *sw, const meteo_data_t *d, const meteo_cfg_t *c, int *dropped)
 {
-    s_sw_n = 0;
+    int n = 0;
     for (int i = 0; i < METEO_ICON_SLOTS; i++) {
         const uint8_t id = c->wx_icon[i];
         if (id == METEO_WI_NONE || id >= METEO_WI_COUNT || !SW_BUILD[id]) continue;
-        if (SW_BUILD[id](&s_sw[s_sw_n], d)) {
-            s_sw_n++;
-        } else {
-            s_dropped++;
+        if (SW_BUILD[id](&sw[n], d)) {
+            n++;
+        } else if (dropped) {
+            (*dropped)++;
             ESP_LOGI(TAG, "weather widget: strip widget %u skipped (no data)", (unsigned)id);
         }
     }
+    return n;
 }
+
+// Measures the strip at pct and shrinks in SCALE_STEP until it fits the glass (or METEO_WSIZE_MIN); leaves m / sw measured at the result.
+static int fit_scale(int pct, sw_t *sw, int n, metrics_t *m)
+{
+    for (;; pct -= SCALE_STEP) {
+        metrics_make(m, pct);
+        for (int i = 0; i < n; i++) sw_measure(&sw[i], m);
+        if (strip_fits(sw, n, m) || pct - SCALE_STEP < METEO_WSIZE_MIN) return pct;
+    }
+}
+
+int wxw_max_fit_pct(const meteo_data_t *d, const meteo_cfg_t *c)
+{
+    sw_t sw[METEO_ICON_SLOTS];   // local copies: the live layout is not touched
+    metrics_t m;
+    const int n = collect_strip(sw, d, c, NULL);
+    return fit_scale(METEO_WSIZE_MAX, sw, n, &m);
+}
+
+int wxw_effective_pct(void) { return s_eff_pct; }
+int wxw_last_max_fit_pct(void) { return s_max_fit; }
 
 // Lines move outward from the strip; the larger font is used when the line fits, else the smaller one, else it is dropped.
 static void place_lines(const meteo_data_t *d, const meteo_cfg_t *c)
@@ -486,24 +513,31 @@ static void place_lines(const meteo_data_t *d, const meteo_cfg_t *c)
     }
 }
 
+// Logged only when the outcome differs from the previous build (a new snapshot with the same layout stays silent).
+static void log_layout(unsigned asked)
+{
+    static int last[7] = {-1};
+    const int now[7] = {s_m.pct, (int)asked, s_sw_n, s_ln_n, s_dropped, s_w, s_h};
+    if (memcmp(last, now, sizeof(now)) == 0) return;
+    memcpy(last, now, sizeof(now));
+    ESP_LOGI(TAG, "weather widget layout: scale %d%% (asked %u%%, max fit %d%%), %d strip widget(s), %d line(s), %d skipped, %dx%d px",
+             s_m.pct, asked, s_max_fit, s_sw_n, s_ln_n, s_dropped, s_w, s_h);
+}
+
 void wxw_build(const meteo_data_t *d, const meteo_cfg_t *c)
 {
     s_dropped = 0;
-    int pct = c->widget_size;
-    collect_strip(d, c);
-    for (;; pct -= SCALE_STEP) {
-        metrics_make(&s_m, pct);
-        for (int i = 0; i < s_sw_n; i++) sw_measure(&s_sw[i], &s_m);
-        if (strip_fits() || pct - SCALE_STEP < METEO_WSIZE_MIN) break;
-    }
+    s_sw_n = collect_strip(s_sw, d, c, &s_dropped);
+    s_max_fit = wxw_max_fit_pct(d, c);
+    fit_scale(c->widget_size, s_sw, s_sw_n, &s_m);
     s_main_h = s_sw_n ? s_m.main_h : 0;   // no strip widget chosen: the lines start where the strip would be
     place_lines(d, c);
     int w = s_sw_n ? (s_m.main_w < strip_limit() ? s_m.main_w : strip_limit()) : 0;
     for (int i = 0; i < s_ln_n; i++) if (s_ln[i].w > w) w = s_ln[i].w;
     s_w = at_least(w, 1);
     s_h = at_least(s_main_h + s_ln_n * s_m.line_h, 1);
-    ESP_LOGI(TAG, "weather widget layout: scale %d%% (asked %u%%), %d strip widget(s), %d line(s), %d skipped, %dx%d px", s_m.pct,
-             (unsigned)c->widget_size, s_sw_n, s_ln_n, s_dropped, s_w, s_h);
+    s_eff_pct = s_m.pct;
+    log_layout(c->widget_size);
 }
 
 bool wxw_empty(void) { return s_sw_n + s_ln_n == 0; }

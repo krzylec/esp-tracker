@@ -4,6 +4,7 @@
 #include "launcher_internal.h"
 #include "bg_image.h"
 #include "ui_theme.h"
+#include "touch_inject.h"
 #include "settings.h"
 #include "wifi_mgr.h"
 #include "timesync.h"
@@ -479,6 +480,7 @@ void launcher_start(void)
     shift_children(s_home, 0, 0);
     lv_screen_load(s_home);
     lv_timer_create(idle_tick, 250, NULL);
+    if (touch_inject_init() != ESP_OK) ESP_LOGW(TAG, "touch injection (debug aid) not available");
     bsp_display_unlock();
 
     bool any_prepare = false;

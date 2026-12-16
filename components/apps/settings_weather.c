@@ -6,6 +6,7 @@
 #include <time.h>
 #include "esp_log.h"
 #include "meteo.h"
+#include "flights_meteo_priv.h"
 #include "settings_internal.h"
 
 #define SECONDS_PER_MIN 60
@@ -184,6 +185,17 @@ static void switch_row(meteo_cfg_t *c, int sw)
     row_switch(i18n_pick(SWITCHES[sw].label), SW_METEO | (sw << 8), *field(c, SWITCHES[sw].off) != 0);
 }
 
+// The strip stops growing once it fills the glass, so the slider ends there; the stored value stays as the user set it.
+static void size_row(const meteo_cfg_t *c)
+{
+    int cap = METEO_WSIZE_MAX;
+    meteo_data_t d;
+    if (meteo_get(&d) && d.valid) cap = wxw_max_fit_pct(&d, c);
+    const int shown = c->widget_size > cap ? cap : c->widget_size;
+    row_slider(TR("Size", "Rozmiar"), SL_METEO_SIZE, METEO_WSIZE_MIN, cap, shown);
+    if (c->widget_size > cap) row_info(TR("Max for this selection", "Maks. dla tego wyboru"), UI_COL_MUTED);
+}
+
 // What the radar shows: the widget on / off, its size, the icon strip (3 slots), the text lines (2 slots), the screensaver and the
 // wind arrow on the edge ring.
 void set_page_meteo_widget(void)
@@ -193,7 +205,7 @@ void set_page_meteo_widget(void)
     row_back();
     switch_row(&c, SWF_RADAR);
     if (c.radar_widget != METEO_WIDGET_OFF) {
-        row_slider(TR("Size", "Rozmiar"), SL_METEO_SIZE, METEO_WSIZE_MIN, METEO_WSIZE_MAX, c.widget_size);
+        size_row(&c);
         row_slider(TR("Brightness", "Jasność"), SL_METEO_BRIGHT, METEO_WBRIGHT_MIN, METEO_WBRIGHT_MAX, c.widget_bright);
         for (int i = CYCLE_ICON_FIRST; i < CYCLE_N; i++) cycle_row(&c, i);
         switch_row(&c, SWF_SAVER);

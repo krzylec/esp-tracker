@@ -192,6 +192,7 @@ void radio_get_status(radio_status_t *o)
     o->decode_errors = atomic_load(&g_radio.decode_errors);
     o->reconnects = atomic_load(&g_radio.reconnects);
     o->http_status = atomic_load(&g_radio.http_status);
+    radio_cfg_nvs_stats(&o->nvs_writes, &o->nvs_errors);
     xSemaphoreTake(s_err_mx, portMAX_DELAY);
     strlcpy(o->error, s_error, sizeof(o->error));
     xSemaphoreGive(s_err_mx);

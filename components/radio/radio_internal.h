@@ -20,6 +20,8 @@ extern radio_shared_t g_radio;
 static inline bool radio_wanted(int station) { return atomic_load(&g_radio.want) == station; }
 
 bool radio_cfg_load(void);  // false when the lock could not be created
+/** Station list saves done by the deferred writer and how many of them failed. */
+void radio_cfg_nvs_stats(uint32_t *writes, uint32_t *errors);
 /** Clears the stored failure reason (a reconnect worked). */
 void radio_clear_error(void);
 /** Stores the reason of a failure (copied under a mutex) and logs it at W level. printf-style. */

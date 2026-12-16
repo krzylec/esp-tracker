@@ -18,6 +18,7 @@
 #include "bootguard.h"
 #include "orient.h"
 #include "launcher.h"
+#include "touch_inject.h"
 #include "analog_face.h"
 #include "bg_image.h"
 #include "timesync.h"
@@ -25,6 +26,7 @@
 #include "alarm.h"
 #include "calfeed.h"
 #include "meteo.h"
+#include "flights_meteo_priv.h"   // wxw_effective_pct / wxw_last_max_fit_pct (read-only panel hints)
 #include "notify.h"
 #include "weather.h"
 #include "sound.h"
@@ -436,6 +438,10 @@ static esp_err_t status_get_h(httpd_req_t *req)
     cJSON_AddNumberToObject(o, "int_free", heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     cJSON_AddNumberToObject(o, "int_largest", heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA));
     cJSON_AddNumberToObject(o, "psram_free", heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    uint32_t inj_ok, inj_drop;
+    touch_inject_stats(&inj_ok, &inj_drop);
+    cJSON_AddNumberToObject(o, "touch_inj_ok", inj_ok);
+    cJSON_AddNumberToObject(o, "touch_inj_drop", inj_drop);
     cJSON *wf = cJSON_AddObjectToObject(o, "wifi");
     cJSON_AddBoolToObject(wf, "connected", w.sta_connected);
     cJSON_AddBoolToObject(wf, "ap", w.ap_active);
@@ -1155,6 +1161,12 @@ static esp_err_t open_app_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
+static esp_err_t touch_post_h(httpd_req_t *req)
+{
+    AUTH();
+    return webui_touch_handle(req);
+}
+
 // POST /api/pixelclean: one pixel-cleaning colour cycle now (the LVGL tick starts it; a touch stops it)
 static esp_err_t pixelclean_post_h(httpd_req_t *req)
 {
@@ -1480,7 +1492,7 @@ static esp_err_t password_post_h(httpd_req_t *req)
     return send_json(req, o);
 }
 
-static void restart_cb(void *arg) { settings_flush(); alarm_flush(); calfeed_flush(); meteo_flush(); esp_restart(); }
+static void restart_cb(void *arg) { settings_flush(); alarm_flush(); calfeed_flush(); meteo_flush(); radio_flush(); esp_restart(); }
 
 // Diagnostics (/api/diag): outcome of the last restore, with uptime in ms (the firmware write keeps its own in ota_core.c)
 typedef struct {
@@ -2114,6 +2126,12 @@ static esp_err_t meteo_apply_json(cJSON *j)  // backup restore
 static esp_err_t meteo_send_state(httpd_req_t *req)
 {
     cJSON *o = meteo_cfg_json();
+    // read-only, outside METEO_FIELDS: neither POST nor backup/restore touch them (max fit refers to the last radar layout build)
+    const int eff = wxw_effective_pct();
+    if (eff > 0) {   // absent until the radar has built a layout from real data
+        cJSON_AddNumberToObject(o, "widget_size_max", wxw_last_max_fit_pct());
+        cJSON_AddNumberToObject(o, "widget_size_eff", eff);
+    }
     cJSON_AddItemToObject(o, "status", meteo_status_json());
     char why[48];
     meteo_reason_copy(why, sizeof(why));  // httpd thread: meteo_reason() is LVGL-only
@@ -2817,6 +2835,7 @@ static const httpd_uri_t URIS[] = {
     {.uri = "/api/ha/lights", .method = HTTP_POST, .handler = ha_lights_post_h},
     {.uri = "/api/open", .method = HTTP_POST, .handler = open_app_h},
     {.uri = "/api/screenshot", .method = HTTP_GET, .handler = screenshot_h},
+    {.uri = "/api/touch", .method = HTTP_POST, .handler = touch_post_h},
     {.uri = "/api/gap", .method = HTTP_POST, .handler = gap_post_h},
     {.uri = "/api/pixelclean", .method = HTTP_POST, .handler = pixelclean_post_h},
     {.uri = "/api/menu", .method = HTTP_GET, .handler = menu_get_h},

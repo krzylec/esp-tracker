@@ -16,6 +16,12 @@ void wxw_tri(lv_layer_t *l, const lv_point_t p[3], int ox, int oy, uint32_t rgb)
  *  The requested scale shrinks in steps until the strip fits the glass; text lines that do not fit are dropped (logged). */
 void wxw_build(const meteo_data_t *d, const meteo_cfg_t *c);
 
+int wxw_effective_pct(void);   // scale the last wxw_build actually used (0 before the first build)
+/** Largest scale (METEO_WSIZE_MIN..MAX, 5 % steps) at which the chosen strip widgets fit the glass. Computed on local copies, the live
+ *  layout is untouched; LVGL thread only (reads the language and units). */
+int wxw_max_fit_pct(const meteo_data_t *d, const meteo_cfg_t *c);
+int wxw_last_max_fit_pct(void);   // the same value as of the last wxw_build; a plain int read, safe from other tasks
+
 int wxw_width(void);          // object size after the last build
 int wxw_height(void);
 int wxw_extra_height(void);   // part of the height that belongs to the extra rows (the object center moves by half of it)

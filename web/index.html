@@ -307,7 +307,7 @@ h3.t{margin:22px 0 6px}h3.t:first-child{margin-top:12px}
     <details open><summary data-i18n="radar.radar_widgets">Radar widgets</summary>
     <label data-i18n="radar.radar_widget">Radar widget</label>
     <select id="mt_radar_widget"><option data-i18n="c.off" value="0">Off</option><option data-i18n="v.on" value="1">On</option></select>
-    <label><span data-i18n="radar.widget_size">Size</span>: <b id="mt_widget_size_v"></b> %</label><input id="mt_widget_size" type="range" min="40" max="150" step="5">
+    <label><span data-i18n="radar.widget_size">Size</span>: <b id="mt_widget_size_v"></b> % <small id="mt_widget_size_eff" class="muted"></small></label><input id="mt_widget_size" type="range" min="40" max="150" step="5">
     <label><span data-i18n="radar.widget_bright">Brightness</span>: <b id="mt_widget_bright_v"></b> %</label><input id="mt_widget_bright" type="range" min="20" max="100" step="5">
     <p class="mut" data-i18n="radar.widget_strip">Top strip: up to 3 widgets with an icon</p>
     <div class="row"><select id="mt_wx_icon1"></select><select id="mt_wx_icon2"></select><select id="mt_wx_icon3"></select></div>
@@ -1122,6 +1122,7 @@ const I18N={pl:{
 'radar.rain_threshold_mm_per':'Próg deszczu (mm na 15 minut, od 0,1 do 5,0)',
 'radar.radar_widgets':'Widżety radaru',
 'radar.widget_size':'Rozmiar',
+'mt.size_effective':'efektywnie: {0}% (maks. dla tego wyboru: {1}%)',
 'radar.widget_bright':'Jasność',
 'mt.widget_twice':'Każdy widżet można wybrać tylko raz',
 'radar.widget_strip':'Górny pasek: do 3 widżetów z ikoną',
@@ -1747,7 +1748,9 @@ async function loadMeteo(){try{const c=await api('/api/meteo');mtFillPools();c.r
   MT_BOOLS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).checked=!!c[k]});
   MT_SELECTS.forEach(k=>{if(document.activeElement!==$('mt_'+k))$('mt_'+k).value=String(c[k])});
   if(document.activeElement!==$('mt_refresh'))$('mt_refresh').value=c.refresh_min;
-  if(document.activeElement!==$('mt_widget_size')){$('mt_widget_size').value=c.widget_size;$('mt_widget_size_v').textContent=c.widget_size}
+  $('mt_widget_size').max=c.widget_size_max||150;
+  if(document.activeElement!==$('mt_widget_size')){$('mt_widget_size').value=c.widget_size;$('mt_widget_size_v').textContent=$('mt_widget_size').value;mtSizeMoved=false}
+  $('mt_widget_size_eff').textContent=!c.widget_size_eff?'':t('mt.size_effective','effective: {0}% (max for this selection: {1}%)',c.widget_size_eff,c.widget_size_max);
   if(document.activeElement!==$('mt_widget_bright')){$('mt_widget_bright').value=c.widget_bright;$('mt_widget_bright_v').textContent=c.widget_bright}
   if(document.activeElement!==$('mt_rain_mm'))$('mt_rain_mm').value=(c.rain_alert_mm10/10).toFixed(1);
   mtStatus(c);mtShowNow(await api('/api/meteo/data'),c)}catch(e){$('mt_status').textContent=t('e.cannot_reach_the_board','Cannot reach the board')}}
@@ -1757,10 +1760,12 @@ async function meteoSave(){
   if(!(mm>=1&&mm<=50))throw new Error(t('mt.rain_threshold_0_1','Rain threshold: 0.1 to 5.0 mm'));
   const dup=a=>a.some((v,i)=>+v&&a.indexOf(v)!==i);
   if(dup(['mt_wx_icon1','mt_wx_icon2','mt_wx_icon3'].map(k=>$(k).value))||dup(['mt_wx_line1','mt_wx_line2'].map(k=>$(k).value)))throw new Error(t('mt.widget_twice','Each widget can be chosen only once'));
-  const b={refresh_min:ref,rain_alert_mm10:mm,widget_size:+$('mt_widget_size').value,widget_bright:+$('mt_widget_bright').value};
+  const b={refresh_min:ref,rain_alert_mm10:mm,widget_bright:+$('mt_widget_bright').value};
+  if(mtSizeMoved){b.widget_size=+$('mt_widget_size').value;mtSizeMoved=false}  // untouched slider: the stored size (possibly above the cap) stays
   MT_BOOLS.forEach(k=>b[k]=$('mt_'+k).checked);MT_SELECTS.forEach(k=>b[k]=+$('mt_'+k).value);
   mtStatus(await api('/api/meteo',{...J,body:JSON.stringify(b)}))}
-$('mt_widget_size').addEventListener('input',e=>{$('mt_widget_size_v').textContent=e.target.value});
+let mtSizeMoved=false;
+$('mt_widget_size').addEventListener('input',e=>{mtSizeMoved=true;$('mt_widget_size_v').textContent=e.target.value});
 $('mt_widget_bright').addEventListener('input',e=>{$('mt_widget_bright_v').textContent=e.target.value});
 liveBind($('mt_box'),el=>/^mt_/.test(el.id)&&el.id!=='mt_refresh_btn'?['meteo',meteoSave]:null);
 $('mt_refresh_btn').onclick=async()=>{try{await api('/api/meteo/refresh',{...J,body:'{}'});toast(t('mt.refreshing','Refreshing…'));setTimeout(loadMeteo,4000)}catch(e){toast(errText(e,t('mt.refresh_failed','Refresh failed')),true)}};
